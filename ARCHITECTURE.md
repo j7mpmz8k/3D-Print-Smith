@@ -1,0 +1,171 @@
+# PrintSmith — System Architecture (`ARCHITECTURE.md`)
+
+> Living system map maintained by the Coordinator. Workers read this file before coding and treat it as **read-only**, reporting any boundary or contract changes back to the Coordinator.
+
+---
+
+## 1. System Overview
+
+PrintSmith is a full-stack web application that converts photos, sketches, and plain-English prompts into 3D-printable STL files using OpenSCAD.
+
+```mermaid
+flowchart LR
+  subgraph Client["React SPA (Vite, TypeScript)"]
+    Pages["pages/ (thin screens)"]
+    Components["components/ (reusable UI)"]
+    Hooks["contexts/ & hooks/ (ViewModels)"]
+    Api["api/ (HTTP clients)"]
+    Lib["lib/ (OpenSCAD, Canvas, Lithophane)"]
+    Worker["workers/openscadWorker.ts"]
+  end
+
+  subgraph Server["Express JSON API (TypeScript)"]
+    Routes["routes/ (URL + middleware)"]
+    Controllers["controllers/ (HTTP adapter)"]
+    Models["models/ (Postgres queries)"]
+    Services["services/ (Crypto, AI, SCAD)"]
+    Err["middleware/errorHandler.ts"]
+  end
+
+  DB[("PostgreSQL")]
+  LLM["OpenAI-compatible LLM (Strata / Gemini)"]
+
+  Pages --> Components --> Hooks
+  Hooks --> Api --> Routes --> Controllers
+  Hooks --> Lib --> Worker
+  Controllers --> Models --> DB
+  Controllers --> Services
+  Services --> LLM
+  Controllers -. throws AppError .-> Err
+```
+
+**Core Constraints:**
+- React SPA (Vite + React Router) consuming an Express JSON API backed by PostgreSQL. No Docker; Postgres is the only external system dependency.
+- All LLM requests originate from the server so user API keys never reach the browser.
+- All 3D OpenSCAD compilation happens client-side inside a Web Worker (`openscad-wasm`) so the UI never freezes and graders do not need a native OpenSCAD install.
+
+---
+
+## 2. Directory & Layer Responsibilities
+
+### Backend — Layered API MVC (`server/`)
+
+Dependencies flow strictly downward: `routes/ → controllers/ → models/ & services/ → db.ts / errors.ts`.
+
+| Path | Role | Allowed / Forbidden |
+|---|---|---|
+| `server/index.ts` | Bootstraps HTTP server and env config (`PORT`). | Starts listening; imports `createApp` from `app.ts`. |
+| `server/app.ts` | Builds and exports Express app (JSON parser, session middleware, routes, centralized error handler). | Accepts optional dependencies (e.g., injected `AiService` fetch for testing) so `supertest` tests run without binding a port. |
+| `server/db.ts` | Shared PostgreSQL `Pool` configured from `DATABASE_URL`. | Thin wrapper; no domain queries here. |
+| `server/errors.ts` | `AppError` base class + subclasses (`BadRequestError` 400, `UnauthorizedError` 401, `NotFoundError` 404, `ConflictError` 409, `PayloadTooLargeError` 413, `UpstreamError` 502, `GatewayTimeoutError` 504). | Zero Express/DB dependencies. |
+| `server/migrate.ts` | Ensures target DB exists, applies pending `server/migrations/*.sql` in lexical order, tracks applied files in `schema_migrations`. | Standalone CLI entry for `npm run migrate`. |
+| `server/seed.ts` | Seeds `demo` user with 2–3 public projects (lithophane, phone stand, box). | Uses existing models or standard SQL; no AI key required. |
+| `server/middleware/` | `requireAuth.ts` (checks session user → 401), `upload.ts` (`multer` memory storage with 10 MB + MIME checks), `errorHandler.ts` (maps `AppError` and unexpected errors to `{ error }`). | No domain logic or direct SQL. |
+| `server/routes/` | Express routers (`authRoutes.ts`, `projectRoutes.ts`, `versionRoutes.ts`, `imageRoutes.ts`, `aiRoutes.ts`, `exploreRoutes.ts`, `settingsRoutes.ts`). | Only maps HTTP verbs/paths + middleware to controller methods. |
+| `server/controllers/` | Thin HTTP adapters (`authController.ts`, `projectController.ts`, `versionController.ts`, `imageController.ts`, `aiController.ts`, `exploreController.ts`, `settingsController.ts`). | Reads req params/body/session, calls models/services, sends JSON (or raw image bytes on the two asset endpoints). **Never runs raw SQL.** |
+| `server/models/` | Deep Postgres persistence classes (`UserModel`, `ProjectModel`, `VersionModel`, `ImageModel`, `AiSettingsModel`, `AiRequestModel`). | Owns parameterized SQL, row interfaces, ownership/visibility filters, `version_number` increment, `geometry` link derivation, and remix copying. |
+| `server/services/` | Deep non-table / external domain classes (`CryptoService`, `ScadParser`, `AiService`). | Hides AES-256-GCM encryption, `img_<id>.png` extraction/rewriting, OpenAI-compatible HTTP calls, and fenced code extraction. |
+| `server/migrations/` | Numbered SQL files (`001_init.sql`, ...). | Source of truth for schema, including `session` table and circular FK `ALTER TABLE`. |
+| `server/tests/` | Public-boundary `node:test` + `supertest` suites against a test Postgres DB. | Tests routes and deep modules through public interfaces only; never mocks internal models/SQL. |
+
+### Frontend — Layered MVVM-Style (`client/src/`)
+
+Dependencies flow strictly one way: `api/ & lib/ → contexts/ & hooks/ → components/ → pages/`.
+
+| Path | Role | Allowed / Forbidden |
+|---|---|---|
+| `client/src/api/` | Typed HTTP clients (`httpClient.ts`, `authApi.ts`, `projectsApi.ts`, `versionsApi.ts`, `imagesApi.ts`, `exploreApi.ts`, `aiSettingsApi.ts`). | **The only place `fetch()` lives.** Parses JSON, throws `ApiError`, exports shared API response interfaces. **Zero React imports.** |
+| `client/src/lib/` | Deep React-free browser domain modules (`OpenScadRenderer`, `ImageCanvasSession`, `LithophaneGenerator`, `imageUtils.ts`). | Owns Web Worker messaging, STL loading helpers, canvas eraser/crop/brightness/undo stack, grayscale/resize downscaling, and OpenSCAD template generation. **Zero React imports.** |
+| `client/src/workers/` | `openscadWorker.ts` — runs `openscad-wasm`, fetches `img_<id>.png` assets into virtual FS, compiles SCAD to STL bytes, captures stderr. | Pure Web Worker script. |
+| `client/src/contexts/` | `AuthContext.tsx` (current user session state + `useAuth`). | Thin React context over `authApi`. |
+| `client/src/hooks/` | ViewModel hooks (`useProjects`, `useProject`, `useImages`, `useAiSettings`, `useOpenScad`). | Owns async state (`loading`, `error`, data), resets on `projectId` change, exposes named action helpers using functional `setState`. |
+| `client/src/components/` | Reusable UI & interactive forms (`ImageEditor`, `LithophaneForm`, `PromptPanel`, `ModelPreview`, `VersionTimeline`, `CodePanel`, `ProjectCard`, `PublishToggle`, `RemixButton`, `ErrorBanner`, `Navbar`). | Self-contained: owns local form inputs, `submitting`/`deleting` double-click guards, and inline error display. Uses `children` for page-specific actions. |
+| `client/src/pages/` | Route views (`LoginPage`, `SignupPage`, `DashboardPage`, `ProjectPage`, `ExplorePage`, `SettingsPage`). | Short (~50–100 lines); composes hooks and components. |
+| `client/src/styles/` | `global.css` (theme CSS variables, reset, typography) + per-component `.css` files colocated with components/pages. | Plain CSS only. |
+
+---
+
+## 3. Deep Module Contracts
+
+Each deep module exposes a narrow, single-return-type public API and hides its internal complexity. Methods throw `AppError` subclasses on invalid/missing/unauthorized states instead of returning error unions.
+
+### Backend Deep Modules
+- **`UserModel` (`server/models/userModel.ts`)**
+  - Hides bcrypt hashing (cost 12), username normalization/validation (trimmed, 3–30 chars), password length validation (≥ 8), and duplicate-username conflict detection.
+  - Public methods: `createUser(username, password): Promise<User>`, `authenticate(username, password): Promise<User>`, `findById(userId): Promise<User | null>`.
+- **`ProjectModel` (`server/models/projectModel.ts`)**
+  - Hides ownership/visibility SQL filtering (non-owners receive `NotFoundError` for private projects), starter version 1 creation (`source: 'blank'`), publish timestamps, Explore search/pagination, and remix orchestration.
+  - Public methods: `listOwned(userId): Promise<ProjectSummary[]>`, `create(userId, title): Promise<ProjectDetail>`, `getOwned(projectId, userId): Promise<ProjectDetail>`, `getViewable(projectId, viewerUserId): Promise<ProjectDetail>`, `update(projectId, userId, patch): Promise<ProjectDetail>`, `delete(projectId, userId): Promise<void>`, `listPublic(search, page): Promise<ExplorePage>`, `remix(sourceProjectId, versionId, remixerUserId): Promise<ProjectDetail>`.
+- **`VersionModel` (`server/models/versionModel.ts`)**
+  - Hides immutable append-only versioning (`version_number = max + 1`), automatic `geometry` link derivation via `ScadParser`, verifying all referenced `image_id`s belong to the same project, restore copying, and thumbnail storage.
+  - Public methods: `listForProject(projectId): Promise<VersionSummary[]>`, `getById(projectId, versionId): Promise<VersionDetail>`, `getLatest(projectId): Promise<VersionDetail>`, `create(input): Promise<VersionDetail>`, `restore(projectId, versionId): Promise<VersionDetail>`, `saveThumbnail(projectId, versionId, pngBytes): Promise<void>`, `getThumbnail(versionId, viewerUserId): Promise<Buffer>`.
+- **`ImageModel` (`server/models/imageModel.ts`)**
+  - Hides `bytea` storage, derivation lineage (`derived_from_image_id`), project-scoped access checks, and remix image cloning.
+  - Public methods: `listForProject(projectId): Promise<ImageMeta[]>`, `create(input): Promise<ImageMeta>`, `getBinary(imageId, viewerUserId): Promise<ImageBinary>`, `getForProjectByIds(projectId, imageIds): Promise<ImageBinary[]>`.
+- **`CryptoService` (`server/services/cryptoService.ts`)**
+  - Hides AES-256-GCM key derivation/validation (`ENCRYPTION_KEY`), random IV generation, auth tag handling, and base64 encoding.
+  - Public methods: `encrypt(plaintext): EncryptedSecret`, `decrypt(secret): string`.
+- **`ScadParser` (`server/services/scadParser.ts`)**
+  - Hides regex parsing of `img_<imageId>.png` references inside OpenSCAD code and safe ID rewriting during remixes or image edits.
+  - Public methods: `extractGeometryImageIds(scadCode): number[]`, `rewriteImageIds(scadCode, idMap): string`.
+- **`AiService` (`server/services/aiService.ts`)**
+  - Hides OpenAI-compatible `POST {baseUrl}/chat/completions` payload construction (system prompt, current SCAD code, available geometry image metadata, base64 reference image data URLs), timeout handling (`AI_TIMEOUT_MS`), and fenced `openscad` block extraction.
+  - Constructor accepts an optional `fetchFn` so tests can inject a deterministic HTTP double without mocking internals.
+  - Public methods: `generateScad(request): Promise<AiGenerationResult>`, `testConnection(config): Promise<AiTestResult>`.
+
+### Frontend Deep Modules
+- **`HttpClient` (`client/src/api/httpClient.ts`)**
+  - Wraps `fetch()` with `credentials: 'include'`, JSON serialization, and uniform `ApiError(status, message)` throwing.
+- **`OpenScadRenderer` (`client/src/lib/openScadRenderer.ts`)**
+  - Owns the Web Worker lifecycle, request cancellation/queuing, fetching `img_<id>.png` files referenced in the code, and returning compiled STL `ArrayBuffer` + stderr diagnostics.
+- **`ImageCanvasSession` (`client/src/lib/imageCanvasSession.ts`)**
+  - Owns non-destructive offscreen canvas editing (eraser brush strokes with undo stack, crop, brightness/contrast, invert, grayscale, flattening transparency to white, downscaling to ≤ 300 px for lithophanes or ≤ 1024 px for AI references) and PNG blob export.
+- **`LithophaneGenerator` (`client/src/lib/lithophaneGenerator.ts`)**
+  - Pure module turning `(imageId, pixelWidth, pixelHeight, LithophaneParams)` into valid OpenSCAD `surface()` code.
+
+---
+
+## 4. Data Model & Key Invariants
+
+Full column definitions live in [SPEC.md §4](file:///home/admin/Github/final/SPEC.md#L119-L208). Critical architectural invariants:
+
+1. **Circular FK order:** `projects.remixed_from_version_id` → `versions(version_id)` is added via `ALTER TABLE` after both `projects` and `versions` exist in `001_init.sql`.
+2. **Immutable versions:** Versions are never edited in place. Restoring a past version creates a *new* version with `source = 'restore'` and `parent_version_id = restoredVersionId`.
+3. **Code is the single source of truth for geometry images:** Every version save extracts `img_<id>.png` references from `scad_code` via `ScadParser` and inserts `(version_id, image_id, 'geometry')` rows in `version_images`. All referenced images must belong to the same project.
+4. **Dual-role images & safe cascade delete:** `version_images` has `PRIMARY KEY (version_id, image_id, role)` so one image can be both `reference` and `geometry` on a version. `version_images.image_id` uses default `NO ACTION` (not `RESTRICT`) so deleting a project cascades cleanly while standalone image deletion is still blocked if referenced.
+5. **Private visibility secrecy:** Unauthorized viewers requesting a private project, its versions, or its images always receive `404 Not Found`.
+6. **JSON-only API except two asset GET routes:** Only `GET /api/images/:imageId` and `GET /api/versions/:versionId/thumbnail` return raw image bytes. Every other endpoint (including uploads and all error responses `{ "error": "..." }`) returns JSON.
+7. **Session storage:** `connect-pg-simple` uses the `session` table created in `001_init.sql`.
+
+---
+
+## 5. Key Data Flows
+
+### Version Render & Thumbnail Capture (Browser)
+1. Editor loads active `VersionDetail` (`scadCode`) via `useProject(projectId)`.
+2. `useOpenScad` passes `scadCode` to `OpenScadRenderer`.
+3. `OpenScadRenderer` parses `img_<id>.png` filenames, fetches each via `/api/images/:id`, writes them into `openscad-wasm`'s virtual FS inside `openscadWorker.ts`, and compiles with `--enable=manifold`.
+4. Compiled STL bytes feed `ModelPreview` (three.js `STLLoader` + `@react-three/fiber`).
+5. On successful render for the project owner, `ModelPreview` snapshots the canvas to PNG and uploads via `versionsApi.uploadThumbnail()`.
+
+### AI Generation (`POST /api/projects/:projectId/ai`)
+1. `aiController` validates prompt + image IDs and calls `ProjectModel.getOwned`, `VersionModel.getLatest`, `AiSettingsModel.getDecrypted`, and `ImageModel.getForProjectByIds`.
+2. `AiService.generateScad` sends system prompt + current SCAD + geometry image dimensions + reference images (data URLs) + user prompt to `{baseUrl}/chat/completions`.
+3. On success, `VersionModel.create` saves a new version (`source = 'ai'`, reference links, derived geometry links) and `AiRequestModel.log` records the request metadata (`status = 'success'`).
+4. On provider failure or missing code block, `AiRequestModel.log` records `status = 'error'` and `AiService` throws `UpstreamError` (502) or `GatewayTimeoutError` (504).
+
+### Remix (`POST /api/projects/:projectId/remix`)
+1. `ProjectModel.remix` verifies the source project is `public` and loads the chosen version + all images linked in `version_images` for that version.
+2. Creates a new `private` project owned by the remixer with `remixed_from_version_id` pointing to the source version.
+3. Copies each linked image into the new project, builds an `oldImageId -> newImageId` map, rewrites `img_<id>.png` references in `scad_code` via `ScadParser.rewriteImageIds`, and inserts version 1 (`source = 'remix'`).
+
+---
+
+## 6. Milestone & Ownership Map (for `/factory`)
+
+1. **Milestone 1 (Foundation & Auth):** Root config (`package.json`, `tsconfig.json`, `vite.config.ts`, `eslint.config.mjs`, `.env.example`), `001_init.sql`, `migrate.ts`, `db.ts`, `errors.ts`, `app.ts`, `index.ts`, auth middleware/routes/controller/model, client `httpClient`/`authApi`/`AuthContext`, `LoginPage`/`SignupPage`, auth API tests.
+2. **Milestone 2 (Projects, Versions & 3D Render Spike):** Spike `openscad-wasm` PNG `surface()` + Vite worker first; then project/version routes/controllers/models, `ScadParser`, `DashboardPage`, `ProjectPage` skeleton, `CodePanel`, `VersionTimeline`, `OpenScadRenderer` + `openscadWorker.ts`, `ModelPreview` + STL download, project/version API tests.
+3. **Milestone 3 (Images & Lithophanes):** Image upload/download routes/controller/model, `ImageCanvasSession`, `ImageEditor` (eraser, crop, brightness/contrast, invert, grayscale), `LithophaneGenerator` + `LithophaneForm`, "Use in model" (`image_edit` version), image/geometry-derivation tests.
+4. **Milestone 4 (AI Settings & AI Generation):** `CryptoService`, `AiSettingsModel`, `AiRequestModel`, `AiService`, settings/AI routes & controllers, `SettingsPage` (with Gemini preset + test connection), `PromptPanel` (with `reference`/`geometry` image attachment roles + cancel), mocked-LLM AI tests.
+5. **Milestone 5 (Explore, Public Page, Remix & Thumbnails):** Explore & remix routes/controllers, thumbnail upload/fetch, `ExplorePage`, read-only `ProjectPage` mode, `PublishToggle`, `RemixButton`, canvas thumbnail snapshot, remix & visibility tests.
+6. **Milestone 6 (Seed, README & Final Audit):** `seed.ts`, `README.md` (derived from `PROPOSAL.md`), full test/typecheck/lint verification, fresh-setup walkthrough.
