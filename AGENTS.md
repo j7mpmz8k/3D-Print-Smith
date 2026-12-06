@@ -102,6 +102,7 @@ Every change must pass these commands from the repo root:
 8. **ESLint `no-unsafe-finally`:** Never put `return` inside `finally` blocks; guard state cleanup with a positive condition (`if (projectIdRef.current === targetProjectId) { ... }`).
 9. **`ProjectPage.tsx` line ceiling:** `ProjectPage.tsx` is at the 100-line ceiling. Extract helpers or subcomponents into `client/src/components/` rather than growing `ProjectPage.tsx` past 100 lines.
 10. **No `backdrop-filter` over the WebGL canvas:** `backdrop-filter: blur(...)` on modals layered over the continuously rendering R3F WebGL canvas freezes software-composited browsers (7–10 s per interaction). Use a plain translucent `--modal-backdrop` color instead.
+11. **R3F `<Canvas>` inside flex viewports:** Placing `@react-three/fiber` `<Canvas>` directly inside a flex container that only sets `min-height` collapses the canvas to its 150 px intrinsic height and can widen CSS Grid tracks on resize. Wrap `<Canvas>` in a `position: absolute; inset: 0` container inside the `position: relative` viewport.
 
 ---
 

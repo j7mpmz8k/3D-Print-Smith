@@ -122,6 +122,15 @@
     align-items: stretch;
   }
 
+  .project-header-title {
+    flex-wrap: wrap;
+  }
+
+  .project-header-name {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
   .project-header-rename {
     flex-wrap: wrap;
   }

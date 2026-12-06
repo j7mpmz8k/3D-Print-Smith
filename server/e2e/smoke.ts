@@ -18,9 +18,13 @@ const NARROW_VIEWPORT = { width: 390, height: 844 };
 
 const PASSWORD = 'password123';
 const PROJECT_TITLE = 'E2E Demo Bracket';
+const PROJECT_DESCRIPTION = 'Parametric desk bracket with 10mm base.';
 const STARTER_DIMENSIONS = '10.0 × 10.0 × 10.0 mm';
 const MANUAL_CODE = 'cube([20, 15, 10]);';
 const MANUAL_DIMENSIONS = '20.0 × 15.0 × 10.0 mm';
+const BROKEN_SCAD = 'cube(10';
+const FIXED_SCAD = 'cube([18, 18, 18]);';
+const FIXED_DIMENSIONS = '18.0 × 18.0 × 18.0 mm';
 
 const UPLOAD_FILENAME = 'e2e-contrast.png';
 const EDITED_FILENAME = 'e2e-contrast-edited.png';
@@ -155,9 +159,29 @@ async function listenOnEphemeralPort(server: http.Server): Promise<number> {
   return address.port;
 }
 
+function extractUserMessageText(messages: MockChatMessage[]): string {
+  for (const message of messages) {
+    if (message.role !== 'user') {
+      continue;
+    }
+    if (typeof message.content === 'string') {
+      return message.content;
+    }
+    const textParts: string[] = [];
+    for (const part of message.content) {
+      if (part.type === 'text' && part.text !== undefined) {
+        textParts.push(part.text);
+      }
+    }
+    return textParts.join('\n');
+  }
+  return '';
+}
+
 // Minimal OpenAI-compatible /chat/completions endpoint. Test Connection
-// requests (max_tokens set) get "OK"; generation requests get a fenced
-// OpenSCAD cylinder. Every request is recorded for assertions.
+// requests (max_tokens set) get "OK"; compile-error fix prompts get a repaired
+// 18 mm cube; other generation requests get a fenced OpenSCAD cylinder. Every
+// request is recorded for assertions.
 class MockLlmServer {
   private server: http.Server;
   private port = 0;
@@ -202,7 +226,12 @@ class MockLlmServer {
       this.requests.push({ authorization, body });
       let content = 'OK';
       if (body.max_tokens === undefined) {
-        content = 'Here is your part:\n```openscad\n' + MOCK_CYLINDER_SCAD + '\n```';
+        const userText = extractUserMessageText(body.messages);
+        if (userText.includes('OpenSCAD compile error')) {
+          content = 'Fixed the syntax error:\n```openscad\n' + FIXED_SCAD + '\n```';
+        } else {
+          content = 'Here is your part:\n```openscad\n' + MOCK_CYLINDER_SCAD + '\n```';
+        }
       }
       sendJson(res, 200, {
         id: 'chatcmpl-e2e',
@@ -527,6 +556,34 @@ async function runVersionJourney(tracker: FailureTracker, page: Page, baseUrl: s
     await verifyVersionThumbnail(page, baseUrl, 1);
   });
 
+  await tracker.run('Project: add description & verify viewer controls + Copy Code', async () => {
+    await page.getByRole('button', { name: 'Add description' }).click();
+    const descInput = page.getByLabel('Project description', { exact: true });
+    await descInput.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    await descInput.fill(PROJECT_DESCRIPTION);
+    await page.locator('.project-header-desc-form').getByRole('button', { name: 'Save' }).click();
+    await waitForVisibleText(page.locator('.project-header-desc'), PROJECT_DESCRIPTION, STEP_TIMEOUT_MS);
+    await page.getByRole('button', { name: 'Edit description' }).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+
+    const wireframeButton = page.getByRole('button', { name: 'Wireframe' });
+    await waitForEnabledState(wireframeButton, true, STEP_TIMEOUT_MS);
+    assert.equal(await wireframeButton.getAttribute('aria-pressed'), 'false', 'Wireframe must start inactive');
+    await wireframeButton.click();
+    assert.equal(await wireframeButton.getAttribute('aria-pressed'), 'true', 'Wireframe must toggle active');
+    await wireframeButton.click();
+    assert.equal(await wireframeButton.getAttribute('aria-pressed'), 'false', 'Wireframe must toggle back off');
+
+    const resetViewButton = page.getByRole('button', { name: 'Reset View' });
+    await waitForEnabledState(resetViewButton, true, STEP_TIMEOUT_MS);
+    await resetViewButton.click();
+
+    const copyButton = page.locator('button.code-panel-copy');
+    await waitForVisibleText(copyButton, 'Copy Code', STEP_TIMEOUT_MS);
+    await copyButton.click();
+    await waitForVisibleText(copyButton, 'Copied!', STEP_TIMEOUT_MS);
+    await assertAbsent(page.locator('.code-panel-copy-error'), 'Copy Code must succeed without clipboard error');
+  });
+
   await tracker.run('Project: edit code in CodeMirror & save as v2', async () => {
     const saveButton = page.getByRole('button', { name: 'Save as version' });
     await waitForEnabledState(saveButton, false, STEP_TIMEOUT_MS);
@@ -781,6 +838,44 @@ async function runAiJourney(
     assert.ok(imageUrls[0].startsWith(dataUrlPrefix), `Unexpected reference image URL prefix: ${imageUrls[0].slice(0, 40)}`);
     verifyPngBytes(Buffer.from(imageUrls[0].slice(dataUrlPrefix.length), 'base64'), 'Reference image data URL');
   });
+
+  await tracker.run('AI: 1-click "Fix with AI" repairs broken OpenSCAD syntax', async () => {
+    const saveButton = page.getByRole('button', { name: 'Save as version' });
+    await page.locator('.cm-content').click();
+    await page.keyboard.press('ControlOrMeta+A');
+    await page.keyboard.insertText(BROKEN_SCAD);
+    await waitForVisibleText(page.locator('.cm-content'), BROKEN_SCAD, STEP_TIMEOUT_MS);
+    await waitForEnabledState(saveButton, true, STEP_TIMEOUT_MS);
+    await saveButton.click();
+
+    await verifyVersionEntry(page, 6, 'Manual', true);
+    const compileError = page.locator('.model-preview-error');
+    await compileError.waitFor({ state: 'visible', timeout: RENDER_TIMEOUT_MS });
+    await waitForVisibleText(compileError.locator('.model-preview-error-title'), 'OpenSCAD compile error', STEP_TIMEOUT_MS);
+    const stderrText = await compileError.locator('.model-preview-stderr').textContent();
+    assert.ok(stderrText !== null && stderrText.trim().length > 0, 'Compile error must include OpenSCAD stderr output');
+
+    const fixButton = compileError.getByRole('button', { name: 'Fix with AI' });
+    await waitForEnabledState(fixButton, true, STEP_TIMEOUT_MS);
+    llm.takeRequests();
+    await fixButton.click();
+
+    await verifyVersionEntry(page, 7, 'AI', true);
+    await compileError.waitFor({ state: 'hidden', timeout: RENDER_TIMEOUT_MS });
+    await waitForDimensions(page, FIXED_DIMENSIONS);
+    await waitForVisibleText(page.locator('.cm-content'), FIXED_SCAD, STEP_TIMEOUT_MS);
+    await waitForEnabledState(page.getByRole('button', { name: 'Download STL' }), true, STEP_TIMEOUT_MS);
+    await verifyVersionThumbnail(page, baseUrl, 7);
+
+    const requests = llm.takeRequests();
+    assert.equal(requests.length, 1, 'Fix with AI must send exactly one LLM request');
+    const request = requests[0];
+    assert.equal(request.authorization, `Bearer ${MOCK_API_KEY}`);
+    assert.equal(request.body.model, MOCK_MODEL);
+    const userText = extractUserMessageText(request.body.messages);
+    assert.ok(userText.includes('OpenSCAD compile error'), 'Fix prompt must mention the OpenSCAD compile error');
+    assert.ok(userText.includes(BROKEN_SCAD), 'Fix prompt must carry the broken OpenSCAD code');
+  });
 }
 
 // Journey 6a: publish and find the project (thumbnail + owner) on Explore.
@@ -801,8 +896,9 @@ async function runPublishJourney(tracker: FailureTracker, page: Page, baseUrl: s
     await page.getByRole('button', { name: 'Search' }).click();
     const exploreCard = page.locator('article.explore-card', { hasText: PROJECT_TITLE });
     await exploreCard.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    await waitForVisibleText(exploreCard.locator('.explore-card-desc'), PROJECT_DESCRIPTION, STEP_TIMEOUT_MS);
     await waitForVisibleText(exploreCard, 'by alice_e2e', STEP_TIMEOUT_MS);
-    await waitForVisibleText(exploreCard, 'v5', STEP_TIMEOUT_MS);
+    await waitForVisibleText(exploreCard, 'v7', STEP_TIMEOUT_MS);
     const thumb = exploreCard.locator('img.explore-card-thumb-image');
     await waitForImageLoaded(thumb, 'Explore card thumbnail');
     const src = await thumb.getAttribute('src');
@@ -832,13 +928,16 @@ async function runSecondUserJourney(
     await page.waitForURL(`${baseUrl}/projects/${aliceProjectId}`, { timeout: STEP_TIMEOUT_MS });
     await page.getByRole('heading', { name: PROJECT_TITLE }).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
     await waitForVisibleText(page.locator('.project-header-sub'), 'by alice_e2e', STEP_TIMEOUT_MS);
-    await waitForDimensions(page, AI_DIMENSIONS);
+    await waitForVisibleText(page.locator('.project-header-desc'), PROJECT_DESCRIPTION, STEP_TIMEOUT_MS);
+    await waitForDimensions(page, FIXED_DIMENSIONS);
     await page.locator('.code-panel-readonly').waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
     await imageItem(page, UPLOAD_FILENAME).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
 
     await assertAbsent(page.getByRole('button', { name: 'Make Private' }), 'Non-owner must not see Make Private');
     await assertAbsent(page.getByRole('button', { name: 'Make Public' }), 'Non-owner must not see Make Public');
     await assertAbsent(page.getByRole('button', { name: 'Rename' }), 'Non-owner must not see Rename');
+    await assertAbsent(page.getByRole('button', { name: 'Edit description' }), 'Non-owner must not see Edit description');
+    await assertAbsent(page.getByRole('button', { name: 'Add description' }), 'Non-owner must not see Add description');
     await assertAbsent(page.locator('.prompt-panel'), 'Non-owner must not see PromptPanel');
     await assertAbsent(page.getByRole('button', { name: 'Save as version' }), 'Non-owner must not see Save as version');
     await assertAbsent(page.locator('.image-panel-upload-btn'), 'Non-owner must not see Upload');
@@ -963,8 +1062,8 @@ function buildAuditTargets(
       page: alicePage,
       path: `/projects/${aliceProjectId}`,
       waitUntilReady: async () => {
-        await waitForDimensions(alicePage, AI_DIMENSIONS);
-        await versionItem(alicePage, 5).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+        await waitForDimensions(alicePage, FIXED_DIMENSIONS);
+        await versionItem(alicePage, 7).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
         const canvasBox = await alicePage.locator('.model-preview-viewport canvas').boundingBox();
         assert.ok(canvasBox !== null && canvasBox.width > 0 && canvasBox.height > 0, '3D canvas must be visible');
       },
@@ -999,7 +1098,7 @@ function buildAuditTargets(
       page: bobPage,
       path: `/projects/${aliceProjectId}`,
       waitUntilReady: async () => {
-        await waitForDimensions(bobPage, AI_DIMENSIONS);
+        await waitForDimensions(bobPage, FIXED_DIMENSIONS);
         await bobPage.locator('.code-panel-readonly').waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
       },
     },
@@ -1034,6 +1133,7 @@ async function runE2eSuite(): Promise<void> {
     const tracker = new FailureTracker();
 
     aliceContext = await browser.newContext({ viewport: DESKTOP_VIEWPORT, acceptDownloads: true });
+    await aliceContext.grantPermissions(['clipboard-write', 'clipboard-read'], { origin: baseUrl });
     const alicePage = await aliceContext.newPage();
     attachPageMonitors(alicePage, tracker, 'alice_e2e');
 

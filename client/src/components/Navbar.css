@@ -78,8 +78,13 @@
     padding: 0.6rem 1rem;
   }
 
+  .navbar-user {
+    margin-left: auto;
+  }
+
   .navbar-links {
     order: 3;
+    width: 100%;
     margin-left: 0;
   }
 }

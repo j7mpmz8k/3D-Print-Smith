@@ -105,7 +105,7 @@ cp .env.example .env
 Then edit `.env`:
 
 - **`DATABASE_URL`** — point it at your local Postgres, e.g. `postgres://postgres:postgres@localhost:5432/printsmith`.
-- **`TEST_DATABASE_URL`** — optional; a separate database (e.g. `printsmith_test`) used by `npm test`. It must differ from `DATABASE_URL` (the test suite refuses to run against the same DB).
+- **`TEST_DATABASE_URL`** — optional; a separate database (e.g. `printsmith_test`) used by both `npm test` and `npm run test:e2e`. It must differ from `DATABASE_URL` (the test suite refuses to run against the same DB).
 - **`SESSION_SECRET`** — generate a long random string:
 
   ```bash

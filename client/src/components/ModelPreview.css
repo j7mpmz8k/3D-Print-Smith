@@ -25,12 +25,12 @@
 .model-preview-dimensions {
   display: inline-flex;
   align-items: center;
-  padding: 0.35rem 0.7rem;
+  padding: 0.3rem 0.6rem;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   font-family: var(--font-mono);
-  font-size: 0.85rem;
+  font-size: 0.82rem;
   font-weight: 600;
   color: var(--text);
 }
@@ -56,8 +56,8 @@
 }
 
 .model-preview-control {
-  padding: 0.4rem 0.75rem;
-  font-size: 0.86rem;
+  padding: 0.38rem 0.65rem;
+  font-size: 0.84rem;
 }
 
 .model-preview-control-active {
@@ -67,8 +67,8 @@
 }
 
 .model-preview-download {
-  padding: 0.45rem 0.95rem;
-  font-size: 0.9rem;
+  padding: 0.4rem 0.85rem;
+  font-size: 0.86rem;
 }
 
 .model-preview-viewport {
@@ -80,6 +80,11 @@
   border-radius: var(--radius);
   box-shadow: var(--shadow);
   overflow: hidden;
+}
+
+.model-preview-canvas-wrap {
+  position: absolute;
+  inset: 0;
 }
 
 .model-preview-overlay {

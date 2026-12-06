@@ -438,18 +438,20 @@ export default function ModelPreview(props: ModelPreviewProps) {
       </div>
 
       <div className="model-preview-viewport">
-        <Canvas
-          gl={{ preserveDrawingBuffer: true, antialias: true }}
-          camera={{ position: [90, 70, 90], fov: 45, near: 0.1, far: 5000 }}
-        >
-          <PreviewScene
-            model={parsedModel}
-            wireframe={wireframe}
-            resetViewTick={resetViewTick}
-            captureVersionId={canCaptureThumbnail ? props.thumbnailVersionId : null}
-            onThumbnailCaptured={canCaptureThumbnail ? props.onThumbnailCaptured : null}
-          />
-        </Canvas>
+        <div className="model-preview-canvas-wrap">
+          <Canvas
+            gl={{ preserveDrawingBuffer: true, antialias: true }}
+            camera={{ position: [90, 70, 90], fov: 45, near: 0.1, far: 5000 }}
+          >
+            <PreviewScene
+              model={parsedModel}
+              wireframe={wireframe}
+              resetViewTick={resetViewTick}
+              captureVersionId={canCaptureThumbnail ? props.thumbnailVersionId : null}
+              onThumbnailCaptured={canCaptureThumbnail ? props.onThumbnailCaptured : null}
+            />
+          </Canvas>
+        </div>
 
         {renderState.status === 'rendering' ? (
           <div className="model-preview-overlay" role="status" aria-live="polite">
