@@ -31,7 +31,7 @@ export interface VersionDetail extends VersionSummary {
   images: VersionImageLink[];
 }
 
-export interface CreateVersionInput {
+interface CreateVersionInput {
   projectId: number;
   parentVersionId: number | null;
   scadCode: string;
@@ -130,6 +130,21 @@ export class VersionModel {
     return this.insertVersion(input);
   }
 
+  // Inserts the starter version for a brand-new project inside a transaction
+  // opened by the caller (ProjectModel.create) so the projects row and version
+  // 1 commit atomically. The caller reads the full detail only after COMMIT:
+  // another pool client could not see the uncommitted row mid-transaction.
+  async createStarterVersion(db: PoolClient, projectId: number, scadCode: string): Promise<void> {
+    const imageIds = this.scadParser.extractGeometryImageIds(scadCode);
+    await this.insertVersionRows(db, {
+      projectId,
+      parentVersionId: null,
+      scadCode,
+      source: 'blank',
+      prompt: null,
+    }, imageIds);
+  }
+
   async restore(projectId: number, versionId: number): Promise<VersionDetail> {
     const sourceVersion = await this.getById(projectId, versionId);
     return this.insertVersion({
@@ -163,17 +178,27 @@ export class VersionModel {
 
     const imageIds = this.scadParser.extractGeometryImageIds(input.scadCode);
     const client = await this.pool.connect();
+    let versionId: number;
+    let releaseError: Error | undefined;
     try {
       await client.query('BEGIN');
-      const versionId = await this.insertVersionRows(client, input, imageIds);
+      versionId = await this.insertVersionRows(client, input, imageIds);
       await client.query('COMMIT');
-      return this.getById(input.projectId, versionId);
     } catch (err) {
-      await client.query('ROLLBACK');
+      // A failing ROLLBACK must not mask the original error; hand it to
+      // client.release so the pool destroys the poisoned connection.
+      try {
+        await client.query('ROLLBACK');
+      } catch (rollbackFailure) {
+        if (rollbackFailure instanceof Error) {
+          releaseError = rollbackFailure;
+        }
+      }
       throw err;
     } finally {
-      client.release();
+      client.release(releaseError);
     }
+    return this.getById(input.projectId, versionId);
   }
 
   // Concurrent saves on one project serialize here: locking the project row
@@ -193,6 +218,10 @@ export class VersionModel {
     }
 
     await this.assertImagesBelongToProject(db, input.projectId, imageIds);
+
+    if (input.parentVersionId !== null) {
+      await this.assertParentVersionBelongsToProject(db, input.projectId, input.parentVersionId);
+    }
 
     let parentVersionId = input.parentVersionId;
     if (parentVersionId === null) {
@@ -230,6 +259,20 @@ export class VersionModel {
       [input.projectId],
     );
     return versionId;
+  }
+
+  private async assertParentVersionBelongsToProject(
+    db: PoolClient,
+    projectId: number,
+    parentVersionId: number,
+  ): Promise<void> {
+    const result = await db.query<{ version_id: number }>(
+      'SELECT version_id FROM versions WHERE version_id = $1 AND project_id = $2',
+      [parentVersionId, projectId],
+    );
+    if (result.rows.length === 0) {
+      throw new BadRequestError('parentVersionId does not belong to this project');
+    }
   }
 
   private async assertImagesBelongToProject(

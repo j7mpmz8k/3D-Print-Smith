@@ -2,7 +2,7 @@ import type { Pool } from 'pg';
 import { BadRequestError, NotFoundError } from '../errors';
 import { VersionModel, type VersionDetail } from './versionModel';
 
-export type Visibility = 'private' | 'public';
+type Visibility = 'private' | 'public';
 
 interface ProjectSummary {
   projectId: number;
@@ -135,22 +135,42 @@ export class ProjectModel {
 
   async create(userId: number, title: string): Promise<ProjectDetail> {
     const trimmedTitle = validateTitle(title);
-
-    const inserted = await this.pool.query<{ project_id: number }>(
-      'INSERT INTO projects (owner_user_id, title) VALUES ($1, $2) RETURNING project_id',
-      [userId, trimmedTitle],
-    );
-    const projectId = inserted.rows[0].project_id;
-
-    await this.versionModel.create({
-      projectId,
-      parentVersionId: null,
-      scadCode: STARTER_SCAD_CODE,
-      source: 'blank',
-      prompt: null,
-    });
-
+    const projectId = await this.insertProjectWithStarterVersion(userId, trimmedTitle);
     return this.getOwned(projectId, userId);
+  }
+
+  // The projects row and its starter version 1 must commit together: separate
+  // auto-committed inserts would leave a permanent orphan versionless project
+  // (invisible in listOwned, and toDetail would throw Version not found)
+  // whenever the second insert failed or a concurrent read ran in between.
+  private async insertProjectWithStarterVersion(userId: number, trimmedTitle: string): Promise<number> {
+    const client = await this.pool.connect();
+    let projectId: number;
+    let releaseError: Error | undefined;
+    try {
+      await client.query('BEGIN');
+      const inserted = await client.query<{ project_id: number }>(
+        'INSERT INTO projects (owner_user_id, title) VALUES ($1, $2) RETURNING project_id',
+        [userId, trimmedTitle],
+      );
+      projectId = inserted.rows[0].project_id;
+      await this.versionModel.createStarterVersion(client, projectId, STARTER_SCAD_CODE);
+      await client.query('COMMIT');
+    } catch (err) {
+      // A failing ROLLBACK must not mask the original error; hand it to
+      // client.release so the pool destroys the poisoned connection.
+      try {
+        await client.query('ROLLBACK');
+      } catch (rollbackFailure) {
+        if (rollbackFailure instanceof Error) {
+          releaseError = rollbackFailure;
+        }
+      }
+      throw err;
+    } finally {
+      client.release(releaseError);
+    }
+    return projectId;
   }
 
   async getOwned(projectId: number, userId: number): Promise<ProjectDetail> {

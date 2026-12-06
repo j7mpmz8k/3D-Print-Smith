@@ -90,7 +90,7 @@ export class AuthController {
   logout = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
       await destroySession(req);
-      res.clearCookie('connect.sid');
+      res.clearCookie('connect.sid', { httpOnly: true, sameSite: 'lax' });
       res.status(200).json({ ok: true });
     } catch (err) {
       next(err);
@@ -106,7 +106,7 @@ export class AuthController {
       const user = await this.userModel.findById(req.session.userId);
       if (user === null) {
         await destroySession(req);
-        res.clearCookie('connect.sid');
+        res.clearCookie('connect.sid', { httpOnly: true, sameSite: 'lax' });
         res.status(200).json({ user: null });
         return;
       }

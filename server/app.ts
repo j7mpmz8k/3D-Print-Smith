@@ -6,6 +6,7 @@ import { AuthController } from './controllers/authController';
 import { ProjectController } from './controllers/projectController';
 import { VersionController } from './controllers/versionController';
 import { errorHandler } from './middleware/errorHandler';
+import { createRequireAuth } from './middleware/requireAuth';
 import { ProjectModel } from './models/projectModel';
 import { VersionModel } from './models/versionModel';
 import { UserModel } from './models/userModel';
@@ -13,7 +14,7 @@ import { createAuthRouter } from './routes/authRoutes';
 import { createProjectRouter } from './routes/projectRoutes';
 import { ScadParser } from './services/scadParser';
 
-export interface AppOptions {
+interface AppOptions {
   pool: Pool;
   sessionSecret: string;
 }
@@ -42,15 +43,16 @@ export function createApp(options: AppOptions): Express {
   );
 
   const userModel = new UserModel(options.pool);
+  const requireAuth = createRequireAuth(userModel);
   const authController = new AuthController(userModel);
-  app.use('/api/auth', createAuthRouter(authController));
+  app.use('/api/auth', createAuthRouter(authController, requireAuth));
 
   const scadParser = new ScadParser();
   const versionModel = new VersionModel(options.pool, scadParser);
   const projectModel = new ProjectModel(options.pool, versionModel);
   const projectController = new ProjectController(projectModel);
   const versionController = new VersionController(projectModel, versionModel);
-  app.use('/api/projects', createProjectRouter(projectController, versionController));
+  app.use('/api/projects', createProjectRouter(projectController, versionController, requireAuth));
 
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'Not found' });

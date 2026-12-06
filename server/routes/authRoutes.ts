@@ -1,8 +1,10 @@
-import { Router } from 'express';
+import { Router, type RequestHandler } from 'express';
 import { AuthController } from '../controllers/authController';
-import { requireAuth } from '../middleware/requireAuth';
 
-export function createAuthRouter(authController: AuthController): Router {
+export function createAuthRouter(
+  authController: AuthController,
+  requireAuth: RequestHandler,
+): Router {
   const router = Router();
   router.post('/signup', authController.signup);
   router.post('/login', authController.login);

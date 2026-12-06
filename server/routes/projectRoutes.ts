@@ -1,11 +1,11 @@
-import { Router } from 'express';
+import { Router, type RequestHandler } from 'express';
 import { ProjectController } from '../controllers/projectController';
 import { VersionController } from '../controllers/versionController';
-import { requireAuth } from '../middleware/requireAuth';
 
 export function createProjectRouter(
   projectController: ProjectController,
   versionController: VersionController,
+  requireAuth: RequestHandler,
 ): Router {
   const router = Router();
 

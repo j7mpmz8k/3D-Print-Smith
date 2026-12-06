@@ -1,3 +1,14 @@
+function extractErrorMessage(payload: unknown, status: number): string {
+  if (typeof payload === 'object' && payload !== null && 'error' in payload) {
+    const record = payload as Record<string, unknown>;
+    const message = record.error;
+    if (typeof message === 'string' && message.length > 0) {
+      return message;
+    }
+  }
+  return `Request failed with status ${status}`;
+}
+
 export class ApiError extends Error {
   status: number;
 
@@ -13,17 +24,6 @@ export function getApiErrorMessage(error: unknown): string {
     return error.message;
   }
   return 'Unable to reach the server. Please check your connection and try again.';
-}
-
-function extractErrorMessage(payload: unknown, status: number): string {
-  if (typeof payload === 'object' && payload !== null && 'error' in payload) {
-    const record = payload as Record<string, unknown>;
-    const message = record.error;
-    if (typeof message === 'string' && message.length > 0) {
-      return message;
-    }
-  }
-  return `Request failed with status ${status}`;
 }
 
 export async function requestJson<T>(path: string, options: RequestInit): Promise<T> {

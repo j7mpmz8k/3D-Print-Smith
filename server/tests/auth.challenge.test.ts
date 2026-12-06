@@ -382,7 +382,7 @@ describe('Milestone 1 adversarial challenge', () => {
 
       // Circular FK: projects.remixed_from_version_id -> versions(version_id) ON DELETE SET NULL
       const remixFk = await pool.query<{ confdeltype: string; ref_table: string }>(
-        `SELECT c.confdeltype::text AS confdeltype, r.relname AS ref_table
+        `SELECT CAST(c.confdeltype AS text) AS confdeltype, r.relname AS ref_table
          FROM pg_constraint c
          JOIN pg_class t ON c.conrelid = t.oid
          JOIN pg_class r ON c.confrelid = r.oid
@@ -414,7 +414,7 @@ describe('Milestone 1 adversarial challenge', () => {
       // version_images.image_id FK must be NO ACTION ('a'), not RESTRICT ('r'),
       // and version_images.version_id FK must be CASCADE ('c').
       const viFks = await pool.query<{ attname: string; confdeltype: string }>(
-        `SELECT a.attname, c.confdeltype::text AS confdeltype
+        `SELECT a.attname, CAST(c.confdeltype AS text) AS confdeltype
          FROM pg_constraint c
          JOIN pg_class t ON c.conrelid = t.oid
          JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = c.conkey[1]

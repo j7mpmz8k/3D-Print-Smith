@@ -4,7 +4,7 @@ import { BadRequestError, ConflictError, UnauthorizedError } from '../errors';
 
 const BCRYPT_COST = 12;
 
-export interface User {
+interface User {
   userId: number;
   username: string;
   createdAt: string;

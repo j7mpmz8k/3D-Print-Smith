@@ -4,6 +4,7 @@ import { projectsApi } from '../api/projectsApi';
 import type { ProjectDetail, ProjectPatch } from '../api/projectsApi';
 import { versionsApi } from '../api/versionsApi';
 import type { VersionDetail, VersionSummary } from '../api/versionsApi';
+import { useAuth } from '../contexts/AuthContext';
 
 interface UseProjectValue {
   project: ProjectDetail | null;
@@ -26,6 +27,14 @@ export function useProject(projectId: number): UseProjectValue {
   const projectIdRef = useRef(projectId);
   projectIdRef.current = projectId;
 
+  // /projects/:projectId sits outside <RequireAuth> for public viewing, so this
+  // hook subscribes to auth state itself: logging out must immediately drop a
+  // private project and disable owner edit controls, and logging in must
+  // re-fetch viewability/ownership with the real viewer identity.
+  const auth = useAuth();
+  const authLoading = auth.loading;
+  const viewerUserId = auth.user === null ? null : auth.user.userId;
+
   const [project, setProject] = useState<ProjectDetail | null>(null);
   const [versions, setVersions] = useState<VersionSummary[]>([]);
   const [selectedVersionId, setSelectedVersionId] = useState<number | null>(null);
@@ -36,9 +45,13 @@ export function useProject(projectId: number): UseProjectValue {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [notFound, setNotFound] = useState(false);
+  // Bumped on every version selection so re-clicking the currently selected
+  // (failed) version re-runs the load effect and retries it.
+  const [versionLoadAttempt, setVersionLoadAttempt] = useState(0);
   const loadedVersionIdRef = useRef<number | null>(null);
 
-  // Reset every piece of state and reload whenever the route's projectId changes.
+  // Reset every piece of state and reload whenever the route's projectId or the
+  // signed-in viewer changes (login/logout included).
   useEffect(() => {
     setProject(null);
     setVersions([]);
@@ -48,7 +61,14 @@ export function useProject(projectId: number): UseProjectValue {
     loadedVersionIdRef.current = null;
     setError('');
     setNotFound(false);
+    setVersionLoadAttempt(0);
     setLoading(true);
+
+    // Wait for the initial session probe so viewability is judged with the
+    // final viewer identity instead of a transient unauthenticated state.
+    if (authLoading) {
+      return;
+    }
 
     if (projectId <= 0 || !Number.isInteger(projectId)) {
       setNotFound(true);
@@ -67,9 +87,15 @@ export function useProject(projectId: number): UseProjectValue {
         if (cancelled) {
           return;
         }
+        // getProject already carries the full latestVersion detail, so seed
+        // every version-related state from it and skip the redundant third
+        // getVersion request on initial page load.
+        loadedVersionIdRef.current = loadedProject.latestVersion.versionId;
         setProject(loadedProject);
         setVersions(loadedVersions);
         setSelectedVersionId(loadedProject.latestVersion.versionId);
+        setSelectedVersion(loadedProject.latestVersion);
+        setPreviewVersion(loadedProject.latestVersion);
         setLoading(false);
       } catch (caught) {
         if (cancelled) {
@@ -88,11 +114,11 @@ export function useProject(projectId: number): UseProjectValue {
     return () => {
       cancelled = true;
     };
-  }, [projectId]);
+  }, [projectId, authLoading, viewerUserId]);
 
-  // Load the code of whichever version is selected; clears the stale one first.
-  // Skipped when that version's detail is already in hand (fresh save/restore),
-  // and on failure the error banner shows instead of an eternal loading state.
+  // Load the code of whichever version is selected; clears the stale one and
+  // any previous error first. Skipped when that version's detail is already in
+  // hand (initial load, fresh save/restore).
   useEffect(() => {
     if (selectedVersionId === null) {
       return;
@@ -101,6 +127,7 @@ export function useProject(projectId: number): UseProjectValue {
       return;
     }
     setSelectedVersion(null);
+    setError('');
     let cancelled = false;
     versionsApi
       .getVersion(projectId, selectedVersionId)
@@ -119,10 +146,11 @@ export function useProject(projectId: number): UseProjectValue {
     return () => {
       cancelled = true;
     };
-  }, [projectId, selectedVersionId]);
+  }, [projectId, selectedVersionId, versionLoadAttempt]);
 
   const selectVersion = useCallback((versionId: number): void => {
     setSelectedVersionId(versionId);
+    setVersionLoadAttempt((current) => current + 1);
   }, []);
 
   const saveManualVersion = useCallback(
@@ -146,6 +174,7 @@ export function useProject(projectId: number): UseProjectValue {
       setSelectedVersion(created);
       setPreviewVersion(created);
       setSelectedVersionId(created.versionId);
+      setError('');
     },
     [projectId],
   );
@@ -167,6 +196,7 @@ export function useProject(projectId: number): UseProjectValue {
       setSelectedVersion(created);
       setPreviewVersion(created);
       setSelectedVersionId(created.versionId);
+      setError('');
     },
     [projectId],
   );
@@ -178,6 +208,7 @@ export function useProject(projectId: number): UseProjectValue {
         return;
       }
       setProject(updated);
+      setError('');
     },
     [projectId],
   );

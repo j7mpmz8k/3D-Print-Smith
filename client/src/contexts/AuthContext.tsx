@@ -24,17 +24,29 @@ export function AuthProvider(props: AuthProviderProps) {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    // StrictMode double-invokes effects in dev; a stale probe must never
+    // clobber the state of the surviving provider instance.
+    let cancelled = false;
     authApi
       .me()
       .then((foundUser) => {
-        setUser(foundUser);
+        if (!cancelled) {
+          setUser(foundUser);
+        }
       })
       .catch(() => {
-        setUser(null);
+        if (!cancelled) {
+          setUser(null);
+        }
       })
       .finally(() => {
-        setLoading(false);
+        if (!cancelled) {
+          setLoading(false);
+        }
       });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const login = useCallback(async (username: string, password: string): Promise<void> => {

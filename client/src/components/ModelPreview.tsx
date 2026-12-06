@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, type ComponentRef } from 'react';
+import { useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import { Canvas, useThree } from '@react-three/fiber';
 import { Grid, OrbitControls } from '@react-three/drei';
 import * as THREE from 'three';
@@ -26,6 +26,15 @@ interface ParsedModel {
 interface ParseOutcome {
   model: ParsedModel | null;
   error: string | null;
+}
+
+// Snapshot of the last compile that finished successfully: the STL bytes plus
+// the download filename that was current at that moment. Keeping the name
+// paired with the mesh is what guarantees a downloaded STL can never carry a
+// newer version's filename than the geometry it contains.
+interface SuccessfulRender {
+  fileName: string;
+  stl: ArrayBuffer;
 }
 
 function parseAndCenterStl(stl: ArrayBuffer): ParsedModel {
@@ -125,6 +134,16 @@ function PreviewScene(props: SceneProps) {
 
 export default function ModelPreview(props: ModelPreviewProps) {
   const renderState = useOpenScad(props.scadCode);
+  const [successfulRender, setSuccessfulRender] = useState<SuccessfulRender | null>(null);
+
+  // Record the filename together with the STL only when a compile succeeds, so
+  // the download button can never export a stale mesh under a newer version's
+  // name while a re-render is in flight or has just failed.
+  useEffect(() => {
+    if (renderState.status === 'success' && renderState.stl !== null) {
+      setSuccessfulRender({ fileName: props.downloadFileName, stl: renderState.stl });
+    }
+  }, [props.downloadFileName, renderState.stl, renderState.status]);
 
   // STL bytes from the worker are trusted shape-wise but can still be corrupt;
   // a throwing loader must degrade to an error state, never crash the page.
@@ -150,11 +169,16 @@ export default function ModelPreview(props: ModelPreviewProps) {
   }, [parsedModel]);
 
   function handleDownload(): void {
-    if (renderState.stl === null) {
+    if (successfulRender === null) {
       return;
     }
-    downloadStl(renderState.stl, props.downloadFileName);
+    downloadStl(successfulRender.stl, successfulRender.fileName);
   }
+
+  // While a new compile is rendering or has failed over a retained mesh, the
+  // displayed geometry belongs to the previous version; say so instead of
+  // silently presenting stale dimensions as the active model's.
+  const showingPreviousMesh = renderState.status !== 'success' && parsedModel !== null;
 
   return (
     <section className="model-preview" aria-label="3D model preview">
@@ -164,6 +188,7 @@ export default function ModelPreview(props: ModelPreviewProps) {
             <span>
               {formatMm(parsedModel.dimensions.x)} × {formatMm(parsedModel.dimensions.y)} ×{' '}
               {formatMm(parsedModel.dimensions.z)} mm
+              {showingPreviousMesh ? ' (previous version)' : ''}
             </span>
           ) : (
             <span className="muted">No model rendered</span>
@@ -172,7 +197,7 @@ export default function ModelPreview(props: ModelPreviewProps) {
         <button
           type="button"
           className="btn btn-primary model-preview-download"
-          disabled={renderState.stl === null}
+          disabled={renderState.status !== 'success' || successfulRender === null}
           onClick={handleDownload}
         >
           Download STL

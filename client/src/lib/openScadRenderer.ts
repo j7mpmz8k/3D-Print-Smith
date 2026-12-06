@@ -10,6 +10,101 @@ interface RenderResult {
   log: string;
 }
 
+interface ImageRef {
+  imageId: number;
+  filename: string;
+}
+
+interface PendingTask {
+  requestId: number;
+  scadCode: string;
+  superseded: boolean;
+  abortController: AbortController;
+  resolve: (result: RenderResult) => void;
+  reject: (error: Error) => void;
+}
+
+// Must stay in lockstep with server/services/scadParser.ts so the client only
+// fetches assets the server also derives: anchored against path/dot prefixes
+// (`subdir/img_3.png`), glued identifiers (`myimg_3.png`), invalid ids
+// (`img_0.png`), suffixed names (`img_7.png_backup`), and ids beyond the
+// Postgres integer max 2147483647 (which would otherwise fetch
+// `/api/images/Infinity` on long digit runs).
+const IMAGE_REF_PATTERN = /(?<![a-zA-Z0-9_./-])img_([1-9]\d*)\.png(?![a-zA-Z0-9_.-])/g;
+const MAX_IMAGE_ID = 2147483647;
+
+// Same-length comment masking, identical to ScadParser: `//` line comments and
+// `/* ... */` block comments are blanked out while `"..."` string literals
+// (with `\"` / `\\` escapes) are preserved verbatim, so commented-out image
+// references are never fetched and string arguments still match.
+function maskComments(scadCode: string): string {
+  const chars = scadCode.split('');
+  let index = 0;
+  while (index < chars.length) {
+    const char = chars[index];
+    const next = index + 1 < chars.length ? chars[index + 1] : '';
+    if (char === '/' && next === '/') {
+      while (index < chars.length && chars[index] !== '\n') {
+        chars[index] = ' ';
+        index += 1;
+      }
+    } else if (char === '/' && next === '*') {
+      chars[index] = ' ';
+      chars[index + 1] = ' ';
+      index += 2;
+      while (index < chars.length) {
+        if (chars[index] === '*' && index + 1 < chars.length && chars[index + 1] === '/') {
+          chars[index] = ' ';
+          chars[index + 1] = ' ';
+          index += 2;
+          break;
+        }
+        if (chars[index] !== '\n') {
+          chars[index] = ' ';
+        }
+        index += 1;
+      }
+    } else if (char === '"') {
+      index += 1;
+      while (index < chars.length && chars[index] !== '"') {
+        if (chars[index] === '\\') {
+          index += 1;
+        }
+        index += 1;
+      }
+      index += 1;
+    } else {
+      index += 1;
+    }
+  }
+  return chars.join('');
+}
+
+function extractImageReferences(scadCode: string): ImageRef[] {
+  const masked = maskComments(scadCode);
+  const seen = new Set<number>();
+  const refs: ImageRef[] = [];
+  for (const match of masked.matchAll(IMAGE_REF_PATTERN)) {
+    const imageId = Number(match[1]);
+    if (imageId > MAX_IMAGE_ID || seen.has(imageId)) {
+      continue;
+    }
+    seen.add(imageId);
+    refs.push({ imageId, filename: `img_${imageId}.png` });
+  }
+  return refs;
+}
+
+function toRenderError(err: unknown): RenderError {
+  if (err instanceof RenderError) {
+    return err;
+  }
+  if (err instanceof Error) {
+    return new RenderError(err.message, '');
+  }
+  return new RenderError('Failed to load images', '');
+}
+
 export class RenderError extends Error {
   log: string;
 
@@ -25,45 +120,6 @@ export class RenderCancelledError extends Error {
     super('OpenSCAD render cancelled');
     this.name = 'RenderCancelledError';
   }
-}
-
-interface ImageRef {
-  imageId: number;
-  filename: string;
-}
-
-interface PendingTask {
-  requestId: number;
-  scadCode: string;
-  superseded: boolean;
-  abortController: AbortController;
-  resolve: (result: RenderResult) => void;
-  reject: (error: Error) => void;
-}
-
-const IMAGE_REF_PATTERN = /\bimg_([1-9]\d*)\.png\b/g;
-
-function toRenderError(err: unknown): RenderError {
-  if (err instanceof RenderError) {
-    return err;
-  }
-  if (err instanceof Error) {
-    return new RenderError(err.message, '');
-  }
-  return new RenderError('Failed to load images', '');
-}
-
-function extractImageReferences(scadCode: string): ImageRef[] {
-  const seen = new Set<number>();
-  const refs: ImageRef[] = [];
-  for (const match of scadCode.matchAll(IMAGE_REF_PATTERN)) {
-    const imageId = Number(match[1]);
-    if (!seen.has(imageId)) {
-      seen.add(imageId);
-      refs.push({ imageId, filename: `img_${imageId}.png` });
-    }
-  }
-  return refs;
 }
 
 /**

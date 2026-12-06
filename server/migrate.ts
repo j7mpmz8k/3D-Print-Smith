@@ -87,8 +87,29 @@ export async function runMigrations(databaseUrl: string): Promise<string[]> {
         continue;
       }
       const sql = await readFile(join(MIGRATIONS_DIRECTORY, filename), 'utf8');
-      await pool.query(sql);
-      await pool.query('INSERT INTO schema_migrations (filename) VALUES ($1)', [filename]);
+      const client = await pool.connect();
+      let releaseError: Error | undefined;
+      try {
+        // Each migration and its schema_migrations bookkeeping commit together,
+        // so a crash in between can never leave applied DDL untracked.
+        await client.query('BEGIN');
+        await client.query(sql);
+        await client.query('INSERT INTO schema_migrations (filename) VALUES ($1)', [filename]);
+        await client.query('COMMIT');
+      } catch (err) {
+        // A failing ROLLBACK must not mask the original error; hand it to
+        // client.release so the pool destroys the poisoned connection.
+        try {
+          await client.query('ROLLBACK');
+        } catch (rollbackFailure) {
+          if (rollbackFailure instanceof Error) {
+            releaseError = rollbackFailure;
+          }
+        }
+        throw err;
+      } finally {
+        client.release(releaseError);
+      }
       newlyAppliedFilenames.push(filename);
     }
     return newlyAppliedFilenames;

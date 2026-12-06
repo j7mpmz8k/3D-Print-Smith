@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import CodeMirror from '@uiw/react-codemirror';
 import { getApiErrorMessage } from '../api/httpClient';
 import ErrorBanner from './ErrorBanner';
@@ -15,6 +15,12 @@ interface CodePanelProps {
 export default function CodePanel(props: CodePanelProps) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+
+  // A freshly loaded code (version switch or restore) invalidates any inline
+  // save error left over from the previously edited version.
+  useEffect(() => {
+    setError('');
+  }, [props.code]);
 
   async function handleSave(): Promise<void> {
     if (saving || props.saveDisabled) {
