@@ -18,6 +18,18 @@ function parseCredentials(req: Request): CredentialsInput {
   };
 }
 
+function regenerateSession(req: Request): Promise<void> {
+  return new Promise((resolve, reject) => {
+    req.session.regenerate((err) => {
+      if (err) {
+        reject(err);
+        return;
+      }
+      resolve();
+    });
+  });
+}
+
 function saveSession(req: Request): Promise<void> {
   return new Promise((resolve, reject) => {
     req.session.save((err) => {
@@ -53,6 +65,7 @@ export class AuthController {
     try {
       const { username, password } = parseCredentials(req);
       const user = await this.userModel.createUser(username, password);
+      await regenerateSession(req);
       req.session.userId = user.userId;
       await saveSession(req);
       res.status(201).json({ user });
@@ -65,6 +78,7 @@ export class AuthController {
     try {
       const { username, password } = parseCredentials(req);
       const user = await this.userModel.authenticate(username, password);
+      await regenerateSession(req);
       req.session.userId = user.userId;
       await saveSession(req);
       res.status(200).json({ user });
@@ -90,6 +104,12 @@ export class AuthController {
         return;
       }
       const user = await this.userModel.findById(req.session.userId);
+      if (user === null) {
+        await destroySession(req);
+        res.clearCookie('connect.sid');
+        res.status(200).json({ user: null });
+        return;
+      }
       res.status(200).json({ user });
     } catch (err) {
       next(err);

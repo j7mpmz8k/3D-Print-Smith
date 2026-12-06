@@ -50,6 +50,9 @@ export function AuthProvider(props: AuthProviderProps) {
   const logout = useCallback(async (): Promise<void> => {
     try {
       await authApi.logout();
+    } catch {
+      // A failed network call must not leave an unhandled rejection or keep
+      // the local user signed in; the finally block below clears it.
     } finally {
       setUser(null);
     }
