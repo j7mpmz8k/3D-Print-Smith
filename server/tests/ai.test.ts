@@ -680,4 +680,69 @@ describe('AI generation API', () => {
     assert.match(rows[0].error_message as string, /timed out/i);
     assert.ok(!JSON.stringify(rows).includes(API_KEY));
   });
+
+  it('sends max_tokens and reasoning_effort and retries without reasoning_effort on 400 rejection', async () => {
+    const payloads: Record<string, unknown>[] = [];
+    const fetchStub: typeof fetch = async (_input, init) => {
+      const bodyText = init !== undefined && typeof init.body === 'string' ? init.body : '';
+      const parsed = JSON.parse(bodyText) as Record<string, unknown>;
+      payloads.push(parsed);
+      if ('reasoning_effort' in parsed) {
+        return new Response(
+          JSON.stringify({ error: { message: 'Unknown parameter: reasoning_effort' } }),
+          { status: 400, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { role: 'assistant', content: '```openscad\nsphere(r = 8);\n```' } }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    };
+
+    const stubbedApp = createTestAppWithAi(pool, fetchStub, TEST_AI_TIMEOUT_MS);
+    const alice = await signUp(stubbedApp, 'alice');
+    await configureAi(alice, BASE_URL, MODEL, API_KEY);
+    const project = await createProject(alice, 'Strict Provider');
+    await saveManualVersion(alice, project.projectId, 'cube(10);');
+
+    const response = await alice
+      .post(`/api/projects/${project.projectId}/ai`)
+      .send({ prompt: 'Make a sphere' });
+    assert.equal(response.status, 201);
+    assert.equal(versionOf(response).scadCode, 'sphere(r = 8);');
+    assert.equal(payloads.length, 2);
+    assert.equal(payloads[0].max_tokens, 8192);
+    assert.equal(payloads[0].reasoning_effort, 'low');
+    assert.equal(payloads[1].max_tokens, 8192);
+    assert.equal('reasoning_effort' in payloads[1], false);
+  });
+
+  it('reports a clear truncation message when finish_reason is length before closing the fence', async () => {
+    const fetchStub: typeof fetch = async () =>
+      new Response(
+        JSON.stringify({
+          choices: [
+            {
+              finish_reason: 'length',
+              message: { role: 'assistant', content: '```openscad\ncube([10, 20, 30]);' },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+
+    const stubbedApp = createTestAppWithAi(pool, fetchStub, TEST_AI_TIMEOUT_MS);
+    const alice = await signUp(stubbedApp, 'alice');
+    await configureAi(alice, BASE_URL, MODEL, API_KEY);
+    const project = await createProject(alice, 'Truncated Reply');
+    await saveManualVersion(alice, project.projectId, 'cube(10);');
+
+    const response = await alice
+      .post(`/api/projects/${project.projectId}/ai`)
+      .send({ prompt: 'Make a complex bear' });
+    assertErrorJson(response, 502);
+    assert.match(response.body.error as string, /cut off before finishing/i);
+  });
 });

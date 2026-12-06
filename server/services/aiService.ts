@@ -14,10 +14,13 @@ const SYSTEM_PROMPT = [
   '6. Only reference geometry images using the exact `img_<id>.png` filenames listed in the user message. Never invent or guess image filenames.',
   '7. Preserve the existing geometry in the current OpenSCAD code unless the user explicitly asks to change or replace it.',
   '8. Ensure the result forms valid, watertight, manifold 3D geometry suitable for slicing and 3D printing.',
+  '9. Keep your reasoning brief and output clean, concise OpenSCAD code.',
 ].join('\n');
 
 const MAX_ERROR_DETAIL_LENGTH = 240;
 const MAX_AI_RESPONSE_BYTES = 2 * 1024 * 1024;
+const DEFAULT_GENERATE_MAX_TOKENS = 8192;
+const DEFAULT_REASONING_EFFORT = 'low';
 
 interface ChatMessagePartText {
   type: 'text';
@@ -41,7 +44,8 @@ interface ChatMessage {
 interface ChatCompletionPayload {
   model: string;
   messages: ChatMessage[];
-  max_tokens?: number;
+  max_tokens: number;
+  reasoning_effort?: 'low';
 }
 
 interface AiGenerateRequest {
@@ -131,6 +135,27 @@ function isAbortOrTimeoutError(err: unknown): boolean {
     return false;
   }
   return err.name === 'TimeoutError' || err.name === 'AbortError';
+}
+
+function isUnsupportedReasoningEffortError(err: unknown): boolean {
+  if (!(err instanceof UpstreamError)) {
+    return false;
+  }
+  return (
+    err.message.includes('status 400') && err.message.toLowerCase().includes('reasoning_effort')
+  );
+}
+
+function isTruncatedChoice(parsedBody: unknown): boolean {
+  if (typeof parsedBody !== 'object' || parsedBody === null || !('choices' in parsedBody)) {
+    return false;
+  }
+  const choices = parsedBody.choices;
+  if (!Array.isArray(choices) || choices.length === 0) {
+    return false;
+  }
+  const firstChoice = choices[0] as Record<string, unknown> | undefined;
+  return firstChoice !== undefined && firstChoice.finish_reason === 'length';
 }
 
 function buildUserText(request: AiGenerateRequest): string {
@@ -385,24 +410,58 @@ export class AiService {
 
   async generateScad(request: AiGenerateRequest): Promise<AiGenerateResult> {
     const startMs = Date.now();
+    const messages: ChatMessage[] = [
+      { role: 'system', content: SYSTEM_PROMPT },
+      { role: 'user', content: buildUserContent(request) },
+    ];
     const payload: ChatCompletionPayload = {
       model: request.model,
-      messages: [
-        { role: 'system', content: SYSTEM_PROMPT },
-        { role: 'user', content: buildUserContent(request) },
-      ],
+      max_tokens: DEFAULT_GENERATE_MAX_TOKENS,
+      reasoning_effort: DEFAULT_REASONING_EFFORT,
+      messages,
     };
 
-    const parsedBody = await this.postChatCompletion(
-      request.baseUrl,
-      request.apiKey,
-      payload,
-      request.signal,
-    );
+    let parsedBody: unknown;
+    try {
+      parsedBody = await this.postChatCompletion(
+        request.baseUrl,
+        request.apiKey,
+        payload,
+        request.signal,
+      );
+    } catch (err) {
+      const callerAborted = request.signal !== null && request.signal.aborted;
+      if (!callerAborted && isUnsupportedReasoningEffortError(err)) {
+        const fallbackPayload: ChatCompletionPayload = {
+          model: request.model,
+          max_tokens: DEFAULT_GENERATE_MAX_TOKENS,
+          messages,
+        };
+        parsedBody = await this.postChatCompletion(
+          request.baseUrl,
+          request.apiKey,
+          fallbackPayload,
+          request.signal,
+        );
+      } else {
+        throw err;
+      }
+    }
+
     // Redact before extracting the fenced block so an API key echoed inside
     // ```openscad never persists in versions.scad_code or ai_requests.raw_response.
     const rawResponse = redactSecret(extractAssistantText(parsedBody), request.apiKey);
-    const scadCode = extractScadCode(rawResponse);
+    let scadCode: string;
+    try {
+      scadCode = extractScadCode(rawResponse);
+    } catch (err) {
+      if (err instanceof UpstreamError && isTruncatedChoice(parsedBody)) {
+        throw new UpstreamError(
+          'AI response was cut off before finishing the OpenSCAD code. Try a simpler prompt or try again.',
+        );
+      }
+      throw err;
+    }
     return {
       scadCode,
       rawResponse,
