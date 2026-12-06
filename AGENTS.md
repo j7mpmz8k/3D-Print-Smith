@@ -101,6 +101,7 @@ Every change must pass these commands from the repo root:
 7. **Node.js 26 HTTP abort listener (`req.on('close')` vs `res.on('close')`):** In Node 26, `req.on('close')` fires as soon as `express.json()` finishes reading the request body, prematurely aborting active requests. Wire client-disconnect cancellation to `res.on('close', () => { if (!res.writableEnded) { abortController.abort(); } })` and remove the listener with `res.off('close', onClose)` in `finally`.
 8. **ESLint `no-unsafe-finally`:** Never put `return` inside `finally` blocks; guard state cleanup with a positive condition (`if (projectIdRef.current === targetProjectId) { ... }`).
 9. **`ProjectPage.tsx` line ceiling:** `ProjectPage.tsx` is at the 100-line ceiling. Extract helpers or subcomponents into `client/src/components/` rather than growing `ProjectPage.tsx` past 100 lines.
+10. **No `backdrop-filter` over the WebGL canvas:** `backdrop-filter: blur(...)` on modals layered over the continuously rendering R3F WebGL canvas freezes software-composited browsers (7–10 s per interaction). Use a plain translucent `--modal-backdrop` color instead.
 
 ---
 
