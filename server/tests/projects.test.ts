@@ -20,6 +20,10 @@ interface LatestVersion {
   images: { imageId: number; role: string }[];
 }
 
+interface RemixOrigin {
+  status: 'available' | 'deleted';
+}
+
 interface ProjectDetail {
   projectId: number;
   title: string;
@@ -29,6 +33,7 @@ interface ProjectDetail {
   ownerUsername: string;
   isOwner: boolean;
   remixedFromVersionId: number | null;
+  remixedFrom: RemixOrigin | null;
   publishedAt: string | null;
   createdAt: string;
   updatedAt: string;
@@ -158,6 +163,7 @@ describe('projects API', () => {
       'ownerUsername',
       'projectId',
       'publishedAt',
+      'remixedFrom',
       'remixedFromVersionId',
       'title',
       'updatedAt',
@@ -171,6 +177,7 @@ describe('projects API', () => {
     assert.equal(project.ownerUsername, 'alice');
     assert.ok(project.ownerUserId > 0);
     assert.equal(project.remixedFromVersionId, null);
+    assert.equal(project.remixedFrom, null);
     assert.equal(project.publishedAt, null);
     assertIsoTimestamp(project.createdAt, 'project createdAt');
     assertIsoTimestamp(project.updatedAt, 'project updatedAt');
