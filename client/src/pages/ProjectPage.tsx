@@ -9,22 +9,29 @@ import VersionTimeline from '../components/VersionTimeline';
 import { useProject } from '../hooks/useProject';
 import './ProjectPage.css';
 
+// Route IDs are positive 32-bit integers; anything else can never resolve.
+const PROJECT_ID_PATTERN = /^[1-9]\d*$/;
+const MAX_PROJECT_ID = 2147483647;
+
 function buildDownloadFileName(title: string, versionNumber: number): string {
   const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
-  if (slug.length === 0) {
-    return `project-v${versionNumber}.stl`;
-  }
-  return `${slug}-v${versionNumber}.stl`;
+  return slug.length === 0 ? `project-v${versionNumber}.stl` : `${slug}-v${versionNumber}.stl`;
 }
 
 export default function ProjectPage() {
   const params = useParams();
-  const projectId = Number(params.projectId);
-  const hasValidProjectId = Number.isInteger(projectId) && projectId > 0;
-  const workspace = useProject(hasValidProjectId ? projectId : 0);
+  const hasValidProjectId =
+    params.projectId !== undefined &&
+    PROJECT_ID_PATTERN.test(params.projectId) &&
+    Number(params.projectId) <= MAX_PROJECT_ID;
+  const projectId = hasValidProjectId ? Number(params.projectId) : 0;
+  const workspace = useProject(projectId);
 
   const [draftCode, setDraftCode] = useState('');
   const selectedVersion = workspace.selectedVersion;
+  const previewVersion = workspace.previewVersion;
+  const previewScadCode = previewVersion === null ? '' : previewVersion.scadCode;
+  const previewVersionNumber = previewVersion === null ? 0 : previewVersion.versionNumber;
 
   // Sync the editable draft whenever another version's code is loaded.
   useEffect(() => {
@@ -35,29 +42,25 @@ export default function ProjectPage() {
     return <ProjectNotFound />;
   }
   if (workspace.project === null) {
-    if (workspace.error.length > 0) {
-      return (
-        <main className="page project-page">
-          <ErrorBanner message={workspace.error} />
-          <p>
-            <Link to="/">Back to Dashboard</Link>
-          </p>
-        </main>
-      );
-    }
     return (
       <main className="page project-page">
-        <p className="muted">Loading project…</p>
+        {workspace.error.length > 0 ? (
+          <>
+            <ErrorBanner message={workspace.error} />
+            <p><Link to="/">Back to Dashboard</Link></p>
+          </>
+        ) : (
+          <p className="muted">Loading project…</p>
+        )}
       </main>
     );
   }
 
   const project = workspace.project;
-  const isOwner = project.isOwner;
   const latestVersionId = project.latestVersion.versionId;
-  const editingEnabled = isOwner && workspace.selectedVersionId === latestVersionId;
-  const selectedVersionCode = selectedVersion === null ? '' : selectedVersion.scadCode;
-  const saveDisabled = !editingEnabled || draftCode === selectedVersionCode;
+  const editingEnabled = project.isOwner && workspace.selectedVersionId === latestVersionId;
+  const saveDisabled =
+    !editingEnabled || selectedVersion === null || draftCode === selectedVersion.scadCode;
 
   return (
     <main className="page project-page">
@@ -65,27 +68,21 @@ export default function ProjectPage() {
       {workspace.error.length > 0 && <ErrorBanner message={workspace.error} />}
       <div className="project-layout">
         <section className="preview-pane card" aria-label="3D preview">
-          {selectedVersion === null ? (
-            <p className="muted preview-loading">Loading version preview…</p>
-          ) : (
-            <ModelPreview
-              scadCode={selectedVersionCode}
-              downloadFileName={buildDownloadFileName(project.title, selectedVersion.versionNumber)}
-            />
-          )}
+          <ModelPreview
+            scadCode={previewScadCode}
+            downloadFileName={buildDownloadFileName(project.title, previewVersionNumber)}
+          />
         </section>
         <VersionTimeline
           versions={workspace.versions}
           selectedVersionId={workspace.selectedVersionId}
           latestVersionId={latestVersionId}
-          isOwner={isOwner}
+          isOwner={project.isOwner}
           onSelect={workspace.selectVersion}
           onRestore={workspace.restoreVersion}
         />
       </div>
-      {selectedVersion === null ? (
-        <p className="muted project-code-loading">Loading version code…</p>
-      ) : (
+      {selectedVersion !== null ? (
         <CodePanel
           code={draftCode}
           readOnly={!editingEnabled}
@@ -93,7 +90,10 @@ export default function ProjectPage() {
           onChange={setDraftCode}
           onSave={workspace.saveManualVersion}
         />
-      )}
+      ) : null}
+      {selectedVersion === null && workspace.error.length === 0 ? (
+        <p className="muted project-code-loading">Loading version code…</p>
+      ) : null}
     </main>
   );
 }

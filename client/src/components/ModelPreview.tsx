@@ -23,6 +23,11 @@ interface ParsedModel {
   dimensions: DimensionsMm;
 }
 
+interface ParseOutcome {
+  model: ParsedModel | null;
+  error: string | null;
+}
+
 function parseAndCenterStl(stl: ArrayBuffer): ParsedModel {
   const loader = new STLLoader();
   const geometry = loader.parse(stl);
@@ -121,12 +126,20 @@ function PreviewScene(props: SceneProps) {
 export default function ModelPreview(props: ModelPreviewProps) {
   const renderState = useOpenScad(props.scadCode);
 
-  const parsedModel = useMemo<ParsedModel | null>(() => {
+  // STL bytes from the worker are trusted shape-wise but can still be corrupt;
+  // a throwing loader must degrade to an error state, never crash the page.
+  const parseOutcome = useMemo<ParseOutcome>(() => {
     if (renderState.stl === null) {
-      return null;
+      return { model: null, error: null };
     }
-    return parseAndCenterStl(renderState.stl);
+    try {
+      return { model: parseAndCenterStl(renderState.stl), error: null };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'The model could not be displayed.';
+      return { model: null, error: message };
+    }
   }, [renderState.stl]);
+  const parsedModel = parseOutcome.model;
 
   useEffect(() => {
     return () => {
@@ -192,6 +205,13 @@ export default function ModelPreview(props: ModelPreviewProps) {
         <div className="model-preview-error" role="alert">
           <div className="model-preview-error-title">OpenSCAD compile error</div>
           <pre className="model-preview-stderr">{renderState.error}</pre>
+        </div>
+      ) : null}
+
+      {parseOutcome.error !== null ? (
+        <div className="model-preview-error" role="alert">
+          <div className="model-preview-error-title">Model preview error</div>
+          <pre className="model-preview-stderr">{parseOutcome.error}</pre>
         </div>
       ) : null}
     </section>

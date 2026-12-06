@@ -1,7 +1,7 @@
 import { requestJson } from './httpClient';
 import type { VersionDetail } from './versionsApi';
 
-export type ProjectVisibility = 'private' | 'public';
+type ProjectVisibility = 'private' | 'public';
 
 export interface ProjectSummary {
   projectId: number;

@@ -43,10 +43,22 @@ surface(file = "img_7.png");
     assert.deepEqual(scadParser.extractGeometryImageIds(scadCode), []);
   });
 
-  it('matches img_<id>.png inside longer file names because the pattern is unanchored', () => {
-    // Known quirk: /img_(\d+)\.png/ is not anchored to a path or quote boundary,
-    // so "myimg_3.png" yields image 3 even though no file named img_3.png exists.
-    assert.deepEqual(scadParser.extractGeometryImageIds('surface(file = "myimg_3.png");'), [3]);
+  it('ignores img_<id>.png references embedded in longer or invalid file names', () => {
+    // The pattern is anchored to non-name characters on both sides, requires an
+    // id starting at 1, and refuses a suffix glued onto the .png extension.
+    const idMap = new Map<number, number>([
+      [3, 99],
+      [0, 88],
+      [7, 77],
+    ]);
+    const scadCode = [
+      'surface(file = "myimg_3.png");',
+      'surface(file = "img_0.png");',
+      'surface(file = "img_7.png_backup");',
+    ].join('\n');
+
+    assert.deepEqual(scadParser.extractGeometryImageIds(scadCode), []);
+    assert.equal(scadParser.rewriteImageIds(scadCode, idMap), scadCode);
   });
 
   it('rewrites mapped ids and leaves unmapped ids unchanged', () => {

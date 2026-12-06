@@ -3,8 +3,9 @@ import type {
   RenderWorkerResponse,
   WorkerImageAsset,
 } from '../workers/openscadWorker';
+import { ApiError, fetchBytes } from '../api/httpClient';
 
-export interface RenderResult {
+interface RenderResult {
   stl: ArrayBuffer;
   log: string;
 }
@@ -35,11 +36,22 @@ interface PendingTask {
   requestId: number;
   scadCode: string;
   superseded: boolean;
+  abortController: AbortController;
   resolve: (result: RenderResult) => void;
   reject: (error: Error) => void;
 }
 
 const IMAGE_REF_PATTERN = /\bimg_([1-9]\d*)\.png\b/g;
+
+function toRenderError(err: unknown): RenderError {
+  if (err instanceof RenderError) {
+    return err;
+  }
+  if (err instanceof Error) {
+    return new RenderError(err.message, '');
+  }
+  return new RenderError('Failed to load images', '');
+}
 
 function extractImageReferences(scadCode: string): ImageRef[] {
   const seen = new Set<number>();
@@ -87,6 +99,7 @@ export class OpenScadRenderer {
         requestId,
         scadCode,
         superseded: false,
+        abortController: new AbortController(),
         resolve,
         reject,
       };
@@ -121,6 +134,7 @@ export class OpenScadRenderer {
   private cancelTask(task: PendingTask): void {
     if (!task.superseded) {
       task.superseded = true;
+      task.abortController.abort();
       task.reject(new RenderCancelledError());
     }
   }
@@ -183,22 +197,23 @@ export class OpenScadRenderer {
     void this.startTask(nextTask);
   }
 
-  private async fetchImages(scadCode: string): Promise<WorkerImageAsset[]> {
+  private async fetchImages(scadCode: string, signal: AbortSignal): Promise<WorkerImageAsset[]> {
     const refs = extractImageReferences(scadCode);
     const assets: WorkerImageAsset[] = [];
 
     for (const ref of refs) {
-      const response = await fetch(`/api/images/${ref.imageId}`, {
-        credentials: 'include',
-      });
-      if (!response.ok) {
-        throw new RenderError(
-          `Failed to load image ${ref.filename} (HTTP ${response.status})`,
-          '',
-        );
+      let bytes: Uint8Array;
+      try {
+        bytes = await fetchBytes(`/api/images/${ref.imageId}`, signal);
+      } catch (err) {
+        if (err instanceof ApiError) {
+          throw new RenderError(`Failed to load image ${ref.filename} (HTTP ${err.status})`, '');
+        }
+        throw err;
       }
-      const bytes = await response.arrayBuffer();
-      assets.push({ filename: ref.filename, bytes });
+      // fetchBytes always wraps a freshly allocated ArrayBuffer, so the view
+      // covers its whole buffer and that buffer is a transferable ArrayBuffer.
+      assets.push({ filename: ref.filename, bytes: bytes.buffer as ArrayBuffer });
     }
 
     return assets;
@@ -209,17 +224,13 @@ export class OpenScadRenderer {
 
     let images: WorkerImageAsset[];
     try {
-      images = await this.fetchImages(task.scadCode);
+      images = await this.fetchImages(task.scadCode, task.abortController.signal);
     } catch (err) {
       if (this.activeTask === task) {
         this.activeTask = null;
       }
       if (!this.disposed && !task.superseded) {
-        const renderErr =
-          err instanceof RenderError
-            ? err
-            : new RenderError(err instanceof Error ? err.message : 'Failed to load images', '');
-        task.reject(renderErr);
+        task.reject(toRenderError(err));
       }
       this.flushQueue();
       return;

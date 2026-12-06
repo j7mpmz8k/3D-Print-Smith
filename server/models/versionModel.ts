@@ -1,8 +1,8 @@
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import { BadRequestError, NotFoundError } from '../errors';
 import { ScadParser } from '../services/scadParser';
 
-export type VersionSource =
+type VersionSource =
   | 'lithophane'
   | 'ai'
   | 'manual'
@@ -11,7 +11,7 @@ export type VersionSource =
   | 'image_edit'
   | 'blank';
 
-export interface VersionSummary {
+interface VersionSummary {
   versionId: number;
   versionNumber: number;
   parentVersionId: number | null;
@@ -21,7 +21,7 @@ export interface VersionSummary {
   createdAt: string;
 }
 
-export interface VersionImageLink {
+interface VersionImageLink {
   imageId: number;
   role: 'geometry' | 'reference';
 }
@@ -154,43 +154,93 @@ export class VersionModel {
   }
 
   private async insertVersion(input: CreateVersionInput): Promise<VersionDetail> {
-    const imageIds = this.scadParser.extractGeometryImageIds(input.scadCode);
-    await this.assertImagesBelongToProject(input.projectId, imageIds);
+    if (input.scadCode.includes('\u0000')) {
+      throw new BadRequestError('scadCode must not contain NUL characters');
+    }
+    if (input.prompt !== null && input.prompt.includes('\u0000')) {
+      throw new BadRequestError('Prompt must not contain NUL characters');
+    }
 
-    const maxResult = await this.pool.query<{ max_version_number: number }>(
+    const imageIds = this.scadParser.extractGeometryImageIds(input.scadCode);
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const versionId = await this.insertVersionRows(client, input, imageIds);
+      await client.query('COMMIT');
+      return this.getById(input.projectId, versionId);
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  // Concurrent saves on one project serialize here: locking the project row
+  // before reading MAX(version_number) removes the TOCTOU race that used to
+  // violate versions_project_id_version_number_key under parallel requests.
+  private async insertVersionRows(
+    db: PoolClient,
+    input: CreateVersionInput,
+    imageIds: number[],
+  ): Promise<number> {
+    const lockedProject = await db.query<{ project_id: number }>(
+      'SELECT project_id FROM projects WHERE project_id = $1 FOR UPDATE',
+      [input.projectId],
+    );
+    if (lockedProject.rows.length === 0) {
+      throw new NotFoundError('Project not found');
+    }
+
+    await this.assertImagesBelongToProject(db, input.projectId, imageIds);
+
+    let parentVersionId = input.parentVersionId;
+    if (parentVersionId === null) {
+      const latestResult = await db.query<{ version_id: number }>(
+        'SELECT version_id FROM versions WHERE project_id = $1 ORDER BY version_number DESC LIMIT 1',
+        [input.projectId],
+      );
+      parentVersionId =
+        latestResult.rows.length === 0 ? null : Number(latestResult.rows[0].version_id);
+    }
+
+    const maxResult = await db.query<{ max_version_number: number }>(
       'SELECT COALESCE(MAX(version_number), 0) AS max_version_number FROM versions WHERE project_id = $1',
       [input.projectId],
     );
     const versionNumber = Number(maxResult.rows[0].max_version_number) + 1;
 
-    const inserted = await this.pool.query<{ version_id: number }>(
+    const inserted = await db.query<{ version_id: number }>(
       `INSERT INTO versions (project_id, parent_version_id, version_number, scad_code, source, prompt)
        VALUES ($1, $2, $3, $4, $5, $6)
        RETURNING version_id`,
-      [input.projectId, input.parentVersionId, versionNumber, input.scadCode, input.source, input.prompt],
+      [input.projectId, parentVersionId, versionNumber, input.scadCode, input.source, input.prompt],
     );
-    const versionId = inserted.rows[0].version_id;
+    const versionId = Number(inserted.rows[0].version_id);
 
     for (const imageId of imageIds) {
-      await this.pool.query(
+      await db.query(
         'INSERT INTO version_images (version_id, image_id, role) VALUES ($1, $2, $3)',
         [versionId, imageId, 'geometry'],
       );
     }
 
-    await this.pool.query(
+    await db.query(
       'UPDATE projects SET updated_at = now() WHERE project_id = $1',
       [input.projectId],
     );
-
-    return this.getById(input.projectId, versionId);
+    return versionId;
   }
 
-  private async assertImagesBelongToProject(projectId: number, imageIds: number[]): Promise<void> {
+  private async assertImagesBelongToProject(
+    db: PoolClient,
+    projectId: number,
+    imageIds: number[],
+  ): Promise<void> {
     if (imageIds.length === 0) {
       return;
     }
-    const result = await this.pool.query<{ image_id: number }>(
+    const result = await db.query<{ image_id: number }>(
       'SELECT image_id FROM images WHERE project_id = $1',
       [projectId],
     );

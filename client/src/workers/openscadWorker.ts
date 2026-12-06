@@ -54,6 +54,17 @@ function formatErrorText(stderrLines: string[], thrownError: unknown): string {
   return 'OpenSCAD compilation failed with no geometry output.';
 }
 
+// Binary STL: 80-byte header plus a 4-byte little-endian triangle count. A
+// payload with no triangles parses to a 0.0 × 0.0 × 0.0 mm mesh, so treat it
+// as a failure instead of handing empty geometry to the preview.
+function isEmptyBinaryStl(bytes: Uint8Array): boolean {
+  if (bytes.byteLength <= 84) {
+    return true;
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  return view.getUint32(80, true) === 0;
+}
+
 async function compileScad(request: RenderWorkerRequest): Promise<RenderWorkerResponse> {
   const stdoutLines: string[] = [];
   const stderrLines: string[] = [];
@@ -96,11 +107,11 @@ async function compileScad(request: RenderWorkerRequest): Promise<RenderWorkerRe
     }
 
     const rawBytes = instance.FS.readFile('/output.stl', { encoding: 'binary' });
-    if (rawBytes.byteLength === 0) {
+    if (isEmptyBinaryStl(rawBytes)) {
       return {
         requestId: request.requestId,
         ok: false,
-        error: formatErrorText(stderrLines, null),
+        error: 'OpenSCAD produced an empty STL with no triangles to display.',
         log,
       };
     }

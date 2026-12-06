@@ -4,7 +4,7 @@ import { VersionModel, type VersionDetail } from './versionModel';
 
 export type Visibility = 'private' | 'public';
 
-export interface ProjectSummary {
+interface ProjectSummary {
   projectId: number;
   title: string;
   visibility: Visibility;
@@ -20,7 +20,7 @@ export interface ProjectPatch {
   visibility: Visibility | null;
 }
 
-export interface ProjectDetail {
+interface ProjectDetail {
   projectId: number;
   title: string;
   description: string;
@@ -78,6 +78,29 @@ function toProjectSummary(row: ProjectSummaryRow): ProjectSummary {
   };
 }
 
+function containsForbiddenCharacter(value: string): boolean {
+  for (const char of value) {
+    const code = char.charCodeAt(0);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Titles are trimmed and must land between 1 and 100 visible characters with
+// no NUL or other control bytes, or Postgres would reject the row with a 500.
+function validateTitle(rawTitle: string): string {
+  const trimmedTitle = rawTitle.trim();
+  if (trimmedTitle.length < 1 || trimmedTitle.length > 100) {
+    throw new BadRequestError('Title must be between 1 and 100 characters');
+  }
+  if (containsForbiddenCharacter(trimmedTitle)) {
+    throw new BadRequestError('Title contains invalid characters');
+  }
+  return trimmedTitle;
+}
+
 export class ProjectModel {
   private pool: Pool;
   private versionModel: VersionModel;
@@ -111,10 +134,7 @@ export class ProjectModel {
   }
 
   async create(userId: number, title: string): Promise<ProjectDetail> {
-    const trimmedTitle = title.trim();
-    if (trimmedTitle.length < 1 || trimmedTitle.length > 100) {
-      throw new BadRequestError('Title must be between 1 and 100 characters');
-    }
+    const trimmedTitle = validateTitle(title);
 
     const inserted = await this.pool.query<{ project_id: number }>(
       'INSERT INTO projects (owner_user_id, title) VALUES ($1, $2) RETURNING project_id',
@@ -170,10 +190,13 @@ export class ProjectModel {
     const updates: string[] = [];
     const values: unknown[] = [];
     if (patch.title !== null) {
-      values.push(patch.title);
+      values.push(validateTitle(patch.title));
       updates.push(`title = $${values.length}`);
     }
     if (patch.description !== null) {
+      if (patch.description.includes('\u0000')) {
+        throw new BadRequestError('Description must not contain NUL characters');
+      }
       values.push(patch.description);
       updates.push(`description = $${values.length}`);
     }

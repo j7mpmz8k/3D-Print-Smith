@@ -10,6 +10,7 @@ interface UseProjectValue {
   versions: VersionSummary[];
   selectedVersionId: number | null;
   selectedVersion: VersionDetail | null;
+  previewVersion: VersionDetail | null;
   loading: boolean;
   error: string;
   notFound: boolean;
@@ -29,9 +30,13 @@ export function useProject(projectId: number): UseProjectValue {
   const [versions, setVersions] = useState<VersionSummary[]>([]);
   const [selectedVersionId, setSelectedVersionId] = useState<number | null>(null);
   const [selectedVersion, setSelectedVersion] = useState<VersionDetail | null>(null);
+  // previewVersion keeps the most recently loaded version detail across version
+  // switches so the 3D preview (WebGL canvas + worker) never remounts or blanks.
+  const [previewVersion, setPreviewVersion] = useState<VersionDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [notFound, setNotFound] = useState(false);
+  const loadedVersionIdRef = useRef<number | null>(null);
 
   // Reset every piece of state and reload whenever the route's projectId changes.
   useEffect(() => {
@@ -39,6 +44,8 @@ export function useProject(projectId: number): UseProjectValue {
     setVersions([]);
     setSelectedVersionId(null);
     setSelectedVersion(null);
+    setPreviewVersion(null);
+    loadedVersionIdRef.current = null;
     setError('');
     setNotFound(false);
     setLoading(true);
@@ -84,8 +91,13 @@ export function useProject(projectId: number): UseProjectValue {
   }, [projectId]);
 
   // Load the code of whichever version is selected; clears the stale one first.
+  // Skipped when that version's detail is already in hand (fresh save/restore),
+  // and on failure the error banner shows instead of an eternal loading state.
   useEffect(() => {
     if (selectedVersionId === null) {
+      return;
+    }
+    if (loadedVersionIdRef.current === selectedVersionId) {
       return;
     }
     setSelectedVersion(null);
@@ -94,7 +106,9 @@ export function useProject(projectId: number): UseProjectValue {
       .getVersion(projectId, selectedVersionId)
       .then((detail) => {
         if (!cancelled) {
+          loadedVersionIdRef.current = selectedVersionId;
           setSelectedVersion(detail);
+          setPreviewVersion(detail);
         }
       })
       .catch((caught) => {
@@ -128,6 +142,9 @@ export function useProject(projectId: number): UseProjectValue {
         }
         return { ...current, latestVersion: created };
       });
+      loadedVersionIdRef.current = created.versionId;
+      setSelectedVersion(created);
+      setPreviewVersion(created);
       setSelectedVersionId(created.versionId);
     },
     [projectId],
@@ -146,6 +163,9 @@ export function useProject(projectId: number): UseProjectValue {
         }
         return { ...current, latestVersion: created };
       });
+      loadedVersionIdRef.current = created.versionId;
+      setSelectedVersion(created);
+      setPreviewVersion(created);
       setSelectedVersionId(created.versionId);
     },
     [projectId],
@@ -167,6 +187,7 @@ export function useProject(projectId: number): UseProjectValue {
     versions,
     selectedVersionId,
     selectedVersion,
+    previewVersion,
     loading,
     error,
     notFound,

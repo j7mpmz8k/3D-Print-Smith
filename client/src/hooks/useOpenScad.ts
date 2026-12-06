@@ -5,9 +5,9 @@ import {
   RenderError,
 } from '../lib/openScadRenderer';
 
-export type OpenScadRenderStatus = 'idle' | 'rendering' | 'success' | 'error';
+type OpenScadRenderStatus = 'idle' | 'rendering' | 'success' | 'error';
 
-export interface OpenScadState {
+interface OpenScadState {
   status: OpenScadRenderStatus;
   stl: ArrayBuffer | null;
   error: string | null;

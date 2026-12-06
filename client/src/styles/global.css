@@ -13,6 +13,8 @@
   --accent-soft: #fdf0e0;
   --accent-ring: rgba(180, 83, 9, 0.18);
   --on-accent: #ffffff;
+  --version-badge-bg: #ece7f6;
+  --version-badge-text: #5b4a9e;
   --danger: #b3261e;
   --danger-bg: #fcebea;
   --danger-border: #ecc8c5;

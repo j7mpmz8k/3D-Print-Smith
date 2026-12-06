@@ -51,3 +51,11 @@ export async function requestJson<T>(path: string, options: RequestInit): Promis
 
   return payload as T;
 }
+
+export async function fetchBytes(path: string, signal: AbortSignal): Promise<Uint8Array> {
+  const response = await fetch(path, { credentials: 'include', signal });
+  if (!response.ok) {
+    throw new ApiError(response.status, `Request failed with status ${response.status}`);
+  }
+  return new Uint8Array(await response.arrayBuffer());
+}

@@ -1,22 +1,7 @@
 import type { NextFunction, Request, Response } from 'express';
-import { BadRequestError, NotFoundError, UnauthorizedError } from '../errors';
-import { ProjectModel, type ProjectPatch, type Visibility } from '../models/projectModel';
-
-function requireSessionUserId(req: Request): number {
-  const userId = req.session.userId;
-  if (userId === undefined) {
-    throw new UnauthorizedError('Authentication required');
-  }
-  return userId;
-}
-
-function parseProjectId(req: Request): number {
-  const projectId = Number(req.params.projectId);
-  if (!Number.isInteger(projectId) || projectId <= 0) {
-    throw new NotFoundError('Project not found');
-  }
-  return projectId;
-}
+import { BadRequestError } from '../errors';
+import { ProjectModel, type ProjectPatch } from '../models/projectModel';
+import { parsePositiveIntId, requireSessionUserId } from './requestHelpers';
 
 function parseTitle(value: unknown): string {
   if (typeof value !== 'string') {
@@ -49,7 +34,7 @@ function parsePatch(req: Request): ProjectPatch {
     if (body.visibility !== 'private' && body.visibility !== 'public') {
       throw new BadRequestError('Visibility must be private or public');
     }
-    patch.visibility = body.visibility as Visibility;
+    patch.visibility = body.visibility;
     fieldCount += 1;
   }
   if (fieldCount === 0) {
@@ -92,7 +77,7 @@ export class ProjectController {
 
   get = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
-      const projectId = parseProjectId(req);
+      const projectId = parsePositiveIntId(req.params.projectId, 'Project');
       const project = await this.projectModel.getViewable(projectId, req.session.userId);
       res.status(200).json({ project });
     } catch (err) {
@@ -103,7 +88,7 @@ export class ProjectController {
   patch = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
       const userId = requireSessionUserId(req);
-      const projectId = parseProjectId(req);
+      const projectId = parsePositiveIntId(req.params.projectId, 'Project');
       const patch = parsePatch(req);
       const project = await this.projectModel.update(projectId, userId, patch);
       res.status(200).json({ project });
@@ -115,7 +100,7 @@ export class ProjectController {
   destroy = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
       const userId = requireSessionUserId(req);
-      const projectId = parseProjectId(req);
+      const projectId = parsePositiveIntId(req.params.projectId, 'Project');
       await this.projectModel.delete(projectId, userId);
       res.status(200).json({ ok: true });
     } catch (err) {

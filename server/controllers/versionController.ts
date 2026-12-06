@@ -1,7 +1,8 @@
 import type { NextFunction, Request, Response } from 'express';
-import { BadRequestError, NotFoundError, UnauthorizedError } from '../errors';
+import { BadRequestError } from '../errors';
 import { ProjectModel } from '../models/projectModel';
 import { VersionModel } from '../models/versionModel';
+import { parsePositiveIntId, requireSessionUserId } from './requestHelpers';
 
 type NewVersionSource = 'manual' | 'lithophane' | 'image_edit';
 
@@ -20,30 +21,6 @@ function isNewVersionSource(value: string): value is NewVersionSource {
     }
   }
   return false;
-}
-
-function requireSessionUserId(req: Request): number {
-  const userId = req.session.userId;
-  if (userId === undefined) {
-    throw new UnauthorizedError('Authentication required');
-  }
-  return userId;
-}
-
-function parseProjectId(req: Request): number {
-  const projectId = Number(req.params.projectId);
-  if (!Number.isInteger(projectId) || projectId <= 0) {
-    throw new NotFoundError('Project not found');
-  }
-  return projectId;
-}
-
-function parseVersionId(req: Request): number {
-  const versionId = Number(req.params.versionId);
-  if (!Number.isInteger(versionId) || versionId <= 0) {
-    throw new NotFoundError('Version not found');
-  }
-  return versionId;
 }
 
 function parseVersionInput(req: Request): VersionInput {
@@ -80,7 +57,7 @@ export class VersionController {
 
   list = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
-      const projectId = parseProjectId(req);
+      const projectId = parsePositiveIntId(req.params.projectId, 'Project');
       await this.projectModel.getViewable(projectId, req.session.userId);
       const versions = await this.versionModel.listForProject(projectId);
       res.status(200).json({ versions });
@@ -91,8 +68,8 @@ export class VersionController {
 
   get = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
-      const projectId = parseProjectId(req);
-      const versionId = parseVersionId(req);
+      const projectId = parsePositiveIntId(req.params.projectId, 'Project');
+      const versionId = parsePositiveIntId(req.params.versionId, 'Version');
       await this.projectModel.getViewable(projectId, req.session.userId);
       const version = await this.versionModel.getById(projectId, versionId);
       res.status(200).json({ version });
@@ -104,12 +81,14 @@ export class VersionController {
   create = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
       const userId = requireSessionUserId(req);
-      const projectId = parseProjectId(req);
-      const project = await this.projectModel.getOwned(projectId, userId);
+      const projectId = parsePositiveIntId(req.params.projectId, 'Project');
+      // Ownership check only; the parent version is resolved inside VersionModel
+      // while the project row is locked, so concurrent saves stay consistent.
+      await this.projectModel.getOwned(projectId, userId);
       const input = parseVersionInput(req);
       const version = await this.versionModel.create({
         projectId,
-        parentVersionId: project.latestVersion.versionId,
+        parentVersionId: null,
         scadCode: input.scadCode,
         source: input.source,
         prompt: input.prompt,
@@ -123,8 +102,8 @@ export class VersionController {
   restore = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
       const userId = requireSessionUserId(req);
-      const projectId = parseProjectId(req);
-      const versionId = parseVersionId(req);
+      const projectId = parsePositiveIntId(req.params.projectId, 'Project');
+      const versionId = parsePositiveIntId(req.params.versionId, 'Version');
       await this.projectModel.getOwned(projectId, userId);
       const version = await this.versionModel.restore(projectId, versionId);
       res.status(201).json({ version });

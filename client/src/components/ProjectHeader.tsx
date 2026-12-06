@@ -19,6 +19,7 @@ export default function ProjectHeader(props: ProjectHeaderProps) {
 
   function startRenaming(): void {
     setTitleDraft(project.title);
+    setError('');
     setRenaming(true);
   }
 

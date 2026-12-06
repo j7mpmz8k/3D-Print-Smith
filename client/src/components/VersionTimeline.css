@@ -70,8 +70,8 @@
 
 .version-source-restore,
 .version-source-remix {
-  background: #ece7f6;
-  color: #5b4a9e;
+  background: var(--version-badge-bg);
+  color: var(--version-badge-text);
 }
 
 .version-number {

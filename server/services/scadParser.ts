@@ -1,4 +1,7 @@
-const IMAGE_REFERENCE_PATTERN = /img_(\d+)\.png/g;
+// Anchored so only standalone `img_<id>.png` references match: names like
+// `myimg_3.png`, invalid ids like `img_0.png`, and suffixed names like
+// `img_7.png_backup` must be left alone (and never rewritten).
+const IMAGE_REFERENCE_PATTERN = /(?<![a-zA-Z0-9_-])img_([1-9]\d*)\.png(?![a-zA-Z0-9_.-])/g;
 
 export class ScadParser {
   extractGeometryImageIds(scadCode: string): number[] {

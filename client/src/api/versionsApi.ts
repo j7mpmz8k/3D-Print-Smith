@@ -1,8 +1,8 @@
 import { requestJson } from './httpClient';
 
-export type VersionSource = 'lithophane' | 'ai' | 'manual' | 'restore' | 'remix' | 'image_edit' | 'blank';
+type VersionSource = 'lithophane' | 'ai' | 'manual' | 'restore' | 'remix' | 'image_edit' | 'blank';
 
-export type VersionCreateSource = 'manual' | 'lithophane' | 'image_edit';
+type VersionCreateSource = 'manual' | 'lithophane' | 'image_edit';
 
 export interface VersionSummary {
   versionId: number;
@@ -14,7 +14,7 @@ export interface VersionSummary {
   createdAt: string;
 }
 
-export interface VersionImageLink {
+interface VersionImageLink {
   imageId: number;
   role: 'geometry' | 'reference';
 }
@@ -24,7 +24,7 @@ export interface VersionDetail extends VersionSummary {
   images: VersionImageLink[];
 }
 
-export interface VersionCreateInput {
+interface VersionCreateInput {
   scadCode: string;
   source: VersionCreateSource;
   prompt: string | null;
