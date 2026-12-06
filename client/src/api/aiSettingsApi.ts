@@ -1,0 +1,66 @@
+import { requestJson } from './httpClient';
+
+export interface AiSettingsSummary {
+  baseUrl: string;
+  model: string;
+  hasKey: boolean;
+  keyLast4: string | null;
+  updatedAt: string;
+}
+
+export interface AiSettingsSaveInput {
+  baseUrl: string;
+  model: string;
+  apiKey: string;
+}
+
+export interface AiTestResult {
+  ok: true;
+  model: string;
+  latencyMs: number;
+}
+
+interface SettingsResponse {
+  settings: AiSettingsSummary | null;
+}
+
+interface SaveResponse {
+  settings: AiSettingsSummary;
+}
+
+interface TestResponse {
+  result: AiTestResult;
+}
+
+export const aiSettingsApi = {
+  async get(): Promise<AiSettingsSummary | null> {
+    const response = await requestJson<SettingsResponse>('/api/settings/ai', {});
+    return response.settings;
+  },
+
+  async save(input: AiSettingsSaveInput): Promise<AiSettingsSummary> {
+    const response = await requestJson<SaveResponse>('/api/settings/ai', {
+      method: 'PUT',
+      body: JSON.stringify({
+        baseUrl: input.baseUrl.trim(),
+        model: input.model.trim(),
+        apiKey: input.apiKey.trim(),
+      }),
+    });
+    return response.settings;
+  },
+
+  async deleteKey(): Promise<AiSettingsSummary | null> {
+    const response = await requestJson<SettingsResponse>('/api/settings/ai/key', {
+      method: 'DELETE',
+    });
+    return response.settings;
+  },
+
+  async testConnection(): Promise<AiTestResult> {
+    const response = await requestJson<TestResponse>('/api/settings/ai/test', {
+      method: 'POST',
+    });
+    return response.result;
+  },
+};

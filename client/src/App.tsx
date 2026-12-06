@@ -5,6 +5,7 @@ import { AuthProvider, useAuth } from './contexts/AuthContext';
 import DashboardPage from './pages/DashboardPage';
 import LoginPage from './pages/LoginPage';
 import ProjectPage from './pages/ProjectPage';
+import SettingsPage from './pages/SettingsPage';
 import SignupPage from './pages/SignupPage';
 
 interface ShellProps {
@@ -27,14 +28,6 @@ function ExploreShell() {
   return (
     <Shell title="Explore">
       <p>Public projects from the community will appear here.</p>
-    </Shell>
-  );
-}
-
-function SettingsShell() {
-  return (
-    <Shell title="Settings">
-      <p>AI provider settings will appear here.</p>
     </Shell>
   );
 }
@@ -79,7 +72,7 @@ export default function App() {
             path="/settings"
             element={
               <RequireAuth>
-                <SettingsShell />
+                <SettingsPage />
               </RequireAuth>
             }
           />
