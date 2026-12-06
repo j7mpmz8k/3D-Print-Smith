@@ -1,0 +1,127 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { imagesApi } from '../api/imagesApi';
+import type { ImageMeta } from '../api/imagesApi';
+import { getApiErrorMessage } from '../api/httpClient';
+import { useAuth } from '../contexts/AuthContext';
+
+interface UseImagesValue {
+  images: ImageMeta[];
+  loading: boolean;
+  error: string;
+  uploadImage: (file: Blob, filename: string, derivedFromImageId: number | null) => Promise<ImageMeta>;
+  refresh: () => Promise<void>;
+}
+
+/**
+ * ViewModel over imagesApi for one project's image gallery. Resets whenever
+ * the route's projectId or the signed-in viewer changes, waits for the initial
+ * session probe before the first load, and race-guards every async result via
+ * a ref so responses for a stale project never clobber current state.
+ */
+export function useImages(projectId: number | null): UseImagesValue {
+  // Latest projectId; async callbacks compare against it so responses that
+  // arrive after the user navigated elsewhere are discarded.
+  const projectIdRef = useRef<number | null>(projectId);
+  projectIdRef.current = projectId;
+
+  // Project pages sit outside <RequireAuth> for public viewing, so this hook
+  // subscribes to auth state itself: the image list must load with the final
+  // viewer identity (login/logout included), never a transient one.
+  const auth = useAuth();
+  const authLoading = auth.loading;
+  const viewerUserId = auth.user === null ? null : auth.user.userId;
+
+  const [images, setImages] = useState<ImageMeta[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    setImages([]);
+    setError('');
+    setLoading(true);
+
+    if (projectId === null) {
+      setLoading(false);
+      return;
+    }
+
+    // Wait for the initial session probe so viewability is judged with the
+    // final viewer identity instead of a transient unauthenticated state.
+    if (authLoading) {
+      return;
+    }
+
+    let cancelled = false;
+    imagesApi
+      .list(projectId)
+      .then((list) => {
+        if (!cancelled) {
+          setImages(list);
+        }
+      })
+      .catch((caught) => {
+        if (!cancelled) {
+          setError(getApiErrorMessage(caught));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoading(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [projectId, authLoading, viewerUserId]);
+
+  const uploadImage = useCallback(
+    async (file: Blob, filename: string, derivedFromImageId: number | null): Promise<ImageMeta> => {
+      const activeProjectId = projectIdRef.current;
+      if (activeProjectId === null) {
+        throw new Error('Images can only be uploaded inside a project');
+      }
+      const created = await imagesApi.upload(activeProjectId, file, filename.trim(), derivedFromImageId);
+      if (projectIdRef.current !== activeProjectId) {
+        return created;
+      }
+      // The API lists newest first, so a fresh upload goes to the front.
+      setImages((current) => [created, ...current]);
+      setError('');
+      return created;
+    },
+    [],
+  );
+
+  const refresh = useCallback(async (): Promise<void> => {
+    const activeProjectId = projectIdRef.current;
+    if (activeProjectId === null) {
+      return;
+    }
+    setLoading(true);
+    try {
+      const list = await imagesApi.list(activeProjectId);
+      if (projectIdRef.current !== activeProjectId) {
+        return;
+      }
+      setImages(list);
+      setError('');
+    } catch (caught) {
+      if (projectIdRef.current !== activeProjectId) {
+        return;
+      }
+      setError(getApiErrorMessage(caught));
+    } finally {
+      if (projectIdRef.current === activeProjectId) {
+        setLoading(false);
+      }
+    }
+  }, []);
+
+  return {
+    images,
+    loading,
+    error,
+    uploadImage,
+    refresh,
+  };
+}
