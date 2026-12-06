@@ -3,34 +3,11 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import Navbar from './components/Navbar';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import DashboardPage from './pages/DashboardPage';
+import ExplorePage from './pages/ExplorePage';
 import LoginPage from './pages/LoginPage';
 import ProjectPage from './pages/ProjectPage';
 import SettingsPage from './pages/SettingsPage';
 import SignupPage from './pages/SignupPage';
-
-interface ShellProps {
-  title: string;
-  children: ReactNode;
-}
-
-function Shell({ title, children }: ShellProps) {
-  return (
-    <main className="page">
-      <section className="card shell-card">
-        <h1 className="shell-title">{title}</h1>
-        <div className="shell-body">{children}</div>
-      </section>
-    </main>
-  );
-}
-
-function ExploreShell() {
-  return (
-    <Shell title="Explore">
-      <p>Public projects from the community will appear here.</p>
-    </Shell>
-  );
-}
 
 interface RequireAuthProps {
   children: ReactNode;
@@ -67,7 +44,7 @@ export default function App() {
               </RequireAuth>
             }
           />
-          <Route path="/explore" element={<ExploreShell />} />
+          <Route path="/explore" element={<ExplorePage />} />
           <Route
             path="/settings"
             element={
