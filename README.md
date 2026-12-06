@@ -25,7 +25,7 @@ What you can do with PrintSmith:
 **Accounts & projects**
 
 - Sign up, log in, log out (bcrypt-hashed passwords, Postgres-backed session cookies)
-- Projects dashboard: create, rename, describe, delete, set private/public
+- Projects dashboard: create and delete projects; Project header: rename, edit the project description, and toggle private/public visibility
 - Private projects return `404` (never `403`) to non-owners, so existence is never leaked
 
 **Geometry & editing**
@@ -44,7 +44,8 @@ What you can do with PrintSmith:
 **3D preview**
 
 - In-browser STL compilation with `@lofcz/openscad-wasm` in a Web Worker (Manifold backend)
-- Interactive Three.js preview (`@react-three/fiber` + `@react-three/drei`) and one-click STL download
+- Interactive Three.js preview (`@react-three/fiber` + `@react-three/drei`) with Reset View, Wireframe toggle, and an mm bounding-box readout (with a 220x220 mm build-plate warning), plus one-click STL download
+- 1-click Copy Code in the CodeMirror editor, and 1-click "Fix with AI" on OpenSCAD compile errors
 - Automatic version thumbnails captured from the 3D canvas
 
 **Versioning & sharing**
@@ -54,7 +55,7 @@ What you can do with PrintSmith:
 - Public read-only project view, publish/unpublish toggle
 - Remix copies a public project into your account, rewrites `img_<id>.png` references, and tracks origin — with graceful "Remixed from a deleted project" attribution when the original is unpublished/deleted
 
-**Out of scope (stretch ideas, intentionally not implemented):** likes/favorites, side-by-side version diff, AI mesh generation (e.g. Meshy) for organic shapes, curved/cylindrical lithophanes, auto-retry when AI code fails to compile.
+**Out of scope (stretch ideas, intentionally not implemented):** likes/favorites, side-by-side version diff, AI mesh generation (e.g. Meshy) for organic shapes, curved/cylindrical lithophanes, automatic compile-error retry loop (1-click manual "Fix with AI" is implemented).
 
 ---
 
@@ -78,7 +79,7 @@ What you can do with PrintSmith:
 
 **Binary asset exception:** the API is JSON-only except for two raw-byte GET routes — `GET /api/images/:imageId` (serves stored image bytes) and `GET /api/versions/:versionId/thumbnail` (serves version thumbnail PNGs). Every other endpoint, including uploads and all error responses, returns JSON.
 
-**Database schema** (`server/migrations/001_init.sql`): `users`, `user_ai_settings`, `projects`, `versions` (self-referencing `parent_version_id` tree), `images` (with `derived_from_image_id`), `version_images` (PK `(version_id, image_id, role)` so one image can be both `reference` and `geometry`), plus the `session` table and `ai_requests` log.
+**Database schema** (`server/migrations/001_init.sql`, with secondary database indexes in `server/migrations/002_indexes.sql`): `users`, `user_ai_settings`, `projects`, `versions` (self-referencing `parent_version_id` tree), `images` (with `derived_from_image_id`), `version_images` (PK `(version_id, image_id, role)` so one image can be both `reference` and `geometry`), plus the `session` table and `ai_requests` log.
 
 ---
 
@@ -176,6 +177,8 @@ PrintSmith works with any OpenAI-compatible endpoint. For example, the **Local S
 - API keys are **encrypted at rest with AES-256-GCM** (random IV per encryption, verified auth tag on decrypt).
 - Keys are **decrypted only during an active LLM request** on the server and are **never returned** in any API response — only `hasKey` and the last 4 characters (`keyLast4`) are ever shown.
 - Keys are **never logged**, not even on error paths.
+- Changing the provider URL to a different origin **requires re-entering the API key**, so a stored key can never be redirected to a different host.
+- Upstream LLM responses are **redirect-disabled and size-capped**.
 
 ---
 
@@ -189,11 +192,11 @@ Run from the repo root:
 | `npm run lint` | ESLint over `client` and `server` — must pass with 0 errors |
 | `npm run build` | Production Vite build of the SPA |
 | `npm test` | `node:test` + `supertest` suite against the real Express app and a real test PostgreSQL database (`TEST_DATABASE_URL`): API route tests (auth, ownership, privacy, CRUD, remix) plus deep-module tests (crypto, SCAD parser, AI service with an injected fetch stub, and WASM integration tests) |
-| `npm run test:e2e` | Playwright headless-browser smoke test |
+| `npm run test:e2e` | Playwright full-workflow headless-browser E2E suite (7 journeys covering auth, versions/STL, image editor/lithophane WASM, AI settings, multimodal AI, Explore/Remix, and responsive checks) |
 
 Notes:
 
-- `npm test` requires `TEST_DATABASE_URL` in `.env` and refuses to run if it equals `DATABASE_URL`.
+- BOTH `npm test` and `npm run test:e2e` require `TEST_DATABASE_URL` in `.env`, distinct from `DATABASE_URL` (the test suite refuses to run against the same database).
 - On a fresh machine, install the E2E browser first: `npx playwright install chromium`.
 
 ---
@@ -213,19 +216,21 @@ A grader walkthrough covering the full app:
 
 **Project CRUD**
 
-- [ ] Create a project (starter version 1), rename it, edit its description, toggle private/public, delete it
+- [ ] Create a project (starter version 1), rename it, add/edit its description, toggle private/public, delete it
 
 **Manual OpenSCAD + 3D Preview + STL Download**
 
-- [ ] Open a project, edit the OpenSCAD code in the editor, save as a manual version
-- [ ] 3D preview renders without a page freeze; a compile error shows the stderr diagnostics
+- [ ] Open a project, edit the OpenSCAD code in the editor, test Copy Code, save as a manual version
+- [ ] 3D preview renders without a page freeze; test Reset View and the Wireframe toggle; a compile error shows the stderr diagnostics
+- [ ] Introduce an OpenSCAD syntax error; with AI settings configured, test "Fix with AI" to repair the compile error
 - [ ] Download the STL and confirm it's a valid binary STL
 
 **Image Upload + Canvas Editor + Lithophane Generation**
 
 - [ ] Upload an image; verify it appears in the image list
-- [ ] Use the editor: eraser (with undo), crop, brightness/contrast; save the edit (creates a derived image + `image_edit` version)
+- [ ] Use the editor: eraser (with undo), crop, brightness/contrast; save the edit (creates a derived PNG image)
 - [ ] Run the Lithophane form on an image; verify a new lithophane version renders a photo-relief plate; adjust parameters (invert, thickness, border)
+- [ ] Edit the lithophane's source image again and click **Use in model** on the derived image to create an image_edit version with rewritten `img_<id>.png` references
 
 **Version Timeline + Restore**
 
