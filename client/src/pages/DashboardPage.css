@@ -1,0 +1,28 @@
+.dashboard-head {
+  margin-bottom: 1.25rem;
+}
+
+.dashboard-head h1 {
+  font-size: 1.6rem;
+  margin-bottom: 0.25rem;
+}
+
+.project-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 1.1rem;
+}
+
+.dashboard-empty {
+  text-align: center;
+  padding: 2.5rem 1.5rem;
+}
+
+.dashboard-empty h2 {
+  margin-bottom: 0.4rem;
+}
+
+.dashboard-explore {
+  margin-top: 1.75rem;
+  font-size: 0.9rem;
+}

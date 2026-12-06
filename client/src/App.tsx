@@ -2,7 +2,9 @@ import type { ReactNode } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import Navbar from './components/Navbar';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
+import DashboardPage from './pages/DashboardPage';
 import LoginPage from './pages/LoginPage';
+import ProjectPage from './pages/ProjectPage';
 import SignupPage from './pages/SignupPage';
 
 interface ShellProps {
@@ -21,14 +23,6 @@ function Shell({ title, children }: ShellProps) {
   );
 }
 
-function DashboardShell() {
-  return (
-    <Shell title="My Projects">
-      <p>Projects you create will appear here.</p>
-    </Shell>
-  );
-}
-
 function ExploreShell() {
   return (
     <Shell title="Explore">
@@ -41,14 +35,6 @@ function SettingsShell() {
   return (
     <Shell title="Settings">
       <p>AI provider settings will appear here.</p>
-    </Shell>
-  );
-}
-
-function ProjectShell() {
-  return (
-    <Shell title="Project Workspace">
-      <p>The modeling workspace for this project will appear here.</p>
     </Shell>
   );
 }
@@ -84,7 +70,7 @@ export default function App() {
             path="/"
             element={
               <RequireAuth>
-                <DashboardShell />
+                <DashboardPage />
               </RequireAuth>
             }
           />
@@ -97,7 +83,7 @@ export default function App() {
               </RequireAuth>
             }
           />
-          <Route path="/projects/:projectId" element={<ProjectShell />} />
+          <Route path="/projects/:projectId" element={<ProjectPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </AuthProvider>
