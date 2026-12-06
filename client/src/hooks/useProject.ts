@@ -29,6 +29,7 @@ interface UseProjectValue {
     signal: AbortSignal,
   ) => Promise<void>;
   updateProject: (patch: ProjectPatch) => Promise<void>;
+  uploadThumbnail: (versionId: number, pngBlob: Blob) => Promise<void>;
 }
 
 export type VersionSaveSource = 'manual' | 'lithophane' | 'image_edit';
@@ -277,6 +278,40 @@ export function useProject(projectId: number): UseProjectValue {
     [projectId],
   );
 
+  // Thumbnails are best-effort: capture uploads never surface errors, and a
+  // response for a project the user already left updates nothing.
+  const uploadThumbnail = useCallback(
+    async (versionId: number, pngBlob: Blob): Promise<void> => {
+      const targetProjectId = projectId;
+      try {
+        await versionsApi.uploadThumbnail(targetProjectId, versionId, pngBlob);
+      } catch {
+        return;
+      }
+      if (projectIdRef.current !== targetProjectId) {
+        return;
+      }
+      setVersions((current) => {
+        const next: VersionSummary[] = [];
+        for (const version of current) {
+          if (version.versionId === versionId) {
+            next.push({ ...version, hasThumbnail: true });
+          } else {
+            next.push(version);
+          }
+        }
+        return next;
+      });
+      setProject((current) => {
+        if (current === null || current.latestVersion.versionId !== versionId) {
+          return current;
+        }
+        return { ...current, latestVersion: { ...current.latestVersion, hasThumbnail: true } };
+      });
+    },
+    [projectId],
+  );
+
   return {
     project,
     versions,
@@ -293,5 +328,6 @@ export function useProject(projectId: number): UseProjectValue {
     restoreVersion,
     generateAiVersion,
     updateProject,
+    uploadThumbnail,
   };
 }
