@@ -1,0 +1,39 @@
+.explore-head {
+  margin-bottom: 1.25rem;
+}
+
+.explore-head h1 {
+  font-size: 1.6rem;
+  margin-bottom: 0.25rem;
+}
+
+.explore-search {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  margin-bottom: 1.25rem;
+}
+
+.explore-search-input {
+  flex: 1;
+  min-width: 220px;
+}
+
+.explore-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 1.1rem;
+}
+
+.explore-empty {
+  text-align: center;
+  padding: 2.5rem 1.5rem;
+}
+
+.explore-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1rem;
+  margin-top: 1.75rem;
+}
