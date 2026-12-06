@@ -55,13 +55,14 @@ export default function ProjectPage() {
 
   // Owners auto-capture a thumbnail for the rendered version while it has none;
   // each version is attempted at most once per project visit.
-  let onThumbnailCaptured: ((pngBlob: Blob) => void) | null = null;
+  let thumbnailVersionId: number | null = null;
+  let onThumbnailCaptured: ((capturedVersionId: number, pngBlob: Blob) => void) | null = null;
   if (project.isOwner && previewVersion !== null && !previewVersion.hasThumbnail
     && !attemptedThumbnailVersionIds.current.has(previewVersion.versionId)) {
-    const targetVersionId = previewVersion.versionId;
-    onThumbnailCaptured = (pngBlob: Blob) => {
-      attemptedThumbnailVersionIds.current.add(targetVersionId);
-      workspace.uploadThumbnail(targetVersionId, pngBlob);
+    thumbnailVersionId = previewVersion.versionId;
+    onThumbnailCaptured = (capturedVersionId: number, pngBlob: Blob) => {
+      attemptedThumbnailVersionIds.current.add(capturedVersionId);
+      workspace.uploadThumbnail(capturedVersionId, pngBlob);
     };
   }
 
@@ -76,7 +77,8 @@ export default function ProjectPage() {
           hasUnsavedCode={hasUnsavedCode} currentVersion={project.latestVersion}
           onUploadImage={images.uploadImage} onSaveVersion={workspace.saveVersion} />
         <section className="preview-pane card" aria-label="3D preview">
-          <ModelPreview scadCode={previewCode} downloadFileName={downloadName} onThumbnailCaptured={onThumbnailCaptured} />
+          <ModelPreview scadCode={previewCode} downloadFileName={downloadName}
+            thumbnailVersionId={thumbnailVersionId} onThumbnailCaptured={onThumbnailCaptured} />
         </section>
         <div className="project-right-column">
           {project.isOwner && (

@@ -308,6 +308,21 @@ export function useProject(projectId: number): UseProjectValue {
         }
         return { ...current, latestVersion: { ...current.latestVersion, hasThumbnail: true } };
       });
+      // Also flip the loaded version details so ProjectPage sees
+      // hasThumbnail === true immediately and stops asking for captures of
+      // this version without waiting for any refetch.
+      setSelectedVersion((current) => {
+        if (current === null || current.versionId !== versionId) {
+          return current;
+        }
+        return { ...current, hasThumbnail: true };
+      });
+      setPreviewVersion((current) => {
+        if (current === null || current.versionId !== versionId) {
+          return current;
+        }
+        return { ...current, hasThumbnail: true };
+      });
     },
     [projectId],
   );
