@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import type { ProjectSummary } from '../api/projectsApi';
 import { getApiErrorMessage } from '../api/httpClient';
+import { getVersionThumbnailUrl } from '../api/versionsApi';
 import ErrorBanner from './ErrorBanner';
 import './ProjectCard.css';
 
@@ -61,7 +62,7 @@ export default function ProjectCard(props: ProjectCardProps) {
           <div className="project-card-thumb">
             <img
               className="project-card-thumb-img"
-              src={`/api/versions/${project.latestVersionId}/thumbnail`}
+              src={getVersionThumbnailUrl(project.latestVersionId)}
               alt={project.title}
               onError={() => setFailedThumbVersionId(project.latestVersionId)}
             />

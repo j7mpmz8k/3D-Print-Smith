@@ -48,6 +48,9 @@ export function useExplore(): UseExploreValue {
         setProjects(result.projects);
         setTotalCount(result.totalCount);
         setTotalPages(result.totalPages);
+        if (result.totalPages > 0 && page > result.totalPages) {
+          setPageState(result.totalPages);
+        }
       })
       .catch((caught) => {
         if (cancelled) {
@@ -78,7 +81,10 @@ export function useExplore(): UseExploreValue {
 
   const setPage = useCallback((nextPage: number): void => {
     setPageState((current) => {
-      if (nextPage < 1 || nextPage > totalPages || nextPage === current) {
+      if (nextPage === current || nextPage < 1) {
+        return current;
+      }
+      if (nextPage > totalPages && nextPage > current) {
         return current;
       }
       return nextPage;
