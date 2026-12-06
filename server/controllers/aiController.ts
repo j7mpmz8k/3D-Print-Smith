@@ -154,6 +154,9 @@ export class AiController {
       };
       res.on('close', onClose);
 
+      // Captured BEFORE the LLM call: the AI edit is based on this version's
+      // code, so a manual save landing mid-flight must never become the parent.
+      const baseVersionId = project.latestVersion.versionId;
       const startMs = Date.now();
       let aiResult: AiGenerateResult | null = null;
       try {
@@ -168,11 +171,15 @@ export class AiController {
           signal: abortController.signal,
         });
 
+        if (abortController.signal.aborted) {
+          throw new UpstreamError('AI request was cancelled');
+        }
+
         let version: VersionDetail;
         try {
           version = await this.versionModel.create({
             projectId,
-            parentVersionId: null,
+            parentVersionId: baseVersionId,
             scadCode: aiResult.scadCode,
             source: 'ai',
             prompt: input.prompt,

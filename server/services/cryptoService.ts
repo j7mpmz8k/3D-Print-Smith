@@ -39,7 +39,16 @@ export class CryptoService {
     const iv = Buffer.from(secret.iv, 'base64');
     const tag = Buffer.from(secret.tag, 'base64');
     const ciphertext = Buffer.from(secret.ciphertext, 'base64');
-    if (iv.length !== IV_BYTE_LENGTH || tag.length !== TAG_BYTE_LENGTH) {
+    // Node's base64 decoder silently strips non-alphabet characters, so the
+    // round-trip re-encode is the only way to detect injected garbage: a
+    // canonical string must decode and re-encode to itself byte-for-byte.
+    if (
+      iv.toString('base64') !== secret.iv ||
+      tag.toString('base64') !== secret.tag ||
+      ciphertext.toString('base64') !== secret.ciphertext ||
+      iv.length !== IV_BYTE_LENGTH ||
+      tag.length !== TAG_BYTE_LENGTH
+    ) {
       throw new Error('Invalid encrypted secret format');
     }
 

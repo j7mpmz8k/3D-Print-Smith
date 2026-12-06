@@ -26,11 +26,6 @@ interface VersionImageLink {
   role: 'geometry' | 'reference';
 }
 
-export interface VersionDetail extends VersionSummary {
-  scadCode: string;
-  images: VersionImageLink[];
-}
-
 interface CreateVersionInput {
   projectId: number;
   parentVersionId: number | null;
@@ -91,6 +86,11 @@ function toVersionSummary(row: VersionSummaryRow): VersionSummary {
     hasThumbnail: row.has_thumbnail,
     createdAt: row.created_at.toISOString(),
   };
+}
+
+export interface VersionDetail extends VersionSummary {
+  scadCode: string;
+  images: VersionImageLink[];
 }
 
 export class VersionModel {

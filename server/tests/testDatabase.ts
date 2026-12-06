@@ -38,13 +38,13 @@ export async function resetDatabase(pool: Pool): Promise<void> {
   await pool.query(`TRUNCATE ${RESET_TABLES} RESTART IDENTITY CASCADE`);
 }
 
-export function createTestApp(pool: Pool, aiFetch?: typeof fetch): Express {
+export function createTestApp(pool: Pool): Express {
   return createApp({
     pool,
     sessionSecret: 'test-session-secret',
     encryptionKey: TEST_ENCRYPTION_KEY,
     aiTimeoutMs: TEST_AI_TIMEOUT_MS,
-    aiFetch: aiFetch === undefined ? globalThis.fetch : aiFetch,
+    aiFetch: globalThis.fetch,
   });
 }
 

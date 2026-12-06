@@ -16,8 +16,6 @@ const SYSTEM_PROMPT = [
   '8. Ensure the result forms valid, watertight, manifold 3D geometry suitable for slicing and 3D printing.',
 ].join('\n');
 
-const OPENSCAD_FENCE_PATTERN = /```openscad[ \t]*\r?\n([\s\S]*?)```/gi;
-const GENERIC_FENCE_PATTERN = /```[ \t]*\r?\n([\s\S]*?)```/g;
 const MAX_ERROR_DETAIL_LENGTH = 240;
 
 interface ChatMessagePartText {
@@ -81,7 +79,13 @@ function redactSecret(text: string, apiKey: string | null): string {
   if (apiKey === null || apiKey.length === 0) {
     return text;
   }
-  return text.split(apiKey).join('[REDACTED]');
+  // Upstream bodies often carry the key in escaped forms: JSON.stringify
+  // escapes quotes/backslashes/control chars, and many serializers also
+  // escape "/" as "\/", so each variant must be stripped explicitly.
+  let redacted = text.split(apiKey).join('[REDACTED]');
+  redacted = redacted.split(JSON.stringify(apiKey).slice(1, -1)).join('[REDACTED]');
+  redacted = redacted.split(apiKey.replace(/\//g, '\\/')).join('[REDACTED]');
+  return redacted;
 }
 
 function isAbortOrTimeoutError(err: unknown): boolean {
@@ -137,21 +141,74 @@ function buildUserContent(request: AiGenerateRequest): string | ChatMessagePart[
   return parts;
 }
 
-function extractFirstMatch(content: string, pattern: RegExp): string | null {
-  pattern.lastIndex = 0;
-  for (const match of content.matchAll(pattern)) {
-    const candidate = match[1].trim();
-    if (candidate.length > 0) {
-      return candidate;
+interface FencedBlock {
+  tag: string;
+  content: string;
+}
+
+// A fenced block opens on its own line (``` plus optional info tag) and closes
+// on its own bare ``` line. Parsing line-by-line in one pass guarantees a
+// closing fence can never pair with the next opening fence.
+function openingFenceTag(line: string): string | null {
+  if (!/^[ \t]*```/.test(line)) {
+    return null;
+  }
+  return line.slice(line.indexOf('```') + 3).trim();
+}
+
+function isClosingFence(line: string): boolean {
+  return /^[ \t]*```[ \t]*$/.test(line);
+}
+
+function parseFencedBlocks(text: string): FencedBlock[] {
+  const blocks: FencedBlock[] = [];
+  let tag: string | null = null;
+  let contentLines: string[] = [];
+
+  for (const rawLine of text.split('\n')) {
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+    if (tag === null) {
+      const openingTag = openingFenceTag(line);
+      if (openingTag !== null) {
+        tag = openingTag;
+        contentLines = [];
+      }
+      continue;
     }
+    if (isClosingFence(line)) {
+      blocks.push({ tag, content: contentLines.join('\n') });
+      tag = null;
+      contentLines = [];
+      continue;
+    }
+    contentLines.push(line);
+  }
+  // An unclosed block at end-of-text is never complete and is discarded.
+  return blocks;
+}
+
+function selectScadBlock(blocks: FencedBlock[]): string | null {
+  for (const block of blocks) {
+    const normalizedTag = block.tag.toLowerCase();
+    if ((normalizedTag === 'openscad' || normalizedTag === 'scad') && block.content.trim().length > 0) {
+      return block.content.trim();
+    }
+  }
+  for (const block of blocks) {
+    if (block.tag === '' && block.content.trim().length > 0) {
+      return block.content.trim();
+    }
+  }
+  // Last resort for replies holding exactly one fenced block; replies whose
+  // blocks are ALL tagged as prose (plaintext/text/markdown/...) are rejected.
+  if (blocks.length === 1 && blocks[0].content.trim().length > 0) {
+    return blocks[0].content.trim();
   }
   return null;
 }
 
 function extractScadCode(content: string): string {
-  const openscadMatch = extractFirstMatch(content, OPENSCAD_FENCE_PATTERN);
-  const extracted =
-    openscadMatch !== null ? openscadMatch : extractFirstMatch(content, GENERIC_FENCE_PATTERN);
+  const extracted = selectScadBlock(parseFencedBlocks(content));
   if (extracted === null) {
     throw new UpstreamError('AI response did not include an OpenSCAD code block');
   }
@@ -161,30 +218,56 @@ function extractScadCode(content: string): string {
   return extracted;
 }
 
-function extractErrorDetail(bodyText: string, apiKey: string | null): string {
-  const sanitized = redactSecret(bodyText.trim(), apiKey);
-  if (sanitized.length === 0) {
-    return '';
+function errorMessageFromRecord(record: Record<string, unknown>): string | null {
+  if (typeof record.error === 'string') {
+    return record.error;
   }
-  try {
-    const parsed = JSON.parse(sanitized) as Record<string, unknown>;
-    if (
-      typeof parsed === 'object' &&
-      parsed !== null &&
-      typeof parsed.error === 'object' &&
-      parsed.error !== null &&
-      'message' in parsed.error &&
-      typeof parsed.error.message === 'string'
-    ) {
-      return redactSecret(parsed.error.message.trim(), apiKey).slice(0, MAX_ERROR_DETAIL_LENGTH);
-    }
-  } catch {
-    // Non-JSON upstream error body; fall back to bounded plain text below.
+  if (
+    typeof record.error === 'object' &&
+    record.error !== null &&
+    'message' in record.error &&
+    typeof record.error.message === 'string'
+  ) {
+    return record.error.message;
   }
-  return sanitized.slice(0, MAX_ERROR_DETAIL_LENGTH);
+  if (typeof record.detail === 'string') {
+    return record.detail;
+  }
+  return null;
 }
 
-function extractAssistantText(parsedBody: unknown): string {
+function extractParsedErrorMessage(parsed: unknown): string | null {
+  const candidates: unknown[] = Array.isArray(parsed) ? parsed : [parsed];
+  for (const candidate of candidates) {
+    if (typeof candidate !== 'object' || candidate === null) {
+      continue;
+    }
+    const message = errorMessageFromRecord(candidate as Record<string, unknown>);
+    if (message !== null) {
+      return message;
+    }
+  }
+  return null;
+}
+
+function extractErrorDetail(bodyText: string, apiKey: string | null): string {
+  const trimmed = bodyText.trim();
+  if (trimmed.length === 0) {
+    return '';
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed) as unknown;
+  } catch {
+    // Non-JSON upstream error body; fall back to bounded plain text below.
+    return redactSecret(trimmed, apiKey).slice(0, MAX_ERROR_DETAIL_LENGTH);
+  }
+  const message = extractParsedErrorMessage(parsed);
+  const detail = message === null ? trimmed : message.trim();
+  return redactSecret(detail, apiKey).slice(0, MAX_ERROR_DETAIL_LENGTH);
+}
+
+function extractFirstChoiceMessage(parsedBody: unknown): Record<string, unknown> {
   if (typeof parsedBody !== 'object' || parsedBody === null || !('choices' in parsedBody)) {
     throw new UpstreamError('AI provider returned an invalid response');
   }
@@ -193,16 +276,19 @@ function extractAssistantText(parsedBody: unknown): string {
     throw new UpstreamError('AI provider returned no completion choices');
   }
   const firstChoice = choices[0] as Record<string, unknown> | undefined;
-  if (
-    !firstChoice ||
-    typeof firstChoice.message !== 'object' ||
-    firstChoice.message === null ||
-    !('content' in firstChoice.message)
-  ) {
+  if (!firstChoice || typeof firstChoice.message !== 'object' || firstChoice.message === null) {
+    throw new UpstreamError('AI provider returned an invalid completion message');
+  }
+  return firstChoice.message as Record<string, unknown>;
+}
+
+function extractAssistantText(parsedBody: unknown): string {
+  const message = extractFirstChoiceMessage(parsedBody);
+  if (!('content' in message)) {
     throw new UpstreamError('AI provider returned an invalid completion message');
   }
 
-  const content = firstChoice.message.content;
+  const content = message.content;
   if (typeof content === 'string') {
     return content;
   }
@@ -227,7 +313,7 @@ function extractAssistantText(parsedBody: unknown): string {
   throw new UpstreamError('AI provider returned empty completion content');
 }
 
-export type AiFetch = typeof fetch;
+type AiFetch = typeof fetch;
 
 export interface AiGeometryImage {
   imageId: number;
@@ -279,7 +365,9 @@ export class AiService {
     const scadCode = extractScadCode(rawResponse);
     return {
       scadCode,
-      rawResponse,
+      // Redacted here so no caller can ever receive or persist secret material
+      // echoed by a proxy or prompt-injected completion in raw_response.
+      rawResponse: redactSecret(rawResponse, request.apiKey),
       durationMs: Date.now() - startMs,
     };
   }
@@ -298,7 +386,10 @@ export class AiService {
       payload,
       config.signal,
     );
-    extractAssistantText(parsedBody);
+    // Reasoning models can return content: null under max_tokens: 16; any well
+    // formed choices[0].message object from a 200 response proves the
+    // connection and credentials work.
+    extractFirstChoiceMessage(parsedBody);
     return {
       ok: true,
       model: config.model,

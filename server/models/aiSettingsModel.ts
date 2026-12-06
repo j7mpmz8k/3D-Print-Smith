@@ -4,6 +4,8 @@ import { CryptoService } from '../services/cryptoService';
 
 const MAX_BASE_URL_LENGTH = 500;
 const MAX_MODEL_LENGTH = 200;
+const MIN_API_KEY_LENGTH = 8;
+const MAX_API_KEY_LENGTH = 512;
 
 interface AiSettingsRow {
   base_url: string;
@@ -21,7 +23,7 @@ const SUMMARY_COLUMNS = `
 function containsForbiddenCharacter(value: string): boolean {
   for (const char of value) {
     const code = char.charCodeAt(0);
-    if (code <= 0x1f || code === 0x7f) {
+    if (code <= 0x1f || code === 0x7f || (code >= 0x80 && code <= 0x9f)) {
       return true;
     }
   }
@@ -53,6 +55,17 @@ function validateBaseUrl(rawBaseUrl: string): string {
   ) {
     throw new BadRequestError('baseUrl must be a valid http:// or https:// URL');
   }
+  if (
+    /\s/.test(normalized) ||
+    parsed.username.length > 0 ||
+    parsed.password.length > 0 ||
+    parsed.search.length > 0 ||
+    parsed.hash.length > 0
+  ) {
+    throw new BadRequestError(
+      'baseUrl must not contain credentials, query strings, fragments, or whitespace',
+    );
+  }
   return normalized;
 }
 
@@ -69,8 +82,21 @@ function validateModel(rawModel: string): string {
 
 function validateApiKey(rawApiKey: string): string {
   const trimmed = rawApiKey.trim();
-  if (containsForbiddenCharacter(trimmed)) {
-    throw new BadRequestError('apiKey contains invalid characters');
+  if (trimmed.length === 0) {
+    return trimmed;
+  }
+  // Short keys would leak most or all of the plaintext through keyLast4, and
+  // oversized keys crash fetch() Headers ByteString conversion upstream.
+  if (trimmed.length < MIN_API_KEY_LENGTH || trimmed.length > MAX_API_KEY_LENGTH) {
+    throw new BadRequestError(
+      `apiKey must be between ${MIN_API_KEY_LENGTH} and ${MAX_API_KEY_LENGTH} characters`,
+    );
+  }
+  for (const char of trimmed) {
+    const code = char.charCodeAt(0);
+    if (code < 0x21 || code > 0x7e) {
+      throw new BadRequestError('apiKey contains invalid characters');
+    }
   }
   return trimmed;
 }
@@ -135,6 +161,12 @@ export class AiSettingsModel {
     }
 
     const row = result.rows[0];
+    if (
+      (row.api_key_ciphertext !== null) !==
+      (row.api_key_iv !== null && row.api_key_tag !== null)
+    ) {
+      throw new Error('Corrupted AI key record');
+    }
     let apiKey: string | null = null;
     if (
       row.api_key_ciphertext !== null &&
