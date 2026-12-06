@@ -1,8 +1,13 @@
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import { BadRequestError, NotFoundError } from '../errors';
+import { ScadParser } from '../services/scadParser';
 import { VersionModel, type VersionDetail } from './versionModel';
 
 type Visibility = 'private' | 'public';
+
+const EXPLORE_PAGE_SIZE = 20;
+const MAX_TITLE_LENGTH = 100;
+const REMIX_SUFFIX = ' (Remix)';
 
 interface ProjectSummary {
   projectId: number;
@@ -14,12 +19,6 @@ interface ProjectSummary {
   updatedAt: string;
 }
 
-export interface ProjectPatch {
-  title: string | null;
-  description: string | null;
-  visibility: Visibility | null;
-}
-
 interface ProjectDetail {
   projectId: number;
   title: string;
@@ -29,10 +28,32 @@ interface ProjectDetail {
   ownerUsername: string;
   isOwner: boolean;
   remixedFromVersionId: number | null;
+  remixedFrom: RemixOrigin | null;
   publishedAt: string | null;
   createdAt: string;
   updatedAt: string;
   latestVersion: VersionDetail;
+}
+
+interface ExploreProjectSummary {
+  projectId: number;
+  title: string;
+  description: string;
+  ownerUsername: string;
+  latestVersionId: number;
+  latestVersionNumber: number;
+  hasThumbnail: boolean;
+  remixCount: number;
+  publishedAt: string | null;
+  updatedAt: string;
+}
+
+interface ExploreResponse {
+  projects: ExploreProjectSummary[];
+  page: number;
+  pageSize: number;
+  totalCount: number;
+  totalPages: number;
 }
 
 const STARTER_SCAD_CODE = `// Describe your part in the prompt box, or upload a photo to make a lithophane.
@@ -61,6 +82,55 @@ interface ProjectDetailRow {
   updated_at: Date;
 }
 
+interface ExploreProjectRow {
+  project_id: number;
+  title: string;
+  description: string;
+  owner_username: string;
+  latest_version_id: number;
+  latest_version_number: number;
+  has_thumbnail: boolean;
+  remix_count: string;
+  published_at: Date | null;
+  updated_at: Date;
+}
+
+interface RemixOriginRow {
+  project_id: number;
+  title: string;
+  visibility: Visibility;
+  owner_user_id: number;
+  owner_username: string;
+  version_id: number;
+  version_number: number;
+}
+
+interface SourceProjectRow {
+  project_id: number;
+  title: string;
+  description: string;
+}
+
+interface SourceVersionRow {
+  version_id: number;
+  scad_code: string;
+  thumbnail_png: Buffer | null;
+}
+
+interface SourceImageRow {
+  image_id: number;
+  original_filename: string;
+  mime_type: string;
+  width: number;
+  height: number;
+  data: Buffer;
+}
+
+interface SourceVersionImageRow {
+  image_id: number;
+  role: 'geometry' | 'reference';
+}
+
 const PROJECT_DETAIL_COLUMNS = `
   p.project_id, p.title, p.description, p.visibility, p.owner_user_id,
   u.username AS owner_username, p.remixed_from_version_id, p.published_at,
@@ -78,6 +148,25 @@ function toProjectSummary(row: ProjectSummaryRow): ProjectSummary {
   };
 }
 
+function toExploreProjectSummary(row: ExploreProjectRow): ExploreProjectSummary {
+  return {
+    projectId: Number(row.project_id),
+    title: row.title,
+    description: row.description,
+    ownerUsername: row.owner_username,
+    latestVersionId: Number(row.latest_version_id),
+    latestVersionNumber: Number(row.latest_version_number),
+    hasThumbnail: row.has_thumbnail,
+    remixCount: Number(row.remix_count),
+    publishedAt: row.published_at === null ? null : row.published_at.toISOString(),
+    updatedAt: row.updated_at.toISOString(),
+  };
+}
+
+function escapeLikePattern(value: string): string {
+  return value.replace(/[\\%_]/g, '\\$&');
+}
+
 function containsForbiddenCharacter(value: string): boolean {
   for (const char of value) {
     const code = char.charCodeAt(0);
@@ -92,7 +181,7 @@ function containsForbiddenCharacter(value: string): boolean {
 // no NUL or other control bytes, or Postgres would reject the row with a 500.
 function validateTitle(rawTitle: string): string {
   const trimmedTitle = rawTitle.trim();
-  if (trimmedTitle.length < 1 || trimmedTitle.length > 100) {
+  if (trimmedTitle.length < 1 || trimmedTitle.length > MAX_TITLE_LENGTH) {
     throw new BadRequestError('Title must be between 1 and 100 characters');
   }
   if (containsForbiddenCharacter(trimmedTitle)) {
@@ -101,13 +190,47 @@ function validateTitle(rawTitle: string): string {
   return trimmedTitle;
 }
 
+function deriveRemixTitle(sourceTitle: string): string {
+  const trimmed = sourceTitle.trim();
+  if (trimmed.endsWith(REMIX_SUFFIX)) {
+    return trimmed.slice(0, MAX_TITLE_LENGTH).trim();
+  }
+  const maxBaseLength = MAX_TITLE_LENGTH - REMIX_SUFFIX.length;
+  const base = trimmed.slice(0, maxBaseLength).trimEnd();
+  if (base.length === 0) {
+    return 'Remix';
+  }
+  return `${base}${REMIX_SUFFIX}`;
+}
+
+export type RemixOrigin =
+  | {
+      status: 'available';
+      projectId: number;
+      projectTitle: string;
+      ownerUsername: string;
+      versionId: number;
+      versionNumber: number;
+    }
+  | {
+      status: 'deleted';
+    };
+
+export interface ProjectPatch {
+  title: string | null;
+  description: string | null;
+  visibility: Visibility | null;
+}
+
 export class ProjectModel {
   private pool: Pool;
   private versionModel: VersionModel;
+  private scadParser: ScadParser;
 
-  constructor(pool: Pool, versionModel: VersionModel) {
+  constructor(pool: Pool, versionModel: VersionModel, scadParser: ScadParser) {
     this.pool = pool;
     this.versionModel = versionModel;
+    this.scadParser = scadParser;
   }
 
   async listOwned(userId: number): Promise<ProjectSummary[]> {
@@ -133,29 +256,201 @@ export class ProjectModel {
     return projects;
   }
 
-  async create(userId: number, title: string): Promise<ProjectDetail> {
-    const trimmedTitle = validateTitle(title);
-    const projectId = await this.insertProjectWithStarterVersion(userId, trimmedTitle);
-    return this.getOwned(projectId, userId);
+  async listPublicExplore(search: string, page: number): Promise<ExploreResponse> {
+    const params: unknown[] = [];
+    let whereClause = "WHERE p.visibility = 'public'";
+    if (search.length > 0) {
+      params.push(`%${escapeLikePattern(search)}%`);
+      whereClause += ` AND p.title ILIKE $${params.length} ESCAPE '\\'`;
+    }
+
+    const countResult = await this.pool.query<{ total_count: string }>(
+      `SELECT COUNT(*) AS total_count
+       FROM projects p
+       ${whereClause}`,
+      params,
+    );
+    const totalCount = Number(countResult.rows[0].total_count);
+    const totalPages = Math.ceil(totalCount / EXPLORE_PAGE_SIZE);
+
+    const offset = (page - 1) * EXPLORE_PAGE_SIZE;
+    const listParams: unknown[] = [...params, EXPLORE_PAGE_SIZE, offset];
+    const limitParam = `$${params.length + 1}`;
+    const offsetParam = `$${params.length + 2}`;
+
+    const result = await this.pool.query<ExploreProjectRow>(
+      `SELECT p.project_id, p.title, p.description, u.username AS owner_username,
+              p.published_at, p.updated_at,
+              latest.version_id AS latest_version_id,
+              latest.version_number AS latest_version_number,
+              (latest.thumbnail_png IS NOT NULL) AS has_thumbnail,
+              COALESCE(remixes.remix_count, 0) AS remix_count
+       FROM projects p
+       JOIN users u ON u.user_id = p.owner_user_id
+       JOIN (
+         SELECT DISTINCT ON (project_id) project_id, version_id, version_number, thumbnail_png
+         FROM versions
+         ORDER BY project_id, version_number DESC
+       ) latest ON latest.project_id = p.project_id
+       LEFT JOIN (
+         SELECT pv.project_id, COUNT(DISTINCT r.project_id) AS remix_count
+         FROM versions pv
+         JOIN projects r ON r.remixed_from_version_id = pv.version_id
+         GROUP BY pv.project_id
+       ) remixes ON remixes.project_id = p.project_id
+       ${whereClause}
+       ORDER BY COALESCE(p.published_at, p.created_at) DESC, p.project_id DESC
+       LIMIT ${limitParam} OFFSET ${offsetParam}`,
+      listParams,
+    );
+
+    const projects: ExploreProjectSummary[] = [];
+    for (const row of result.rows) {
+      projects.push(toExploreProjectSummary(row));
+    }
+
+    return {
+      projects,
+      page,
+      pageSize: EXPLORE_PAGE_SIZE,
+      totalCount,
+      totalPages,
+    };
   }
 
-  // The projects row and its starter version 1 must commit together: separate
-  // auto-committed inserts would leave a permanent orphan versionless project
-  // (invisible in listOwned, and toDetail would throw Version not found)
-  // whenever the second insert failed or a concurrent read ran in between.
-  private async insertProjectWithStarterVersion(userId: number, trimmedTitle: string): Promise<number> {
-    const client = await this.pool.connect();
-    let projectId: number;
-    let releaseError: Error | undefined;
-    try {
-      await client.query('BEGIN');
+  async create(userId: number, title: string): Promise<ProjectDetail> {
+    const trimmedTitle = validateTitle(title);
+    const projectId = await this.withTransaction(async (client) => {
       const inserted = await client.query<{ project_id: number }>(
         'INSERT INTO projects (owner_user_id, title) VALUES ($1, $2) RETURNING project_id',
         [userId, trimmedTitle],
       );
-      projectId = inserted.rows[0].project_id;
-      await this.versionModel.createStarterVersion(client, projectId, STARTER_SCAD_CODE);
+      const createdId = Number(inserted.rows[0].project_id);
+      await this.versionModel.createStarterVersion(client, createdId, STARTER_SCAD_CODE);
+      return createdId;
+    });
+    return this.getOwned(projectId, userId);
+  }
+
+  async remix(sourceProjectId: number, versionId: number, userId: number): Promise<ProjectDetail> {
+    const newProjectId = await this.withTransaction(async (client) => {
+      const projectResult = await client.query<SourceProjectRow>(
+        `SELECT project_id, title, description
+         FROM projects
+         WHERE project_id = $1 AND visibility = 'public'`,
+        [sourceProjectId],
+      );
+      if (projectResult.rows.length === 0) {
+        throw new NotFoundError('Project not found');
+      }
+      const sourceProject = projectResult.rows[0];
+
+      const versionResult = await client.query<SourceVersionRow>(
+        `SELECT version_id, scad_code, thumbnail_png
+         FROM versions
+         WHERE version_id = $1 AND project_id = $2`,
+        [versionId, sourceProjectId],
+      );
+      if (versionResult.rows.length === 0) {
+        throw new NotFoundError('Version not found');
+      }
+      const sourceVersion = versionResult.rows[0];
+
+      const imageResult = await client.query<SourceImageRow>(
+        `SELECT DISTINCT i.image_id, i.original_filename, i.mime_type, i.width, i.height, i.data
+         FROM version_images vi
+         JOIN images i ON i.image_id = vi.image_id
+         WHERE vi.version_id = $1
+         ORDER BY i.image_id ASC`,
+        [versionId],
+      );
+      const linkResult = await client.query<SourceVersionImageRow>(
+        `SELECT image_id, role
+         FROM version_images
+         WHERE version_id = $1
+         ORDER BY role ASC, image_id ASC`,
+        [versionId],
+      );
+
+      const newTitle = validateTitle(deriveRemixTitle(sourceProject.title));
+      const insertedProject = await client.query<{ project_id: number }>(
+        `INSERT INTO projects
+           (owner_user_id, title, description, visibility, remixed_from_version_id)
+         VALUES ($1, $2, $3, 'private', $4)
+         RETURNING project_id`,
+        [userId, newTitle, sourceProject.description, versionId],
+      );
+      const createdProjectId = Number(insertedProject.rows[0].project_id);
+
+      const idMap = new Map<number, number>();
+      const copiedNewImageIds = new Set<number>();
+      for (const imageRow of imageResult.rows) {
+        const insertedImage = await client.query<{ image_id: number }>(
+          `INSERT INTO images
+             (project_id, derived_from_image_id, original_filename, mime_type, width, height, data)
+           VALUES ($1, NULL, $2, $3, $4, $5, $6)
+           RETURNING image_id`,
+          [
+            createdProjectId,
+            imageRow.original_filename,
+            imageRow.mime_type,
+            imageRow.width,
+            imageRow.height,
+            imageRow.data,
+          ],
+        );
+        const newImageId = Number(insertedImage.rows[0].image_id);
+        idMap.set(Number(imageRow.image_id), newImageId);
+        copiedNewImageIds.add(newImageId);
+      }
+
+      const rewrittenScadCode = this.scadParser.rewriteImageIds(sourceVersion.scad_code, idMap);
+      const insertedVersion = await client.query<{ version_id: number }>(
+        `INSERT INTO versions
+           (project_id, parent_version_id, version_number, scad_code, source, prompt, thumbnail_png)
+         VALUES ($1, NULL, 1, $2, 'remix', NULL, $3)
+         RETURNING version_id`,
+        [createdProjectId, rewrittenScadCode, sourceVersion.thumbnail_png],
+      );
+      const newVersionId = Number(insertedVersion.rows[0].version_id);
+
+      for (const linkRow of linkResult.rows) {
+        if (linkRow.role === 'reference') {
+          const mappedImageId = idMap.get(Number(linkRow.image_id));
+          if (mappedImageId !== undefined) {
+            await client.query(
+              'INSERT INTO version_images (version_id, image_id, role) VALUES ($1, $2, $3)',
+              [newVersionId, mappedImageId, 'reference'],
+            );
+          }
+        }
+      }
+
+      const geometryImageIds = this.scadParser.extractGeometryImageIds(rewrittenScadCode);
+      for (const geometryImageId of geometryImageIds) {
+        if (copiedNewImageIds.has(geometryImageId)) {
+          await client.query(
+            'INSERT INTO version_images (version_id, image_id, role) VALUES ($1, $2, $3)',
+            [newVersionId, geometryImageId, 'geometry'],
+          );
+        }
+      }
+
+      return createdProjectId;
+    });
+
+    return this.getOwned(newProjectId, userId);
+  }
+
+  // Runs multi-step project mutations atomically so partial inserts never persist.
+  private async withTransaction<T>(work: (client: PoolClient) => Promise<T>): Promise<T> {
+    const client = await this.pool.connect();
+    let releaseError: Error | undefined;
+    try {
+      await client.query('BEGIN');
+      const result = await work(client);
       await client.query('COMMIT');
+      return result;
     } catch (err) {
       // A failing ROLLBACK must not mask the original error; hand it to
       // client.release so the pool destroys the poisoned connection.
@@ -170,7 +465,6 @@ export class ProjectModel {
     } finally {
       client.release(releaseError);
     }
-    return projectId;
   }
 
   async getOwned(projectId: number, userId: number): Promise<ProjectDetail> {
@@ -184,7 +478,7 @@ export class ProjectModel {
     if (result.rows.length === 0) {
       throw new NotFoundError('Project not found');
     }
-    return this.toDetail(result.rows[0], true);
+    return this.toDetail(result.rows[0], true, userId);
   }
 
   async getViewable(projectId: number, viewerUserId: number | undefined): Promise<ProjectDetail> {
@@ -203,7 +497,7 @@ export class ProjectModel {
     if (row.visibility === 'private' && !isOwner) {
       throw new NotFoundError('Project not found');
     }
-    return this.toDetail(row, isOwner);
+    return this.toDetail(row, isOwner, viewerUserId);
   }
 
   async update(projectId: number, userId: number, patch: ProjectPatch): Promise<ProjectDetail> {
@@ -255,8 +549,13 @@ export class ProjectModel {
     }
   }
 
-  private async toDetail(row: ProjectDetailRow, isOwner: boolean): Promise<ProjectDetail> {
+  private async toDetail(
+    row: ProjectDetailRow,
+    isOwner: boolean,
+    viewerUserId: number | undefined,
+  ): Promise<ProjectDetail> {
     const latestVersion = await this.versionModel.getLatest(row.project_id);
+    const remixedFrom = await this.resolveRemixOrigin(row, viewerUserId);
     return {
       projectId: Number(row.project_id),
       title: row.title,
@@ -267,10 +566,57 @@ export class ProjectModel {
       isOwner,
       remixedFromVersionId:
         row.remixed_from_version_id === null ? null : Number(row.remixed_from_version_id),
+      remixedFrom,
       publishedAt: row.published_at === null ? null : row.published_at.toISOString(),
       createdAt: row.created_at.toISOString(),
       updatedAt: row.updated_at.toISOString(),
       latestVersion,
     };
+  }
+
+  private async resolveRemixOrigin(
+    row: ProjectDetailRow,
+    viewerUserId: number | undefined,
+  ): Promise<RemixOrigin | null> {
+    if (row.remixed_from_version_id !== null) {
+      const originResult = await this.pool.query<RemixOriginRow>(
+        `SELECT p.project_id, p.title, p.visibility, p.owner_user_id,
+                u.username AS owner_username, v.version_id, v.version_number
+         FROM versions v
+         JOIN projects p ON p.project_id = v.project_id
+         JOIN users u ON u.user_id = p.owner_user_id
+         WHERE v.version_id = $1`,
+        [row.remixed_from_version_id],
+      );
+      if (originResult.rows.length === 0) {
+        return { status: 'deleted' };
+      }
+      const origin = originResult.rows[0];
+      const originOwnerId = Number(origin.owner_user_id);
+      const isOriginOwner = viewerUserId !== undefined && viewerUserId === originOwnerId;
+      if (origin.visibility === 'public' || isOriginOwner) {
+        return {
+          status: 'available',
+          projectId: Number(origin.project_id),
+          projectTitle: origin.title,
+          ownerUsername: origin.owner_username,
+          versionId: Number(origin.version_id),
+          versionNumber: Number(origin.version_number),
+        };
+      }
+      return { status: 'deleted' };
+    }
+
+    const v1Result = await this.pool.query<{ source: string }>(
+      `SELECT source
+       FROM versions
+       WHERE project_id = $1 AND version_number = 1
+       LIMIT 1`,
+      [row.project_id],
+    );
+    if (v1Result.rows.length > 0 && v1Result.rows[0].source === 'remix') {
+      return { status: 'deleted' };
+    }
+    return null;
   }
 }

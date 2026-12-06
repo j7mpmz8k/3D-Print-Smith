@@ -3,6 +3,8 @@ import { BadRequestError } from '../errors';
 import { ProjectModel, type ProjectPatch } from '../models/projectModel';
 import { parsePositiveIntId, requireSessionUserId } from './requestHelpers';
 
+const MAX_VERSION_ID = 2147483647;
+
 function parseTitle(value: unknown): string {
   if (typeof value !== 'string') {
     throw new BadRequestError('Title must be a string');
@@ -41,6 +43,23 @@ function parsePatch(req: Request): ProjectPatch {
     throw new BadRequestError('No fields to update');
   }
   return patch;
+}
+
+function parseRemixVersionId(req: Request): number {
+  const body = req.body as Record<string, unknown> | undefined;
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    throw new BadRequestError('Request body must be a JSON object');
+  }
+  const versionId = body.versionId;
+  if (
+    typeof versionId !== 'number' ||
+    !Number.isInteger(versionId) ||
+    versionId < 1 ||
+    versionId > MAX_VERSION_ID
+  ) {
+    throw new BadRequestError('versionId must be a positive integer');
+  }
+  return versionId;
 }
 
 export class ProjectController {
@@ -103,6 +122,18 @@ export class ProjectController {
       const projectId = parsePositiveIntId(req.params.projectId, 'Project');
       await this.projectModel.delete(projectId, userId);
       res.status(200).json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  };
+
+  remix = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const userId = requireSessionUserId(req);
+      const projectId = parsePositiveIntId(req.params.projectId, 'Project');
+      const versionId = parseRemixVersionId(req);
+      const project = await this.projectModel.remix(projectId, versionId, userId);
+      res.status(201).json({ project });
     } catch (err) {
       next(err);
     }

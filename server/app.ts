@@ -4,6 +4,7 @@ import session from 'express-session';
 import type { Pool } from 'pg';
 import { AiController } from './controllers/aiController';
 import { AuthController } from './controllers/authController';
+import { ExploreController } from './controllers/exploreController';
 import { ImageController } from './controllers/imageController';
 import { ProjectController } from './controllers/projectController';
 import { SettingsController } from './controllers/settingsController';
@@ -18,9 +19,11 @@ import { VersionModel } from './models/versionModel';
 import { UserModel } from './models/userModel';
 import { createAiRouter } from './routes/aiRoutes';
 import { createAuthRouter } from './routes/authRoutes';
+import { createExploreRouter } from './routes/exploreRoutes';
 import { createImageAssetRouter, createProjectImageRouter } from './routes/imageRoutes';
 import { createProjectRouter } from './routes/projectRoutes';
 import { createSettingsRouter } from './routes/settingsRoutes';
+import { createThumbnailRouter } from './routes/thumbnailRoutes';
 import { AiService } from './services/aiService';
 import { CryptoService } from './services/cryptoService';
 import { ScadParser } from './services/scadParser';
@@ -63,10 +66,13 @@ export function createApp(options: AppOptions): Express {
 
   const scadParser = new ScadParser();
   const versionModel = new VersionModel(options.pool, scadParser);
-  const projectModel = new ProjectModel(options.pool, versionModel);
+  const projectModel = new ProjectModel(options.pool, versionModel, scadParser);
   const projectController = new ProjectController(projectModel);
   const versionController = new VersionController(projectModel, versionModel);
+  const exploreController = new ExploreController(projectModel);
   app.use('/api/projects', createProjectRouter(projectController, versionController, requireAuth));
+  app.use('/api/explore', createExploreRouter(exploreController));
+  app.use('/api/versions', createThumbnailRouter(versionController));
 
   const imageModel = new ImageModel(options.pool);
   const imageController = new ImageController(imageModel, projectModel);

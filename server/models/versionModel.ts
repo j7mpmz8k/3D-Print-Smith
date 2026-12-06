@@ -88,6 +88,11 @@ function toVersionSummary(row: VersionSummaryRow): VersionSummary {
   };
 }
 
+interface ThumbnailRecord {
+  projectId: number;
+  thumbnailPng: Buffer | null;
+}
+
 export interface VersionDetail extends VersionSummary {
   scadCode: string;
   images: VersionImageLink[];
@@ -178,6 +183,31 @@ export class VersionModel {
       source: 'restore',
       prompt: null,
     });
+  }
+
+  async setThumbnail(projectId: number, versionId: number, pngBuffer: Buffer): Promise<void> {
+    const result = await this.pool.query(
+      'UPDATE versions SET thumbnail_png = $1 WHERE version_id = $2 AND project_id = $3',
+      [pngBuffer, versionId, projectId],
+    );
+    if (result.rowCount === 0) {
+      throw new NotFoundError('Version not found');
+    }
+  }
+
+  async getThumbnailRecord(versionId: number): Promise<ThumbnailRecord | null> {
+    const result = await this.pool.query<{ project_id: number; thumbnail_png: Buffer | null }>(
+      'SELECT project_id, thumbnail_png FROM versions WHERE version_id = $1',
+      [versionId],
+    );
+    if (result.rows.length === 0) {
+      return null;
+    }
+    const row = result.rows[0];
+    return {
+      projectId: Number(row.project_id),
+      thumbnailPng: row.thumbnail_png,
+    };
   }
 
   private async toDetail(row: VersionDetailRow): Promise<VersionDetail> {

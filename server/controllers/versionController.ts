@@ -1,12 +1,14 @@
 import type { NextFunction, Request, Response } from 'express';
-import { BadRequestError } from '../errors';
+import { BadRequestError, NotFoundError } from '../errors';
 import { ProjectModel } from '../models/projectModel';
 import { VersionModel } from '../models/versionModel';
+import { inspectImageBuffer } from '../services/imageHeader';
 import { parsePositiveIntId, requireSessionUserId } from './requestHelpers';
 
 type NewVersionSource = 'manual' | 'lithophane' | 'image_edit';
 
 const NEW_VERSION_SOURCES = ['manual', 'lithophane', 'image_edit'];
+const MAX_THUMBNAIL_DIMENSION = 2048;
 
 interface VersionInput {
   scadCode: string;
@@ -107,6 +109,73 @@ export class VersionController {
       await this.projectModel.getOwned(projectId, userId);
       const version = await this.versionModel.restore(projectId, versionId);
       res.status(201).json({ version });
+    } catch (err) {
+      next(err);
+    }
+  };
+
+  // Runs before thumbnailUpload so invalid route IDs and non-owners get a
+  // uniform 404 without buffering the multipart body in memory first.
+  verifyThumbnailTarget = async (
+    req: Request,
+    _res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const userId = requireSessionUserId(req);
+      const projectId = parsePositiveIntId(req.params.projectId, 'Project');
+      parsePositiveIntId(req.params.versionId, 'Version');
+      await this.projectModel.getOwned(projectId, userId);
+      next();
+    } catch (err) {
+      next(err);
+    }
+  };
+
+  uploadThumbnail = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const userId = requireSessionUserId(req);
+      const projectId = parsePositiveIntId(req.params.projectId, 'Project');
+      const versionId = parsePositiveIntId(req.params.versionId, 'Version');
+      await this.projectModel.getOwned(projectId, userId);
+
+      const file = req.file;
+      if (file === undefined) {
+        throw new BadRequestError('A thumbnail file field is required');
+      }
+      const header = inspectImageBuffer(file.buffer);
+      if (header.mimeType !== 'image/png') {
+        throw new BadRequestError('Thumbnail must be a PNG image');
+      }
+      if (header.width > MAX_THUMBNAIL_DIMENSION || header.height > MAX_THUMBNAIL_DIMENSION) {
+        throw new BadRequestError(
+          `Thumbnail dimensions must not exceed ${MAX_THUMBNAIL_DIMENSION} pixels`,
+        );
+      }
+
+      await this.versionModel.setThumbnail(projectId, versionId, file.buffer);
+      res.status(200).json({ ok: true, versionId, hasThumbnail: true });
+    } catch (err) {
+      next(err);
+    }
+  };
+
+  getThumbnail = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const versionId = parsePositiveIntId(req.params.versionId, 'Version');
+      const record = await this.versionModel.getThumbnailRecord(versionId);
+      if (record === null) {
+        throw new NotFoundError('Thumbnail not found');
+      }
+      await this.projectModel.getViewable(record.projectId, req.session.userId);
+      if (record.thumbnailPng === null) {
+        throw new NotFoundError('Thumbnail not found');
+      }
+      res.status(200);
+      res.set('Content-Type', 'image/png');
+      res.set('X-Content-Type-Options', 'nosniff');
+      res.set('Cache-Control', 'private, max-age=60');
+      res.send(record.thumbnailPng);
     } catch (err) {
       next(err);
     }
