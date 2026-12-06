@@ -18,6 +18,6 @@ export default defineConfig({
     format: 'es',
   },
   optimizeDeps: {
-    exclude: ['openscad-wasm'],
+    exclude: ['@lofcz/openscad-wasm'],
   },
 });
