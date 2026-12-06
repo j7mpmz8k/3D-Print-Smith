@@ -91,7 +91,7 @@ Each deep module exposes a narrow, single-return-type public API and hides its i
 
 ### Backend Deep Modules
 - **`UserModel` (`server/models/userModel.ts`)**
-  - Hides bcrypt hashing (cost 12), username normalization/validation (trimmed, 3–30 chars), password length validation (≥ 8), and duplicate-username conflict detection.
+  - Hides bcrypt hashing (cost 12), username normalization/validation (trimmed, 3–30 chars, no control or zero-width characters; case-sensitive), password validation (≥ 8 chars, ≤ 72 UTF-8 bytes so bcrypt never silently truncates), and duplicate-username conflict detection (pre-check plus Postgres `23505` → `ConflictError` for concurrent signups).
   - Public methods: `createUser(username, password): Promise<User>`, `authenticate(username, password): Promise<User>`, `findById(userId): Promise<User | null>`.
 - **`ProjectModel` (`server/models/projectModel.ts`)**
   - Hides ownership/visibility SQL filtering (non-owners receive `NotFoundError` for private projects), starter version 1 creation (`source: 'blank'`), publish timestamps, Explore search/pagination, and remix orchestration.
@@ -169,3 +169,51 @@ Full column definitions live in [SPEC.md §4](file:///home/admin/Github/final/SP
 4. **Milestone 4 (AI Settings & AI Generation):** `CryptoService`, `AiSettingsModel`, `AiRequestModel`, `AiService`, settings/AI routes & controllers, `SettingsPage` (with Gemini preset + test connection), `PromptPanel` (with `reference`/`geometry` image attachment roles + cancel), mocked-LLM AI tests.
 5. **Milestone 5 (Explore, Public Page, Remix & Thumbnails):** Explore & remix routes/controllers, thumbnail upload/fetch, `ExplorePage`, read-only `ProjectPage` mode, `PublishToggle`, `RemixButton`, canvas thumbnail snapshot, remix & visibility tests.
 6. **Milestone 6 (Seed, README & Final Audit):** `seed.ts`, `README.md` (derived from `PROPOSAL.md`), full test/typecheck/lint verification, fresh-setup walkthrough.
+
+---
+
+## 7. HTTP & Security Conventions (Established in Milestone 1)
+
+- **Sessions:** `signup` and `login` call `req.session.regenerate()` before setting `userId` (prevents session fixation). `logout` destroys the session row and clears `connect.sid`. `me` destroys a session whose user no longer exists.
+- **Errors:** `errorHandler` maps `AppError` subclasses to their status, body-parser `entity.parse.failed` → `400`, `entity.too.large` → `413`, everything else → `500 { "error": "Internal server error" }` (never leaks messages, stacks, or SQL).
+- **Tests:** `npm test` runs `server/tests/*.test.ts` serially (`--test-concurrency=1`) against `TEST_DATABASE_URL` (refuses to run if it equals `DATABASE_URL`). Shared helpers live in `server/tests/testDatabase.ts`: `setupTestDatabase()`, `resetDatabase(pool)`, `createTestApp(pool)`. Helper files must not end in `.test.ts`.
+
+---
+
+## 8. API Contracts — Projects & Versions (Milestone 2)
+
+Client (`client/src/api/projectsApi.ts`, `versionsApi.ts`) and server (`projectController`, `versionController`) must match these shapes exactly. All IDs are numbers; all timestamps are ISO strings.
+
+```ts
+interface ProjectSummary {        // GET /api/projects → { projects: ProjectSummary[] } (owner only, newest updated first)
+  projectId: number; title: string; visibility: 'private' | 'public';
+  latestVersionNumber: number; latestVersionId: number; hasThumbnail: boolean; updatedAt: string;
+}
+interface VersionSummary {        // GET /api/projects/:projectId/versions → { versions: VersionSummary[] } (newest first, no code)
+  versionId: number; versionNumber: number; parentVersionId: number | null;
+  source: 'lithophane' | 'ai' | 'manual' | 'restore' | 'remix' | 'image_edit' | 'blank';
+  prompt: string | null; hasThumbnail: boolean; createdAt: string;
+}
+interface VersionImageLink { imageId: number; role: 'geometry' | 'reference'; }
+interface VersionDetail extends VersionSummary { scadCode: string; images: VersionImageLink[]; }
+interface ProjectDetail {         // GET /api/projects/:projectId → { project: ProjectDetail }
+  projectId: number; title: string; description: string; visibility: 'private' | 'public';
+  ownerUserId: number; ownerUsername: string; isOwner: boolean;
+  remixedFromVersionId: number | null; publishedAt: string | null;
+  createdAt: string; updatedAt: string; latestVersion: VersionDetail;
+}
+```
+
+| Method & Path | Auth | Request | Response |
+|---|---|---|---|
+| `GET /api/projects` | logged in | — | `200 { projects }` |
+| `POST /api/projects` | logged in | `{ title }` (trimmed, 1–100 chars) | `201 { project: ProjectDetail }` with version 1 (`source: 'blank'`, starter code from SPEC §7) |
+| `GET /api/projects/:projectId` | owner, or anyone if public | — | `200 { project }`; private + non-owner → `404` |
+| `PATCH /api/projects/:projectId` | owner | any of `{ title, description, visibility }` | `200 { project }`; setting `public` sets `published_at` if null |
+| `DELETE /api/projects/:projectId` | owner | — | `200 { ok: true }` |
+| `GET /api/projects/:projectId/versions` | viewer | — | `200 { versions }` |
+| `GET /api/projects/:projectId/versions/:versionId` | viewer | — | `200 { version: VersionDetail }`; version not in project → `404` |
+| `POST /api/projects/:projectId/versions` | owner | `{ scadCode, source, prompt }` — `source` ∈ `manual`, `lithophane`, `image_edit`; `prompt` string or `null` | `201 { version: VersionDetail }` (`parent_version_id` = previous latest; geometry links derived from `img_<id>.png` in code) |
+| `POST /api/projects/:projectId/versions/:versionId/restore` | owner | — | `201 { version }` (`source: 'restore'`, `parent_version_id` = restored version, same code) |
+
+Non-numeric or non-positive `:projectId` / `:versionId` → `404`. Unauthenticated writes → `401`. Non-owner writes on a public project → `404` (same as not found).
