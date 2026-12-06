@@ -1,0 +1,259 @@
+# PrintSmith
+
+**PrintSmith** turns photos, sketches, and plain-English descriptions into 3D-printable STL files — no CAD software required.
+
+> CS 2610 Final Project · Author: **Jacob Cardon** (solo)
+
+---
+
+## 1. Project Overview & Target Audience
+
+Going from an idea to a printable file today usually means learning CAD software. PrintSmith lets you skip that. It targets hobbyists with 3D printers who don't know CAD — people who want to make custom parts, gifts (photo lithophanes), and remix other users' designs.
+
+What you can do with PrintSmith:
+
+- **Photo → lithophane without AI** — upload a photo, tweak it in a non-destructive image editor, and generate OpenSCAD `surface()` lithophane code instantly. No API key needed.
+- **Sketch or text → OpenSCAD via AI** — describe a part ("phone stand, 80 mm wide, 15° tilt") and/or attach a picture of a paper sketch; any OpenAI-compatible LLM writes the OpenSCAD code. Follow-up prompts edit the current version.
+- **In-browser 3D preview & STL download** — OpenSCAD compiles entirely client-side in a Web Worker via `@lofcz/openscad-wasm` (no native OpenSCAD install), rendered with Three.js / `@react-three/fiber`.
+- **Non-destructive version timeline** — every change (AI edit, new image, eraser cleanup, manual tweak) is saved as a new immutable version. Browse history, view any version, and restore it as a new version.
+- **Explore gallery & Remix** — publish projects publicly, browse the Explore gallery, and remix anyone's public project into your own account (with origin attribution).
+
+---
+
+## 2. Core Features Implemented
+
+**Accounts & projects**
+
+- Sign up, log in, log out (bcrypt-hashed passwords, Postgres-backed session cookies)
+- Projects dashboard: create, rename, describe, delete, set private/public
+- Private projects return `404` (never `403`) to non-owners, so existence is never leaked
+
+**Geometry & editing**
+
+- Photo → lithophane/heightmap generated as OpenSCAD `surface()` code — no AI needed
+- Lightweight, non-destructive image editor: eraser brush with undo, crop, brightness/contrast, invert, grayscale
+- Manual OpenSCAD code editor (CodeMirror) with syntax-preserving text editing
+- Image derivation lineage: edits of an image are tracked via `derived_from_image_id`
+
+**AI integration**
+
+- Text prompt and/or sketch image → OpenSCAD code; reference and geometry image attachment roles
+- Per-user AI settings: base URL, model, and API key (encrypted at rest, never sent to the client)
+- Test Connection button and request logging (`ai_requests` table, success and error)
+
+**3D preview**
+
+- In-browser STL compilation with `@lofcz/openscad-wasm` in a Web Worker (Manifold backend)
+- Interactive Three.js preview (`@react-three/fiber` + `@react-three/drei`) and one-click STL download
+- Automatic version thumbnails captured from the 3D canvas
+
+**Versioning & sharing**
+
+- Version timeline per project (view any version, restore as a new version)
+- Explore gallery with search and pagination over public projects
+- Public read-only project view, publish/unpublish toggle
+- Remix copies a public project into your account, rewrites `img_<id>.png` references, and tracks origin — with graceful "Remixed from a deleted project" attribution when the original is unpublished/deleted
+
+**Out of scope (stretch ideas, intentionally not implemented):** likes/favorites, side-by-side version diff, AI mesh generation (e.g. Meshy) for organic shapes, curved/cylindrical lithophanes, auto-retry when AI code fails to compile.
+
+---
+
+## 3. Architecture & Tech Stack
+
+**Frontend — React SPA (Vite, TypeScript, strict mode)**
+
+- React 18 + React Router 6 + Vite 6
+- Three.js + `@react-three/fiber` / `@react-three/drei` for 3D preview and canvas thumbnail capture
+- CodeMirror (`@uiw/react-codemirror`) for the OpenSCAD editor
+- `@lofcz/openscad-wasm` runs in a dedicated Web Worker (`client/src/workers/openscadWorker.ts`) so the UI never freezes and no native OpenSCAD binary is needed
+- Layered MVVM-style structure: `api/` & `lib/` (zero React) → `contexts/` & `hooks/` → `components/` → `pages/`
+
+**Backend — Express JSON API (TypeScript, layered MVC)**
+
+- `routes/` → `controllers/` → `models/` & `services/`; models own parameterized SQL, services own crypto/AI/SCAD logic
+- PostgreSQL via raw `pg` pool — no ORM; all app state (users, projects, immutable versions, image lineage, remix relationships, encrypted AI settings, AI request logs) lives in Postgres
+- `express-session` + `connect-pg-simple` for server-side sessions; `bcrypt` for password hashing
+- AES-256-GCM encryption of per-user AI API keys (`CryptoService`), decrypted only inside an active LLM request
+- All LLM requests originate server-side, so user API keys never reach the browser
+
+**Binary asset exception:** the API is JSON-only except for two raw-byte GET routes — `GET /api/images/:imageId` (serves stored image bytes) and `GET /api/versions/:versionId/thumbnail` (serves version thumbnail PNGs). Every other endpoint, including uploads and all error responses, returns JSON.
+
+**Database schema** (`server/migrations/001_init.sql`): `users`, `user_ai_settings`, `projects`, `versions` (self-referencing `parent_version_id` tree), `images` (with `derived_from_image_id`), `version_images` (PK `(version_id, image_id, role)` so one image can be both `reference` and `geometry`), plus the `session` table and `ai_requests` log.
+
+---
+
+## 4. Prerequisites
+
+- **Node.js 22+**
+- **PostgreSQL** running locally (that's the only non-npm dependency)
+
+That's it — **no Docker**, no system OpenSCAD binary (compilation happens in the browser via WASM), and no native image-processing libraries (image editing/downscaling is done with the browser Canvas API).
+
+---
+
+## 5. Fresh Setup & Running Locally
+
+From a fresh extraction of the submission zip:
+
+### Step 1 — Create your `.env`
+
+```bash
+cp .env.example .env
+```
+
+Then edit `.env`:
+
+- **`DATABASE_URL`** — point it at your local Postgres, e.g. `postgres://postgres:postgres@localhost:5432/printsmith`.
+- **`TEST_DATABASE_URL`** — optional; a separate database (e.g. `printsmith_test`) used by `npm test`. It must differ from `DATABASE_URL` (the test suite refuses to run against the same DB).
+- **`SESSION_SECRET`** — generate a long random string:
+
+  ```bash
+  node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
+  ```
+
+- **`ENCRYPTION_KEY`** — a 64-character hex string (32 bytes) used for AES-256-GCM encryption of stored AI API keys:
+
+  ```bash
+  node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+  ```
+
+- `PORT` (default `3000`) and `AI_TIMEOUT_MS` (default `180000`) have sensible defaults and can be left as-is.
+
+### Step 2 — Install dependencies
+
+```bash
+npm install
+```
+
+### Step 3 — Migrate the database
+
+```bash
+npm run migrate
+```
+
+Auto-creates the `printsmith` database if it doesn't exist and applies all pending SQL migrations in `server/migrations/`.
+
+### Step 4 — Seed sample data (optional)
+
+```bash
+npm run seed
+```
+
+Creates a **demo user** — username: `demo`, password: `demo-password-123` — and 3 public sample projects: **Mountain Sunset Lithophane**, **Adjustable Phone Stand**, and **Snap-Fit Storage Box**. Useful for exercising Explore and Remix immediately. No AI key required.
+
+### Step 5 — Run the app (two terminals)
+
+```bash
+npm run server-dev    # Express API on http://localhost:3000
+npm run client-dev    # Vite dev server on http://localhost:5173
+```
+
+Open **http://localhost:5173** and sign up (or log in as `demo`). The Vite dev server proxies `/api` requests to the Express server on port 3000.
+
+---
+
+## 6. AI Provider Setup
+
+> **You do not need an API key to use most of PrintSmith.** Lithophanes, the image editor, manual OpenSCAD editing, 3D preview, STL download, Explore, and Remix all work completely offline from any LLM. AI generation is the only feature that requires a configured provider.
+
+### Option A — Free Gemini API Key (recommended for graders)
+
+1. Go to **Google AI Studio**: https://aistudio.google.com and sign in with a Google account.
+2. Click **Get API key** → **Create API key** and copy the key (it's free).
+3. In PrintSmith, open **/settings** (Settings page from the navbar).
+4. Click the **'Gemini (Free Key)' quick-fill preset** — it fills in:
+   - Base URL: `https://generativelanguage.googleapis.com/v1beta/openai`
+   - Model: `gemini-2.5-flash`
+5. Paste your API key into the API key field.
+6. Click **Save Settings**, then **Test Connection** — you should see an OK result with the model name and latency.
+
+### Option B — Local self-hosted OpenAI-compatible model
+
+PrintSmith works with any OpenAI-compatible endpoint. For example, the **Local Strata preset** (`http://localhost:18080/v1`) with a **blank API key** — self-hosted endpoints may work without a key (the client then omits the `Authorization` header).
+
+### Security of stored keys
+
+- API keys are **encrypted at rest with AES-256-GCM** (random IV per encryption, verified auth tag on decrypt).
+- Keys are **decrypted only during an active LLM request** on the server and are **never returned** in any API response — only `hasKey` and the last 4 characters (`keyLast4`) are ever shown.
+- Keys are **never logged**, not even on error paths.
+
+---
+
+## 7. Verification & Automated Test Commands
+
+Run from the repo root:
+
+| Command | What it does |
+|---|---|
+| `npm run typecheck` | TypeScript `tsc --noEmit` in strict mode — must pass with 0 errors |
+| `npm run lint` | ESLint over `client` and `server` — must pass with 0 errors |
+| `npm run build` | Production Vite build of the SPA |
+| `npm test` | `node:test` + `supertest` suite against the real Express app and a real test PostgreSQL database (`TEST_DATABASE_URL`): API route tests (auth, ownership, privacy, CRUD, remix) plus deep-module tests (crypto, SCAD parser, AI service with an injected fetch stub, and WASM integration tests) |
+| `npm run test:e2e` | Playwright headless-browser smoke test |
+
+Notes:
+
+- `npm test` requires `TEST_DATABASE_URL` in `.env` and refuses to run if it equals `DATABASE_URL`.
+- On a fresh machine, install the E2E browser first: `npx playwright install chromium`.
+
+---
+
+## 8. Manual End-to-End Test Checklist
+
+A grader walkthrough covering the full app:
+
+**Setup**
+
+- [ ] Fresh clone → `cp .env.example .env` → fill secrets → `npm install` → `npm run migrate` → `npm run seed` → `npm run server-dev` + `npm run client-dev` → app loads at `:5173`
+
+**Auth**
+
+- [ ] Sign up a new user; log out; log back in; wrong password shows an error
+- [ ] Refreshing the page keeps you logged in (session cookie)
+
+**Project CRUD**
+
+- [ ] Create a project (starter version 1), rename it, edit its description, toggle private/public, delete it
+
+**Manual OpenSCAD + 3D Preview + STL Download**
+
+- [ ] Open a project, edit the OpenSCAD code in the editor, save as a manual version
+- [ ] 3D preview renders without a page freeze; a compile error shows the stderr diagnostics
+- [ ] Download the STL and confirm it's a valid binary STL
+
+**Image Upload + Canvas Editor + Lithophane Generation**
+
+- [ ] Upload an image; verify it appears in the image list
+- [ ] Use the editor: eraser (with undo), crop, brightness/contrast; save the edit (creates a derived image + `image_edit` version)
+- [ ] Run the Lithophane form on an image; verify a new lithophane version renders a photo-relief plate; adjust parameters (invert, thickness, border)
+
+**Version Timeline + Restore**
+
+- [ ] Timeline shows versions in order with source labels (blank/manual/lithophane/image_edit/ai/restore/remix)
+- [ ] View an older version; restore it; confirm a new version appears with the same code
+
+**AI Settings + Test Connection + Multimodal AI Generation**
+
+- [ ] Configure Settings with a Gemini (or local) key; Save Settings; Test Connection returns OK
+- [ ] In a project, submit a text prompt to generate a new AI version
+- [ ] Attach a reference image (sketch) and/or geometry image to the prompt and generate; verify the new version and its rendered preview
+- [ ] Without AI settings configured, generation shows a clear error (other features unaffected)
+
+**Publish + Explore Search/Pagination + Public Read-Only View + Remix + Deleted-Original Attribution**
+
+- [ ] Publish a project; it appears on `/explore` (search and pagination work; the `demo` seed projects show up)
+- [ ] Log in as a second user (or `demo`); open the public project read-only — no edit controls
+- [ ] Remix it; verify a new private project appears with copied images, rewritten `img_<id>.png` references, and the attribution line "Remixed from … by …"
+- [ ] Unpublish/delete the original and reload the remix — attribution shows "Remixed from a deleted project" (no private data leaked)
+- [ ] Try to open a private project by URL as a non-owner — you get a 404, not a 403
+
+---
+
+## 9. AI Use Statement
+
+Per the course's AI-use policy, this project was built with agentic AI assistance and full human oversight:
+
+- **Tools:** Antigravity CLI (agentic coding) was used for scaffolding, Express routes, migrations, React components, and tests.
+- **Verification:** Every diff was reviewed, and each feature was tested by hand in the browser. API tests cover auth and ownership rules, and real models were printed to confirm the STLs are valid.
+- **In-app AI:** PrintSmith itself calls any OpenAI-compatible endpoint. Development was done against a self-hosted model; graders can use a free Gemini key (see §6). All non-AI features work without a key.
+- **Learning:** OpenSCAD basics, `openscad-wasm`, three.js/react-three-fiber, and encrypting secrets in Node.
