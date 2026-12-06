@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError, getApiErrorMessage } from '../api/httpClient';
 import { projectsApi } from '../api/projectsApi';
 import type { ProjectDetail, ProjectPatch } from '../api/projectsApi';
@@ -20,6 +20,11 @@ interface UseProjectValue {
 }
 
 export function useProject(projectId: number): UseProjectValue {
+  // Latest route projectId; async callbacks compare against it so responses that
+  // arrive after the user navigated to another project are discarded.
+  const projectIdRef = useRef(projectId);
+  projectIdRef.current = projectId;
+
   const [project, setProject] = useState<ProjectDetail | null>(null);
   const [versions, setVersions] = useState<VersionSummary[]>([]);
   const [selectedVersionId, setSelectedVersionId] = useState<number | null>(null);
@@ -113,6 +118,9 @@ export function useProject(projectId: number): UseProjectValue {
         source: 'manual',
         prompt: null,
       });
+      if (projectIdRef.current !== projectId) {
+        return;
+      }
       setVersions((current) => [created, ...current]);
       setProject((current) => {
         if (current === null) {
@@ -128,6 +136,9 @@ export function useProject(projectId: number): UseProjectValue {
   const restoreVersion = useCallback(
     async (versionId: number): Promise<void> => {
       const created = await versionsApi.restoreVersion(projectId, versionId);
+      if (projectIdRef.current !== projectId) {
+        return;
+      }
       setVersions((current) => [created, ...current]);
       setProject((current) => {
         if (current === null) {
@@ -143,6 +154,9 @@ export function useProject(projectId: number): UseProjectValue {
   const updateProject = useCallback(
     async (patch: ProjectPatch): Promise<void> => {
       const updated = await projectsApi.updateProject(projectId, patch);
+      if (projectIdRef.current !== projectId) {
+        return;
+      }
       setProject(updated);
     },
     [projectId],

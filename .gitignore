@@ -6,3 +6,6 @@ dist/
 !.env.example
 .DS_Store
 *.log
+
+# Factory worker handoff reports (never committed)
+.agents/

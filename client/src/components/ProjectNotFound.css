@@ -1,0 +1,9 @@
+.project-missing {
+  max-width: 460px;
+  margin: 3rem auto 0;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+  align-items: center;
+}

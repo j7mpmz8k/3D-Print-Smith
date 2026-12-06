@@ -2,23 +2,19 @@ import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import CodePanel from '../components/CodePanel';
 import ErrorBanner from '../components/ErrorBanner';
+import ModelPreview from '../components/ModelPreview';
 import ProjectHeader from '../components/ProjectHeader';
+import ProjectNotFound from '../components/ProjectNotFound';
 import VersionTimeline from '../components/VersionTimeline';
 import { useProject } from '../hooks/useProject';
 import './ProjectPage.css';
 
-function ProjectNotFound() {
-  return (
-    <main className="page project-page">
-      <section className="card project-missing">
-        <h1>Project not found</h1>
-        <p className="muted">
-          This project does not exist, was deleted, or is private.
-        </p>
-        <Link className="btn btn-primary" to="/">Back to Dashboard</Link>
-      </section>
-    </main>
-  );
+function buildDownloadFileName(title: string, versionNumber: number): string {
+  const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  if (slug.length === 0) {
+    return `project-v${versionNumber}.stl`;
+  }
+  return `${slug}-v${versionNumber}.stl`;
 }
 
 export default function ProjectPage() {
@@ -32,11 +28,7 @@ export default function ProjectPage() {
 
   // Sync the editable draft whenever another version's code is loaded.
   useEffect(() => {
-    if (selectedVersion === null) {
-      setDraftCode('');
-      return;
-    }
-    setDraftCode(selectedVersion.scadCode);
+    setDraftCode(selectedVersion === null ? '' : selectedVersion.scadCode);
   }, [selectedVersion]);
 
   if (!hasValidProjectId || workspace.notFound) {
@@ -73,12 +65,14 @@ export default function ProjectPage() {
       {workspace.error.length > 0 && <ErrorBanner message={workspace.error} />}
       <div className="project-layout">
         <section className="preview-pane card" aria-label="3D preview">
-          {/* ModelPreview will be mounted here with props scadCode and downloadFileName. */}
-          <div className="preview-placeholder">
-            <p className="preview-placeholder-glyph" aria-hidden="true">◇</p>
-            <p className="preview-placeholder-title">3D Preview</p>
-            <p className="muted">The compiled model for the selected version will render here.</p>
-          </div>
+          {selectedVersion === null ? (
+            <p className="muted preview-loading">Loading version preview…</p>
+          ) : (
+            <ModelPreview
+              scadCode={selectedVersionCode}
+              downloadFileName={buildDownloadFileName(project.title, selectedVersion.versionNumber)}
+            />
+          )}
         </section>
         <VersionTimeline
           versions={workspace.versions}
