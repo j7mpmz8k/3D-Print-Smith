@@ -109,7 +109,7 @@ function formatScadNumber(value: number): string {
  * unchanged unless every lithophane header marker (`img_w`, `img_h`, `width`,
  * `depth`) is present outside comments and strings.
  */
-export function updateLithophaneHeaderDimensions(
+function updateLithophaneHeaderDimensions(
   scadCode: string,
   newImageWidth: number,
   newImageHeight: number,
