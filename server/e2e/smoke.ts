@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 import { chromium, type Browser, type BrowserContext, type ConsoleMessage, type Locator, type Page, type Response } from 'playwright';
@@ -45,6 +45,47 @@ const MOCK_CYLINDER_SCAD = [
   'radius = 10; // mm',
   'cylinder(h = height, r = radius, $fn = 64);',
 ].join('\n');
+
+const SCREENSHOT_DIR =
+  '/home/admin/.gemini/antigravity-cli/brain/d6ff670b-f206-4e81-9d2f-8169a7cb3438/scratch/screenshots';
+const OBJ_FILENAME = 'box-20x15x10.obj';
+const OBJ_BOX_20X15X10 = [
+  '# 20x15x10 mm watertight box',
+  'v 0 0 0',
+  'v 20 0 0',
+  'v 20 15 0',
+  'v 0 15 0',
+  'v 0 0 10',
+  'v 20 0 10',
+  'v 20 15 10',
+  'v 0 15 10',
+  'f 1 4 3',
+  'f 1 3 2',
+  'f 5 6 7',
+  'f 5 7 8',
+  'f 1 2 6',
+  'f 1 6 5',
+  'f 4 8 7',
+  'f 4 7 3',
+  'f 1 5 8',
+  'f 1 8 4',
+  'f 2 3 7',
+  'f 2 7 6',
+  '',
+].join('\n');
+const CAD_OBJ_DIMENSIONS = '20.0 × 15.0 × 10.0 mm';
+const STEP_FILENAME = 'cube-10x10.step';
+const STEP_FIXTURE_RELATIVE_PATH =
+  'node_modules/occt-import-js/test/testfiles/cube-10x10mm/Cube 10x10.stp';
+const SVG_FILENAME = 'square-20mm.svg';
+const SVG_SQUARE_20MM = [
+  '<svg xmlns="http://www.w3.org/2000/svg" width="20mm" height="20mm" viewBox="0 0 20 20">',
+  '  <rect x="0" y="0" width="20" height="20" fill="#000000" />',
+  '</svg>',
+].join('\n');
+const CAD_SVG_DIMENSIONS = '20.0 × 20.0 × 5.0 mm';
+const CAD_AI_PROMPT = 'Drill a 6mm through-hole in the center of the imported box';
+const LATEST_ALICE_VERSION_NUMBER = 10;
 
 interface MockContentPart {
   type: string;
@@ -179,9 +220,10 @@ function extractUserMessageText(messages: MockChatMessage[]): string {
 }
 
 // Minimal OpenAI-compatible /chat/completions endpoint. Test Connection
-// requests (max_tokens set) get "OK"; compile-error fix prompts get a repaired
-// 18 mm cube; other generation requests get a fenced OpenSCAD cylinder. Every
-// request is recorded for assertions.
+// requests (max_tokens === 16) get "OK"; compile-error fix prompts get a
+// repaired 18 mm cube; CAD CSG prompts get a Manifold difference() drilling a
+// hole through the attached cad_<id>.stl; other generation requests get a
+// fenced OpenSCAD cylinder. Every request is recorded for assertions.
 class MockLlmServer {
   private server: http.Server;
   private port = 0;
@@ -225,10 +267,26 @@ class MockLlmServer {
       const authorization = req.headers.authorization === undefined ? null : req.headers.authorization;
       this.requests.push({ authorization, body });
       let content = 'OK';
-      if (body.max_tokens === undefined) {
+      if (body.max_tokens !== 16) {
         const userText = extractUserMessageText(body.messages);
         if (userText.includes('OpenSCAD compile error')) {
           content = 'Fixed the syntax error:\n```openscad\n' + FIXED_SCAD + '\n```';
+        } else if (userText.includes(CAD_AI_PROMPT)) {
+          const cadMatch = /\b(cad_[1-9]\d*\.stl)\b/.exec(userText);
+          if (cadMatch === null) {
+            throw new Error(`CAD CSG prompt missing cad_<id>.stl in user text: ${userText}`);
+          }
+          const csgScad = [
+            '// Mock AI CSG edit: 6 mm through-hole drilled in imported CAD box',
+            'hole_diameter = 6; // mm',
+            '',
+            'difference() {',
+            `  import("${cadMatch[1]}");`,
+            '  translate([0, 0, -1])',
+            '    cylinder(h = 12, d = hole_diameter, $fn = 32);',
+            '}',
+          ].join('\n');
+          content = 'Drilled a 6 mm center hole:\n```openscad\n' + csgScad + '\n```';
         } else {
           content = 'Here is your part:\n```openscad\n' + MOCK_CYLINDER_SCAD + '\n```';
         }
@@ -414,18 +472,67 @@ async function verifyVersionThumbnail(page: Page, baseUrl: string, versionNumber
   await fetchAndVerifyPng(page, baseUrl, src, `Version ${versionNumber} thumbnail`);
 }
 
-async function downloadAndVerifyStl(page: Page): Promise<void> {
-  const downloadButton = page.getByRole('button', { name: 'Download STL' });
+function verifyBinaryStlBytes(
+  bytes: Buffer,
+  label: string,
+): { byteLength: number; triangleCount: number } {
+  assert.ok(bytes.length >= 84, `${label}: binary STL must contain an 80-byte header and triangle count`);
+  const triangleCount = bytes.readUInt32LE(80);
+  assert.ok(triangleCount > 0, `${label}: binary STL must contain triangles`);
+  assert.equal(bytes.length, 84 + triangleCount * 50, `${label}: binary STL size must match its triangle count`);
+  return { byteLength: bytes.length, triangleCount };
+}
+
+async function downloadAndVerifyStl(page: Page): Promise<{ byteLength: number; triangleCount: number }> {
+  const downloadButton = page.locator('.model-preview').getByRole('button', { name: 'Download STL' });
   await waitForEnabledState(downloadButton, true, STEP_TIMEOUT_MS);
   const downloadPromise = page.waitForEvent('download', { timeout: STEP_TIMEOUT_MS });
   await downloadButton.click();
   const download = await downloadPromise;
   assert.ok(download.suggestedFilename().endsWith('.stl'), `Unexpected STL filename ${download.suggestedFilename()}`);
   const bytes = await readFile(await download.path());
-  assert.ok(bytes.length >= 84, 'Binary STL must contain an 80-byte header and triangle count');
-  const triangleCount = bytes.readUInt32LE(80);
-  assert.ok(triangleCount > 0, 'Downloaded STL must contain triangles');
-  assert.equal(bytes.length, 84 + triangleCount * 50, 'Binary STL size must match its triangle count');
+  return verifyBinaryStlBytes(bytes, 'Downloaded STL');
+}
+
+async function fetchAndVerifyBinaryStl(
+  page: Page,
+  baseUrl: string,
+  href: string,
+  label: string,
+): Promise<{ byteLength: number; triangleCount: number }> {
+  const response = await page.request.get(`${baseUrl}${href}`);
+  assert.equal(response.status(), 200, `Expected 200 from GET ${href}`);
+  const contentType = response.headers()['content-type'];
+  assert.ok(
+    contentType !== undefined && contentType.includes('application/octet-stream'),
+    `Expected application/octet-stream content-type for ${label}, got ${String(contentType)}`,
+  );
+  return verifyBinaryStlBytes(await response.body(), label);
+}
+
+async function saveScreenshot(page: Page, filename: string): Promise<void> {
+  await mkdir(SCREENSHOT_DIR, { recursive: true });
+  await page.evaluate(() => {
+    window.scrollTo(0, 0);
+  });
+  await page.screenshot({
+    path: path.join(SCREENSHOT_DIR, filename),
+    fullPage: true,
+  });
+}
+
+function cadItem(page: Page, filename: string): Locator {
+  return page.locator('li.cad-item').filter({
+    has: page.locator('.cad-filename', { hasText: new RegExp(`^${filename.replace(/\./g, '\\.')}$`) }),
+  });
+}
+
+function extractImportedStlId(scadCode: string): number {
+  const match = /import\("cad_([1-9]\d*)\.stl"\)/.exec(scadCode);
+  if (match === null) {
+    throw new Error(`Expected import("cad_<id>.stl") in OpenSCAD code, got:\n${scadCode}`);
+  }
+  return Number(match[1]);
 }
 
 async function createContrastPng(page: Page): Promise<Buffer> {
@@ -878,7 +985,174 @@ async function runAiJourney(
   });
 }
 
-// Journey 6a: publish and find the project (thumbnail + owner) on Explore.
+// Journey 6: CAD upload, OBJ -> STL direct conversion & download, STEP B-Rep
+// triangulation via occt-import-js Web Worker, SVG 2D extrusion, and AI
+// Manifold CSG edit against an attached CAD asset.
+async function runCadJourney(
+  tracker: FailureTracker,
+  page: Page,
+  baseUrl: string,
+  llm: MockLlmServer,
+): Promise<{ objCadAssetId: number }> {
+  const cadTab = page.getByRole('tab', { name: /CAD Files/ });
+  const fileInput = page.locator('input.cad-file-input');
+  const stagedCard = page.locator('section.cad-staged-card');
+
+  await tracker.run('CAD: switch to CAD Files tab & verify dropzone', async () => {
+    await cadTab.click();
+    assert.equal(await cadTab.getAttribute('aria-selected'), 'true', 'CAD Files tab must become selected');
+    await page.locator('.cad-dropzone').waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    await waitForVisibleText(page.locator('.cad-formats-hint'), 'STEP', STEP_TIMEOUT_MS);
+    await waitForVisibleText(page.locator('.cad-formats-hint'), 'OBJ', STEP_TIMEOUT_MS);
+    await waitForVisibleText(page.locator('.cad-formats-hint'), 'SVG', STEP_TIMEOUT_MS);
+  });
+
+  const objCadAssetId = await tracker.run(
+    'CAD: convert .obj to binary STL, download staged STL, and import into model',
+    async () => {
+      await fileInput.setInputFiles({
+        name: OBJ_FILENAME,
+        mimeType: 'text/plain',
+        buffer: Buffer.from(OBJ_BOX_20X15X10, 'utf8'),
+      });
+      await stagedCard.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+      await waitForVisibleText(stagedCard.locator('.cad-format-badge'), 'OBJ → STL', STEP_TIMEOUT_MS);
+      await waitForVisibleText(stagedCard.locator('.cad-metrics'), '20 × 15 × 10 mm', STEP_TIMEOUT_MS);
+      await waitForVisibleText(stagedCard.locator('.cad-metrics'), '12 tris', STEP_TIMEOUT_MS);
+
+      await saveScreenshot(page, 'm7-cad-staged-desktop.png');
+
+      const stagedDownloadButton = stagedCard.getByRole('button', { name: 'Download STL' });
+      await waitForEnabledState(stagedDownloadButton, true, STEP_TIMEOUT_MS);
+      const downloadPromise = page.waitForEvent('download', { timeout: STEP_TIMEOUT_MS });
+      await stagedDownloadButton.click();
+      const download = await downloadPromise;
+      assert.equal(download.suggestedFilename(), 'box-20x15x10.stl', 'Staged STL download must replace extension');
+      const stagedBytes = await readFile(await download.path());
+      const stagedStats = verifyBinaryStlBytes(stagedBytes, 'Staged OBJ->STL download');
+      assert.equal(stagedStats.byteLength, 684, '12-triangle binary STL must be 684 bytes');
+      assert.equal(stagedStats.triangleCount, 12, '12-triangle box must have 12 triangles');
+
+      await stagedCard.getByRole('button', { name: 'Import into Model' }).click();
+      await stagedCard.waitFor({ state: 'hidden', timeout: STEP_TIMEOUT_MS });
+
+      await verifyVersionEntry(page, 8, 'CAD Import', true);
+      await waitForVisibleText(page.locator('.cm-content'), 'import("cad_', STEP_TIMEOUT_MS);
+      const codeText = await page.locator('.cm-content').textContent();
+      assert.ok(codeText !== null, 'CodePanel must show imported CAD OpenSCAD code');
+      const importedAssetId = extractImportedStlId(codeText);
+      await waitForDimensions(page, CAD_OBJ_DIMENSIONS);
+      await verifyVersionThumbnail(page, baseUrl, 8);
+      return importedAssetId;
+    },
+  );
+
+  await tracker.run(
+    'CAD: triangulate real .step B-Rep via occt-import-js worker & save file only',
+    async () => {
+      const stepBytes = await readFile(path.resolve(process.cwd(), STEP_FIXTURE_RELATIVE_PATH));
+      await fileInput.setInputFiles({
+        name: STEP_FILENAME,
+        mimeType: 'application/step',
+        buffer: stepBytes,
+      });
+      await stagedCard.waitFor({ state: 'visible', timeout: RENDER_TIMEOUT_MS });
+      await waitForVisibleText(stagedCard.locator('.cad-format-badge'), 'STEP → STL', STEP_TIMEOUT_MS);
+      const metricsText = await waitForTextMatch(
+        stagedCard.locator('.cad-metrics'),
+        /^([1-9]\d*(?:\.\d+)?|0\.\d*[1-9]\d*) × ([1-9]\d*(?:\.\d+)?|0\.\d*[1-9]\d*) × ([1-9]\d*(?:\.\d+)?|0\.\d*[1-9]\d*) mm · ([1-9][\d,]*) tris$/,
+        STEP_TIMEOUT_MS,
+      );
+      assert.ok(metricsText.includes('10 × 10 × 10 mm'), `Unexpected STEP box dimensions: ${metricsText}`);
+
+      await stagedCard.getByRole('button', { name: 'Save File Only' }).click();
+      await stagedCard.waitFor({ state: 'hidden', timeout: STEP_TIMEOUT_MS });
+
+      await verifyVersionEntry(page, 8, 'CAD Import', true);
+      await waitForVisibleText(cadTab, 'CAD Files (2)', STEP_TIMEOUT_MS);
+
+      const objRow = cadItem(page, OBJ_FILENAME);
+      const stepRow = cadItem(page, STEP_FILENAME);
+      await objRow.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+      await stepRow.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+
+      const objHref = await objRow.locator('a.cad-download-link').getAttribute('href');
+      const stepHref = await stepRow.locator('a.cad-download-link').getAttribute('href');
+      assert.ok(objHref !== null && /^\/api\/cad-assets\/\d+$/.test(objHref), `Unexpected OBJ asset href: ${String(objHref)}`);
+      assert.ok(stepHref !== null && /^\/api\/cad-assets\/\d+$/.test(stepHref), `Unexpected STEP asset href: ${String(stepHref)}`);
+
+      const objStats = await fetchAndVerifyBinaryStl(page, baseUrl, objHref, 'Saved OBJ STL asset');
+      assert.equal(objStats.triangleCount, 12);
+      const stepStats = await fetchAndVerifyBinaryStl(page, baseUrl, stepHref, 'Saved STEP STL asset');
+      assert.ok(stepStats.triangleCount > 0, 'Saved STEP STL asset must contain triangles');
+    },
+  );
+
+  await tracker.run('CAD: upload .svg 2D vector, verify extrude/DPI controls & render extruded solid', async () => {
+    await fileInput.setInputFiles({
+      name: SVG_FILENAME,
+      mimeType: 'image/svg+xml',
+      buffer: Buffer.from(SVG_SQUARE_20MM, 'utf8'),
+    });
+    await stagedCard.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    await waitForVisibleText(stagedCard.locator('.cad-format-badge'), 'SVG', STEP_TIMEOUT_MS);
+
+    const extrudeInput = stagedCard.getByLabel('Extrude height (mm)', { exact: true });
+    const dpiInput = stagedCard.getByLabel('DPI', { exact: true });
+    await extrudeInput.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    await dpiInput.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    assert.equal(await extrudeInput.inputValue(), '5', 'Default SVG extrude height must be 5 mm');
+    assert.equal(await dpiInput.inputValue(), '96', 'Default SVG DPI must be 96');
+
+    await stagedCard.getByRole('button', { name: 'Import into Model' }).click();
+    await stagedCard.waitFor({ state: 'hidden', timeout: STEP_TIMEOUT_MS });
+
+    await verifyVersionEntry(page, 9, 'CAD Import', true);
+    await waitForVisibleText(page.locator('.cm-content'), 'linear_extrude(height = extrude_height)', STEP_TIMEOUT_MS);
+    await waitForVisibleText(page.locator('.cm-content'), '.svg"', STEP_TIMEOUT_MS);
+    await waitForDimensions(page, CAD_SVG_DIMENSIONS);
+    await verifyVersionThumbnail(page, baseUrl, 9);
+  });
+
+  await tracker.run('CAD: AI Manifold CSG edit with attached CAD file & desktop visual capture', async () => {
+    const promptPanel = page.locator('.prompt-panel');
+    const objCheckbox = promptPanel.getByLabel(`Attach CAD file ${OBJ_FILENAME}`, { exact: true });
+    await objCheckbox.check();
+    await waitForVisibleText(promptPanel.locator('.prompt-caps').last(), 'CAD 1/6', STEP_TIMEOUT_MS);
+
+    await page.locator('#prompt-textarea').fill(CAD_AI_PROMPT);
+    llm.takeRequests();
+    await promptPanel.getByRole('button', { name: 'Generate with AI' }).click();
+
+    await verifyVersionEntry(page, LATEST_ALICE_VERSION_NUMBER, 'AI', true);
+    await waitForVisibleText(
+      versionItem(page, LATEST_ALICE_VERSION_NUMBER).locator('.version-prompt'),
+      CAD_AI_PROMPT,
+      STEP_TIMEOUT_MS,
+    );
+    await waitForVisibleText(page.locator('.cm-content'), `import("cad_${objCadAssetId}.stl")`, STEP_TIMEOUT_MS);
+    await waitForVisibleText(page.locator('.cm-content'), 'difference()', STEP_TIMEOUT_MS);
+    await waitForDimensions(page, CAD_OBJ_DIMENSIONS);
+    const csgStl = await downloadAndVerifyStl(page);
+    assert.ok(
+      csgStl.triangleCount > 12,
+      `Manifold CSG hole must increase triangle count above 12, got ${csgStl.triangleCount}`,
+    );
+    await verifyVersionThumbnail(page, baseUrl, LATEST_ALICE_VERSION_NUMBER);
+
+    const requests = llm.takeRequests();
+    assert.equal(requests.length, 1, 'CAD AI CSG edit must send exactly one LLM request');
+    const userText = extractUserMessageText(requests[0].body.messages);
+    assert.ok(userText.includes(`cad_${objCadAssetId}.stl`), 'AI prompt must include attached cad_<id>.stl filename');
+    assert.ok(userText.includes('20x15x10 mm'), `AI prompt must include CAD dimensions, got:\n${userText}`);
+
+    await saveScreenshot(page, 'm7-cad-list-desktop.png');
+  });
+
+  return { objCadAssetId };
+}
+
+// Journey 7a: publish and find the project (thumbnail + owner) on Explore.
 async function runPublishJourney(tracker: FailureTracker, page: Page, baseUrl: string): Promise<void> {
   await tracker.run('Publish: make public & find via Explore search', async () => {
     await page.getByRole('button', { name: 'Make Public' }).click();
@@ -898,7 +1172,7 @@ async function runPublishJourney(tracker: FailureTracker, page: Page, baseUrl: s
     await exploreCard.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
     await waitForVisibleText(exploreCard.locator('.explore-card-desc'), PROJECT_DESCRIPTION, STEP_TIMEOUT_MS);
     await waitForVisibleText(exploreCard, 'by alice_e2e', STEP_TIMEOUT_MS);
-    await waitForVisibleText(exploreCard, 'v7', STEP_TIMEOUT_MS);
+    await waitForVisibleText(exploreCard, `v${LATEST_ALICE_VERSION_NUMBER}`, STEP_TIMEOUT_MS);
     const thumb = exploreCard.locator('img.explore-card-thumb-image');
     await waitForImageLoaded(thumb, 'Explore card thumbnail');
     const src = await thumb.getAttribute('src');
@@ -907,14 +1181,15 @@ async function runPublishJourney(tracker: FailureTracker, page: Page, baseUrl: s
   });
 }
 
-// Journey 6b: second user sees a read-only project, selects the lithophane
-// version and remixes it into their own project.
+// Journey 7b: second user sees a read-only project, remixes both the lithophane
+// version and the CAD CSG version into their own projects.
 async function runSecondUserJourney(
   tracker: FailureTracker,
   page: Page,
   baseUrl: string,
   aliceProjectId: number,
-): Promise<number> {
+  aliceObjCadAssetId: number,
+): Promise<{ lithophaneRemixProjectId: number; cadRemixProjectId: number }> {
   await tracker.run('Bob: sign up bob_e2e', async () => {
     await signUpUser(page, baseUrl, 'bob_e2e');
   });
@@ -929,7 +1204,7 @@ async function runSecondUserJourney(
     await page.getByRole('heading', { name: PROJECT_TITLE }).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
     await waitForVisibleText(page.locator('.project-header-sub'), 'by alice_e2e', STEP_TIMEOUT_MS);
     await waitForVisibleText(page.locator('.project-header-desc'), PROJECT_DESCRIPTION, STEP_TIMEOUT_MS);
-    await waitForDimensions(page, FIXED_DIMENSIONS);
+    await waitForDimensions(page, CAD_OBJ_DIMENSIONS);
     await page.locator('.code-panel-readonly').waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
     await imageItem(page, UPLOAD_FILENAME).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
 
@@ -943,10 +1218,17 @@ async function runSecondUserJourney(
     await assertAbsent(page.locator('.image-panel-upload-btn'), 'Non-owner must not see Upload');
     await assertAbsent(page.locator('.image-actions'), 'Non-owner must not see image actions');
     await assertAbsent(page.locator('.version-restore'), 'Non-owner must not see Restore buttons');
+
+    await page.getByRole('tab', { name: /CAD Files/ }).click();
+    await cadItem(page, OBJ_FILENAME).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    await assertAbsent(page.locator('.cad-dropzone'), 'Non-owner must not see CAD upload dropzone');
+    await assertAbsent(page.getByRole('button', { name: 'Use in model' }), 'Non-owner must not see Use in model');
+    await page.getByRole('tab', { name: /Images/ }).click();
+
     await page.getByRole('button', { name: 'Remix' }).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
   });
 
-  const remixedProjectId = await tracker.run('Bob: remix the lithophane version', async () => {
+  const lithophaneRemixProjectId = await tracker.run('Bob: remix the lithophane version', async () => {
     await versionItem(page, 4).locator('.version-item-main').click();
     await waitForDimensions(page, expectedLithophaneDimensions());
     await page.getByRole('button', { name: 'Remix' }).click();
@@ -972,7 +1254,7 @@ async function runSecondUserJourney(
     return newProjectId;
   });
 
-  await tracker.run('Bob: Explore shows the remix count on the original', async () => {
+  await tracker.run('Bob: Explore shows 1 remix on the original', async () => {
     await page.getByRole('link', { name: 'Explore', exact: true }).click();
     await page.waitForURL(`${baseUrl}/explore`, { timeout: STEP_TIMEOUT_MS });
     const card = page.locator('article.explore-card', { hasText: PROJECT_TITLE }).filter({ hasNotText: '(Remix)' });
@@ -980,7 +1262,56 @@ async function runSecondUserJourney(
     await assertAbsent(page.locator('article.explore-card', { hasText: '(Remix)' }), 'Private remix must not appear on Explore');
   });
 
-  return remixedProjectId;
+  const cadRemixProjectId = await tracker.run('Bob: remix CAD CSG version preserves & rewrites cad_<id>.stl', async () => {
+    const projectLink = page.locator('a.explore-card-link', { hasText: PROJECT_TITLE });
+    await projectLink.click();
+    await page.waitForURL(`${baseUrl}/projects/${aliceProjectId}`, { timeout: STEP_TIMEOUT_MS });
+    await waitForDimensions(page, CAD_OBJ_DIMENSIONS);
+
+    await page.getByRole('button', { name: 'Remix' }).click();
+    await page.waitForURL(
+      (url: URL) => {
+        const match = /^\/projects\/(\d+)$/.exec(url.pathname);
+        if (match === null) {
+          return false;
+        }
+        const id = Number(match[1]);
+        return id !== aliceProjectId && id !== lithophaneRemixProjectId;
+      },
+      { timeout: STEP_TIMEOUT_MS },
+    );
+    const newProjectId = extractProjectIdFromUrl(page.url());
+    await verifyVersionEntry(page, 1, 'Remix', true);
+    await waitForVisibleText(page.locator('.cm-content'), 'import("cad_', STEP_TIMEOUT_MS);
+    const remixedCode = await page.locator('.cm-content').textContent();
+    assert.ok(remixedCode !== null, 'Remixed CAD project must display OpenSCAD code');
+    const copiedCadAssetId = extractImportedStlId(remixedCode);
+    assert.notEqual(copiedCadAssetId, aliceObjCadAssetId, 'Remixed project must rewrite cad_<id>.stl to a new copied asset ID');
+
+    await waitForDimensions(page, CAD_OBJ_DIMENSIONS);
+    const remixedStl = await downloadAndVerifyStl(page);
+    assert.ok(remixedStl.triangleCount > 12, 'Remixed CSG STL must preserve the drilled hole geometry');
+
+    const cadTab = page.getByRole('tab', { name: /CAD Files/ });
+    await waitForVisibleText(cadTab, 'CAD Files (1)', STEP_TIMEOUT_MS);
+    await cadTab.click();
+    const copiedRow = cadItem(page, OBJ_FILENAME);
+    await copiedRow.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    await waitForVisibleText(copiedRow.locator('.cad-format-badge'), 'OBJ → STL', STEP_TIMEOUT_MS);
+    const copiedHref = await copiedRow.locator('a.cad-download-link').getAttribute('href');
+    assert.equal(copiedHref, `/api/cad-assets/${copiedCadAssetId}`, 'Copied CAD download link must point to new asset ID');
+    const copiedStats = await fetchAndVerifyBinaryStl(page, baseUrl, copiedHref, 'Remixed copied CAD STL');
+    assert.equal(copiedStats.triangleCount, 12);
+    await verifyVersionThumbnail(page, baseUrl, 1);
+
+    await page.getByRole('link', { name: 'Explore', exact: true }).click();
+    await page.waitForURL(`${baseUrl}/explore`, { timeout: STEP_TIMEOUT_MS });
+    const card = page.locator('article.explore-card', { hasText: PROJECT_TITLE }).filter({ hasNotText: '(Remix)' });
+    await waitForVisibleText(card.locator('.remix-badge'), '2 remixes', STEP_TIMEOUT_MS);
+    return newProjectId;
+  });
+
+  return { lithophaneRemixProjectId, cadRemixProjectId };
 }
 
 async function auditPageLayout(target: AuditTarget, viewportLabel: string): Promise<void> {
@@ -1023,7 +1354,7 @@ async function auditPageLayout(target: AuditTarget, viewportLabel: string): Prom
   );
 }
 
-// Journey 7: revisit every screen at desktop and phone widths; monitors stay
+// Journey 8: revisit every screen at desktop and phone widths; monitors stay
 // armed for pageerrors, console errors and >=500 responses throughout.
 async function runResponsiveAudit(tracker: FailureTracker, baseUrl: string, targets: AuditTarget[]): Promise<void> {
   const viewports = [
@@ -1046,7 +1377,8 @@ function buildAuditTargets(
   alicePage: Page,
   bobPage: Page,
   aliceProjectId: number,
-  remixedProjectId: number,
+  lithophaneRemixProjectId: number,
+  cadRemixProjectId: number,
 ): AuditTarget[] {
   return [
     {
@@ -1062,8 +1394,8 @@ function buildAuditTargets(
       page: alicePage,
       path: `/projects/${aliceProjectId}`,
       waitUntilReady: async () => {
-        await waitForDimensions(alicePage, FIXED_DIMENSIONS);
-        await versionItem(alicePage, 7).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+        await waitForDimensions(alicePage, CAD_OBJ_DIMENSIONS);
+        await versionItem(alicePage, LATEST_ALICE_VERSION_NUMBER).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
         const canvasBox = await alicePage.locator('.model-preview-viewport canvas').boundingBox();
         assert.ok(canvasBox !== null && canvasBox.width > 0 && canvasBox.height > 0, '3D canvas must be visible');
       },
@@ -1085,11 +1417,20 @@ function buildAuditTargets(
       },
     },
     {
-      label: 'bob remixed project',
+      label: 'bob lithophane remixed project',
       page: bobPage,
-      path: `/projects/${remixedProjectId}`,
+      path: `/projects/${lithophaneRemixProjectId}`,
       waitUntilReady: async () => {
         await waitForDimensions(bobPage, expectedLithophaneDimensions());
+        await versionItem(bobPage, 1).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+      },
+    },
+    {
+      label: 'bob cad remixed project',
+      page: bobPage,
+      path: `/projects/${cadRemixProjectId}`,
+      waitUntilReady: async () => {
+        await waitForDimensions(bobPage, CAD_OBJ_DIMENSIONS);
         await versionItem(bobPage, 1).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
       },
     },
@@ -1098,11 +1439,47 @@ function buildAuditTargets(
       page: bobPage,
       path: `/projects/${aliceProjectId}`,
       waitUntilReady: async () => {
-        await waitForDimensions(bobPage, FIXED_DIMENSIONS);
+        await waitForDimensions(bobPage, CAD_OBJ_DIMENSIONS);
         await bobPage.locator('.code-panel-readonly').waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
       },
     },
   ];
+}
+
+async function runMobileCadAudit(
+  tracker: FailureTracker,
+  page: Page,
+  baseUrl: string,
+  projectId: number,
+): Promise<void> {
+  await tracker.run('Audit: mobile 390×844 CAD Files tab overflow check & screenshot', async () => {
+    await page.setViewportSize(NARROW_VIEWPORT);
+    await page.goto(`${baseUrl}/projects/${projectId}`, { waitUntil: 'domcontentloaded' });
+    await waitForDimensions(page, CAD_OBJ_DIMENSIONS);
+    await page.getByRole('tab', { name: /CAD Files/ }).click();
+    await cadItem(page, OBJ_FILENAME).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    await cadItem(page, STEP_FILENAME).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    await cadItem(page, SVG_FILENAME).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+
+    const overflow = await page.evaluate(() => ({
+      scrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+    }));
+    assert.ok(
+      overflow.scrollWidth <= overflow.innerWidth,
+      `Mobile CAD panel overflows horizontally: scrollWidth=${overflow.scrollWidth} > innerWidth=${overflow.innerWidth}`,
+    );
+    await auditPageLayout(
+      {
+        label: 'alice project CAD tab',
+        page,
+        path: `/projects/${projectId}`,
+        waitUntilReady: async () => {},
+      },
+      'narrow 390×844',
+    );
+    await saveScreenshot(page, 'm7-cad-mobile.png');
+  });
 }
 
 async function runE2eSuite(): Promise<void> {
@@ -1147,20 +1524,39 @@ async function runE2eSuite(): Promise<void> {
     await runSettingsJourney(tracker, alicePage, baseUrl, llm);
     console.log('Journey 5: Multimodal AI generation');
     await runAiJourney(tracker, alicePage, baseUrl, llm, aliceProjectId);
-    console.log('Journey 6: Publish, Explore & second-user remix');
+    console.log('Journey 6: CAD upload, STL conversion, OpenCASCADE WASM & AI CSG');
+    const cadResult = await runCadJourney(tracker, alicePage, baseUrl, llm);
+    console.log('Journey 7: Publish, Explore & second-user remixes (lithophane + CAD)');
     await runPublishJourney(tracker, alicePage, baseUrl);
 
     bobContext = await browser.newContext({ viewport: DESKTOP_VIEWPORT, acceptDownloads: true });
     const bobPage = await bobContext.newPage();
     attachPageMonitors(bobPage, tracker, 'bob_e2e');
-    const remixedProjectId = await runSecondUserJourney(tracker, bobPage, baseUrl, aliceProjectId);
+    const remixes = await runSecondUserJourney(
+      tracker,
+      bobPage,
+      baseUrl,
+      aliceProjectId,
+      cadResult.objCadAssetId,
+    );
 
-    console.log('Journey 7: Responsive & console cleanliness audit');
-    await runResponsiveAudit(tracker, baseUrl, buildAuditTargets(alicePage, bobPage, aliceProjectId, remixedProjectId));
+    console.log('Journey 8: Responsive, mobile CAD & console cleanliness audit');
+    await runResponsiveAudit(
+      tracker,
+      baseUrl,
+      buildAuditTargets(
+        alicePage,
+        bobPage,
+        aliceProjectId,
+        remixes.lithophaneRemixProjectId,
+        remixes.cadRemixProjectId,
+      ),
+    );
+    await runMobileCadAudit(tracker, alicePage, baseUrl, aliceProjectId);
 
     assert.deepEqual(llm.takeRequests(), [], 'No unexpected LLM requests may be sent');
     tracker.throwIfFailed();
-    console.log('Playwright full-workflow browser E2E suite passed (7 journeys).');
+    console.log('Playwright full-workflow browser E2E suite passed (8 journeys).');
   } finally {
     if (bobContext !== null) {
       await bobContext.close();

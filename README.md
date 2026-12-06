@@ -15,7 +15,8 @@ What you can do with PrintSmith:
 - **Photo → lithophane without AI** — upload a photo, tweak it in a non-destructive image editor, and generate OpenSCAD `surface()` lithophane code instantly. No API key needed.
 - **Sketch or text → OpenSCAD via AI** — describe a part ("phone stand, 80 mm wide, 15° tilt") and/or attach a picture of a paper sketch; any OpenAI-compatible LLM writes the OpenSCAD code. Follow-up prompts edit the current version.
 - **In-browser 3D preview & STL download** — OpenSCAD compiles entirely client-side in a Web Worker via `@lofcz/openscad-wasm` (no native OpenSCAD install), rendered with Three.js / `@react-three/fiber`.
-- **Non-destructive version timeline** — every change (AI edit, new image, eraser cleanup, manual tweak) is saved as a new immutable version. Browse history, view any version, and restore it as a new version.
+- **Multi-format CAD upload & 1-click STL conversion** — upload 16 CAD, 3D mesh, 2D vector, and OpenSCAD formats (`.step`/`.stp`, `.iges`/`.igs`, `.brep`, `.stl`, `.obj`, `.ply`, `.3mf`, `.glb`/`.gltf`, `.amf`, `.dae`, `.off`, `.svg`, `.dxf`, `.scad`), convert to normalized binary `.stl` in one click in the browser, or import into OpenSCAD for AI-assisted CSG modifications.
+- **Non-destructive version timeline** — every change (AI edit, CAD import, new image, eraser cleanup, manual tweak) is saved as a new immutable version. Browse history, view any version, and restore it as a new version.
 - **Explore gallery & Remix** — publish projects publicly, browse the Explore gallery, and remix anyone's public project into your own account (with origin attribution).
 
 ---
@@ -35,9 +36,18 @@ What you can do with PrintSmith:
 - Manual OpenSCAD code editor (CodeMirror) with syntax-preserving text editing
 - Image derivation lineage: edits of an image are tracked via `derived_from_image_id`
 
+**Multi-format CAD upload & STL conversion (16 supported formats)**
+
+- **B-Rep CAD (converted to binary STL in-browser via OpenCASCADE WASM `occt-import-js`):** `.step`, `.stp`, `.iges`, `.igs`, `.brep`
+- **3D Meshes (converted to binary STL in-browser via Three.js):** `.stl` (binary & ASCII), `.obj`, `.ply`, `.3mf`, `.glb`, `.gltf`, `.amf`, `.dae` (Collada)
+- **Native OpenSCAD 3D, 2D & Source:** `.off`, `.svg` (2D vector extrusion with configurable height & DPI), `.dxf` (2D CAD extrusion), `.scad` (direct OpenSCAD source import)
+- **1-click browser CAD-to-STL converter (`Download STL`):** Convert any B-Rep CAD or 3D mesh file directly to a normalized binary `.stl` in the browser (no server round-trip required for download-only conversion), with optional unit scaling (`mm`, `in → mm`, `m → mm`), `Y-up → Z-up` rotation, and **Center on build plate** alignment
+- **Save or Import into Model:** Store converted CAD assets (`cad_<id>.<ext>`) on the project or import them directly as a `cad_import` OpenSCAD version (including `linear_extrude()` wrappers for `.svg`/`.dxf` and direct UTF-8 import for `.scad`)
+
 **AI integration**
 
 - Text prompt and/or sketch image → OpenSCAD code; reference and geometry image attachment roles
+- **AI-assisted CAD modifications:** Attach uploaded `cad_<id>.<ext>` assets (alongside exact millimeter bounding boxes, `sizeX × sizeY × sizeZ`, and triangle counts) so the AI can perform Manifold CSG edits around existing CAD geometry via `import("cad_<id>.<ext>")`
 - Per-user AI settings: base URL, model, and API key (encrypted at rest, never sent to the client)
 - Test Connection button and request logging (`ai_requests` table, success and error)
 
@@ -53,7 +63,7 @@ What you can do with PrintSmith:
 - Version timeline per project (view any version, restore as a new version)
 - Explore gallery with search and pagination over public projects
 - Public read-only project view, publish/unpublish toggle
-- Remix copies a public project into your account, rewrites `img_<id>.png` references, and tracks origin — with graceful "Remixed from a deleted project" attribution when the original is unpublished/deleted
+- Remix copies a public project into your account, rewrites `img_<id>.png` and `cad_<id>.<ext>` references (cloning both images and CAD assets), and tracks origin — with graceful "Remixed from a deleted project" attribution when the original is unpublished/deleted
 
 **Out of scope (stretch ideas, intentionally not implemented):** likes/favorites, side-by-side version diff, AI mesh generation (e.g. Meshy) for organic shapes, curved/cylindrical lithophanes, automatic compile-error retry loop (1-click manual "Fix with AI" is implemented).
 
@@ -64,10 +74,11 @@ What you can do with PrintSmith:
 **Frontend — React SPA (Vite, TypeScript, strict mode)**
 
 - React 18 + React Router 6 + Vite 6
-- Three.js + `@react-three/fiber` / `@react-three/drei` for 3D preview and canvas thumbnail capture
+- Three.js + `@react-three/fiber` / `@react-three/drei` for 3D preview, canvas thumbnail capture, and in-browser mesh conversion (`STLLoader`/`STLExporter`, `OBJLoader`, `PLYLoader`, `3MFLoader`, `GLTFLoader`, `AMFLoader`, `ColladaLoader`)
 - CodeMirror (`@uiw/react-codemirror`) for the OpenSCAD editor
 - `@lofcz/openscad-wasm` runs in a dedicated Web Worker (`client/src/workers/openscadWorker.ts`) so the UI never freezes and no native OpenSCAD binary is needed
-- Layered MVVM-style structure: `api/` & `lib/` (zero React) → `contexts/` & `hooks/` → `components/` → `pages/`
+- `occt-import-js` (OpenCASCADE WASM) runs lazily in a dedicated Web Worker (`client/src/workers/occtImportWorker.ts`) to tessellate B-Rep CAD files (`.step`/`.stp`, `.iges`/`.igs`, `.brep`) into binary STL in the browser
+- Layered MVVM-style structure: `api/` & `lib/` (zero React; includes `cadConverter.ts` and `openScadRenderer.ts`) → `contexts/` & `hooks/` → `components/` → `pages/`
 
 **Backend — Express JSON API (TypeScript, layered MVC)**
 
@@ -77,9 +88,9 @@ What you can do with PrintSmith:
 - AES-256-GCM encryption of per-user AI API keys (`CryptoService`), decrypted only inside an active LLM request
 - All LLM requests originate server-side, so user API keys never reach the browser
 
-**Binary asset exception:** the API is JSON-only except for two raw-byte GET routes — `GET /api/images/:imageId` (serves stored image bytes) and `GET /api/versions/:versionId/thumbnail` (serves version thumbnail PNGs). Every other endpoint, including uploads and all error responses, returns JSON.
+**CAD asset endpoints & binary asset exception:** CAD assets are managed via `GET /api/projects/:projectId/cad-assets`, `POST /api/projects/:projectId/cad-assets`, and `GET /api/cad-assets/:cadAssetId`. The API is JSON-only except for three raw-byte GET routes — `GET /api/images/:imageId` (stored image bytes), `GET /api/versions/:versionId/thumbnail` (version thumbnail PNGs), and `GET /api/cad-assets/:cadAssetId` (stored CAD asset bytes served with `Content-Type: application/octet-stream`, `Content-Disposition: attachment`, and `X-Content-Type-Options: nosniff`). Every other endpoint, including uploads and all error responses, returns JSON.
 
-**Database schema** (`server/migrations/001_init.sql`, with secondary database indexes in `server/migrations/002_indexes.sql`): `users`, `user_ai_settings`, `projects`, `versions` (self-referencing `parent_version_id` tree), `images` (with `derived_from_image_id`), `version_images` (PK `(version_id, image_id, role)` so one image can be both `reference` and `geometry`), plus the `session` table and `ai_requests` log.
+**Database schema** (`server/migrations/001_init.sql`–`004_defer_asset_fks.sql`): `users`, `user_ai_settings`, `projects`, `versions` (self-referencing `parent_version_id` tree, including `cad_import` source), `images` (with `derived_from_image_id`), `version_images` (PK `(version_id, image_id, role)` so one image can be both `reference` and `geometry`), `cad_assets`, `version_cad_assets` (with deferred asset FKs for safe project cascades), plus the `session` table and `ai_requests` log.
 
 ---
 
@@ -88,7 +99,7 @@ What you can do with PrintSmith:
 - **Node.js 22+**
 - **PostgreSQL** running locally (that's the only non-npm dependency)
 
-That's it — **no Docker**, no system OpenSCAD binary (compilation happens in the browser via WASM), and no native image-processing libraries (image editing/downscaling is done with the browser Canvas API).
+That's it — **no Docker**, no system OpenSCAD or OpenCASCADE binary (compilation and B-Rep CAD tessellation both happen in the browser via WASM), and no native image-processing libraries (image editing/downscaling is done with the browser Canvas API).
 
 ---
 
@@ -191,8 +202,8 @@ Run from the repo root:
 | `npm run typecheck` | TypeScript `tsc --noEmit` in strict mode — must pass with 0 errors |
 | `npm run lint` | ESLint over `client` and `server` — must pass with 0 errors |
 | `npm run build` | Production Vite build of the SPA |
-| `npm test` | `node:test` + `supertest` suite against the real Express app and a real test PostgreSQL database (`TEST_DATABASE_URL`): API route tests (auth, ownership, privacy, CRUD, remix) plus deep-module tests (crypto, SCAD parser, AI service with an injected fetch stub, and WASM integration tests) |
-| `npm run test:e2e` | Playwright full-workflow headless-browser E2E suite (7 journeys covering auth, versions/STL, image editor/lithophane WASM, AI settings, multimodal AI, Explore/Remix, and responsive checks) |
+| `npm test` | `node:test` + `supertest` suite against the real Express app and a real test PostgreSQL database (`TEST_DATABASE_URL`): API route tests (auth, ownership, privacy, CRUD, CAD assets, remix) plus deep-module tests (crypto, SCAD parser, CAD validation, AI service with an injected fetch stub, and WASM integration tests) |
+| `npm run test:e2e` | Playwright full-workflow headless-browser E2E suite (8 journeys covering auth, versions/STL, image editor/lithophane WASM, AI settings, multimodal AI, CAD upload/STL conversion/OpenCASCADE `.step`/AI CSG, Explore/Remix, and responsive checks) |
 
 Notes:
 
@@ -232,23 +243,32 @@ A grader walkthrough covering the full app:
 - [ ] Run the Lithophane form on an image; verify a new lithophane version renders a photo-relief plate; adjust parameters (invert, thickness, border)
 - [ ] Edit the lithophane's source image again and click **Use in model** on the derived image to create an image_edit version with rewritten `img_<id>.png` references
 
+**Multi-Format CAD Upload, STL Conversion & OpenSCAD Import**
+
+- [ ] Open the **CAD Files** tab in the Assets panel and upload a B-Rep file (`.step`/`.stp`/`.iges`/`.igs`/`.brep`) or 3D mesh (`.obj`/`.ply`/`.3mf`/`.glb`/`.gltf`/`.amf`/`.dae`/`.stl`); verify dimensions and triangle count appear on the staged card
+- [ ] Toggle unit scaling (`Millimeters (1×)`, `Inches → mm (25.4×)`, `Meters → mm (1000×)`), `Y-up → Z-up`, and **Center on build plate**, then click **Download STL** and verify a valid binary `.stl` downloads directly from the browser
+- [ ] Click **Import into Model** on a converted CAD file (or saved CAD asset); verify a `cad_import` version is created with `import("cad_<id>.<ext>");` and renders in the 3D preview
+- [ ] Upload a 2D vector (`.svg` with custom extrude height & DPI, or `.dxf`) and click **Import into Model**; verify `linear_extrude(...)` renders in 3D
+- [ ] Upload a `.scad` file and click **Import into Model**; verify its OpenSCAD source is imported directly into a new `cad_import` version
+
 **Version Timeline + Restore**
 
-- [ ] Timeline shows versions in order with source labels (blank/manual/lithophane/image_edit/ai/restore/remix)
+- [ ] Timeline shows versions in order with source labels (blank/manual/lithophane/image_edit/cad_import/ai/restore/remix)
 - [ ] View an older version; restore it; confirm a new version appears with the same code
 
-**AI Settings + Test Connection + Multimodal AI Generation**
+**AI Settings + Test Connection + Multimodal AI & CAD CSG Generation**
 
 - [ ] Configure Settings with a Gemini (or local) key; Save Settings; Test Connection returns OK
 - [ ] In a project, submit a text prompt to generate a new AI version
 - [ ] Attach a reference image (sketch) and/or geometry image to the prompt and generate; verify the new version and its rendered preview
+- [ ] Attach an uploaded `cad_<id>.<ext>` asset in the AI Prompt panel and ask for a Manifold CSG edit (e.g., adding a mounting bracket or cutout); verify the generated code uses `import("cad_<id>.<ext>")` and renders cleanly
 - [ ] Without AI settings configured, generation shows a clear error (other features unaffected)
 
 **Publish + Explore Search/Pagination + Public Read-Only View + Remix + Deleted-Original Attribution**
 
 - [ ] Publish a project; it appears on `/explore` (search and pagination work; the `demo` seed projects show up)
 - [ ] Log in as a second user (or `demo`); open the public project read-only — no edit controls
-- [ ] Remix it; verify a new private project appears with copied images, rewritten `img_<id>.png` references, and the attribution line "Remixed from … by …"
+- [ ] Remix it (including a project with `cad_<id>.<ext>` assets); verify a new private project appears with copied images and CAD assets, rewritten `img_<id>.png` and `cad_<id>.<ext>` references, and the attribution line "Remixed from … by …"
 - [ ] Unpublish/delete the original and reload the remix — attribution shows "Remixed from a deleted project" (no private data leaked)
 - [ ] Try to open a private project by URL as a non-owner — you get a 404, not a 403
 

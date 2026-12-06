@@ -18,6 +18,7 @@ export default defineConfig({
     format: 'es',
   },
   optimizeDeps: {
+    include: ['occt-import-js'],
     exclude: ['@lofcz/openscad-wasm'],
   },
 });
