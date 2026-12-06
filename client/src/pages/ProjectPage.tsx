@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import CodePanel from '../components/CodePanel';
 import ErrorBanner from '../components/ErrorBanner';
@@ -10,24 +10,8 @@ import PromptPanel from '../components/PromptPanel';
 import VersionTimeline from '../components/VersionTimeline';
 import { useImages } from '../hooks/useImages';
 import { useProject } from '../hooks/useProject';
+import { buildDownloadFileName, parseProjectId } from '../lib/projectPageUtils';
 import './ProjectPage.css';
-
-// Route IDs are positive 32-bit integers; anything else can never resolve.
-const PROJECT_ID_PATTERN = /^[1-9]\d*$/;
-const MAX_PROJECT_ID = 2147483647;
-
-function parseProjectId(rawProjectId: string | undefined): number {
-  if (rawProjectId === undefined || !PROJECT_ID_PATTERN.test(rawProjectId)) {
-    return 0;
-  }
-  const parsed = Number(rawProjectId);
-  return parsed <= MAX_PROJECT_ID ? parsed : 0;
-}
-
-function buildDownloadFileName(title: string, versionNumber: number): string {
-  const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
-  return slug.length === 0 ? `project-v${versionNumber}.stl` : `${slug}-v${versionNumber}.stl`;
-}
 
 export default function ProjectPage() {
   const projectId = parseProjectId(useParams().projectId);
@@ -35,10 +19,17 @@ export default function ProjectPage() {
   // One lifted images list: uploads/edits in ImagePanel are instantly attachable in PromptPanel.
   const images = useImages(projectId === 0 ? null : projectId);
   const [draftCode, setDraftCode] = useState('');
+  // Versions whose thumbnail upload was already attempted: a failed upload
+  // must never retry in a loop. Reset when navigating to another project.
+  const attemptedThumbnailVersionIds = useRef<Set<number>>(new Set());
 
   useEffect(() => {
     setDraftCode(workspace.selectedVersion === null ? '' : workspace.selectedVersion.scadCode);
   }, [workspace.selectedVersion]);
+
+  useEffect(() => {
+    attemptedThumbnailVersionIds.current = new Set();
+  }, [projectId]);
 
   if (projectId === 0 || workspace.notFound) {
     return <ProjectNotFound />;
@@ -54,40 +45,47 @@ export default function ProjectPage() {
   }
 
   const project = workspace.project;
+  const previewVersion = workspace.previewVersion;
   const isViewingLatest = project.isOwner && workspace.selectedVersionId === project.latestVersion.versionId;
   const editingEnabled = isViewingLatest && !workspace.aiGenerating;
   const hasUnsavedCode = draftCode !== (workspace.selectedVersion === null ? '' : workspace.selectedVersion.scadCode);
-  const previewCode = workspace.previewVersion === null ? '' : workspace.previewVersion.scadCode;
+  const previewCode = previewVersion === null ? '' : previewVersion.scadCode;
   const saveDisabled = !editingEnabled || workspace.selectedVersion === null || draftCode === workspace.selectedVersion.scadCode;
-  const downloadName = buildDownloadFileName(project.title, workspace.previewVersion === null ? 0 : workspace.previewVersion.versionNumber);
+  const downloadName = buildDownloadFileName(project.title, previewVersion === null ? 0 : previewVersion.versionNumber);
+
+  // Owners auto-capture a thumbnail for the rendered version while it has none;
+  // each version is attempted at most once per project visit.
+  let onThumbnailCaptured: ((pngBlob: Blob) => void) | null = null;
+  if (project.isOwner && previewVersion !== null && !previewVersion.hasThumbnail
+    && !attemptedThumbnailVersionIds.current.has(previewVersion.versionId)) {
+    const targetVersionId = previewVersion.versionId;
+    onThumbnailCaptured = (pngBlob: Blob) => {
+      attemptedThumbnailVersionIds.current.add(targetVersionId);
+      workspace.uploadThumbnail(targetVersionId, pngBlob);
+    };
+  }
 
   return (
     <main className="page project-page">
-      <ProjectHeader project={project} onUpdate={workspace.updateProject} />
+      <ProjectHeader project={project} onUpdate={workspace.updateProject}
+        selectedVersionId={workspace.selectedVersionId === null ? project.latestVersion.versionId : workspace.selectedVersionId} />
       {workspace.error.length > 0 && <ErrorBanner message={workspace.error} />}
       <div className="project-layout">
-        <ImagePanel
-          projectId={project.projectId} images={images.images} loading={images.loading}
+        <ImagePanel projectId={project.projectId} images={images.images} loading={images.loading}
           error={images.error} isOwner={project.isOwner} editingEnabled={editingEnabled}
           hasUnsavedCode={hasUnsavedCode} currentVersion={project.latestVersion}
-          onUploadImage={images.uploadImage} onSaveVersion={workspace.saveVersion}
-        />
+          onUploadImage={images.uploadImage} onSaveVersion={workspace.saveVersion} />
         <section className="preview-pane card" aria-label="3D preview">
-          <ModelPreview scadCode={previewCode} downloadFileName={downloadName} />
+          <ModelPreview scadCode={previewCode} downloadFileName={downloadName} onThumbnailCaptured={onThumbnailCaptured} />
         </section>
         <div className="project-right-column">
           {project.isOwner && (
-            <PromptPanel
-              projectId={project.projectId} images={images.images}
-              editingEnabled={isViewingLatest} hasUnsavedCode={hasUnsavedCode}
-              onGenerate={workspace.generateAiVersion}
-            />
+            <PromptPanel projectId={project.projectId} images={images.images} editingEnabled={isViewingLatest}
+              hasUnsavedCode={hasUnsavedCode} onGenerate={workspace.generateAiVersion} />
           )}
-          <VersionTimeline
-            versions={workspace.versions} selectedVersionId={workspace.selectedVersionId}
+          <VersionTimeline versions={workspace.versions} selectedVersionId={workspace.selectedVersionId}
             latestVersionId={project.latestVersion.versionId} isOwner={project.isOwner && !workspace.aiGenerating}
-            onSelect={workspace.selectVersion} onRestore={workspace.restoreVersion}
-          />
+            onSelect={workspace.selectVersion} onRestore={workspace.restoreVersion} />
         </div>
       </div>
       {workspace.selectedVersion !== null && (

@@ -10,6 +10,7 @@ import './ModelPreview.css';
 interface ModelPreviewProps {
   scadCode: string;
   downloadFileName: string;
+  onThumbnailCaptured: ((pngBlob: Blob) => void) | null;
 }
 
 interface DimensionsMm {
@@ -76,12 +77,26 @@ function formatMm(value: number): string {
 
 interface SceneProps {
   model: ParsedModel | null;
+  onThumbnailCaptured: ((pngBlob: Blob) => void) | null;
 }
+
+// Thumbnail snapshots are downscaled onto an offscreen 2D canvas so uploads
+// stay tiny regardless of the preview viewport's resolution.
+const MAX_THUMBNAIL_WIDTH = 640;
+const MAX_THUMBNAIL_HEIGHT = 480;
 
 function PreviewScene(props: SceneProps) {
   const controlsRef = useRef<ComponentRef<typeof OrbitControls> | null>(null);
   const camera = useThree().camera;
+  const gl = useThree().gl;
   const model = props.model;
+  // Read at paint time through a ref so a parent-created handler changing
+  // identity on every render never re-triggers the capture effect.
+  const thumbnailCallbackRef = useRef(props.onThumbnailCaptured);
+  thumbnailCallbackRef.current = props.onThumbnailCaptured;
+  // The model whose snapshot has actually been taken; guards the at-most-once
+  // rule if the same model is ever scheduled twice.
+  const capturedModelRef = useRef<ParsedModel | null>(null);
 
   useEffect(() => {
     if (model === null) {
@@ -103,6 +118,65 @@ function PreviewScene(props: SceneProps) {
       controls.update();
     }
   }, [model, camera]);
+
+  // After a new model is on screen, wait two painted frames (the camera effect
+  // above frames the mesh first), then snapshot the preserved drawing buffer.
+  // Fires at most once per rendered model and never surfaces failures.
+  useEffect(() => {
+    if (model === null) {
+      return;
+    }
+
+    let cancelled = false;
+    let innerFrameId = 0;
+
+    function captureThumbnail(): void {
+      if (cancelled || capturedModelRef.current === model) {
+        return;
+      }
+      capturedModelRef.current = model;
+      const callback = thumbnailCallbackRef.current;
+      if (callback === null) {
+        return;
+      }
+      try {
+        const source = gl.domElement;
+        const scale = Math.min(
+          MAX_THUMBNAIL_WIDTH / source.width,
+          MAX_THUMBNAIL_HEIGHT / source.height,
+          1,
+        );
+        const thumbnailWidth = Math.max(1, Math.round(source.width * scale));
+        const thumbnailHeight = Math.max(1, Math.round(source.height * scale));
+        const offscreen = document.createElement('canvas');
+        offscreen.width = thumbnailWidth;
+        offscreen.height = thumbnailHeight;
+        const context = offscreen.getContext('2d');
+        if (context === null) {
+          return;
+        }
+        context.drawImage(source, 0, 0, thumbnailWidth, thumbnailHeight);
+        offscreen.toBlob((blob) => {
+          if (!cancelled && blob !== null) {
+            callback(blob);
+          }
+        }, 'image/png');
+      } catch {
+        // Snapshotting is best-effort: a tainted or lost canvas must never
+        // crash the preview or show an error.
+      }
+    }
+
+    const outerFrameId = requestAnimationFrame(() => {
+      innerFrameId = requestAnimationFrame(captureThumbnail);
+    });
+
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(outerFrameId);
+      cancelAnimationFrame(innerFrameId);
+    };
+  }, [model, gl]);
 
   return (
     <>
@@ -209,7 +283,7 @@ export default function ModelPreview(props: ModelPreviewProps) {
           gl={{ preserveDrawingBuffer: true, antialias: true }}
           camera={{ position: [90, 70, 90], fov: 45, near: 0.1, far: 5000 }}
         >
-          <PreviewScene model={parsedModel} />
+          <PreviewScene model={parsedModel} onThumbnailCaptured={props.onThumbnailCaptured} />
         </Canvas>
 
         {renderState.status === 'rendering' ? (

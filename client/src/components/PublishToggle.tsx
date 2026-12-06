@@ -1,0 +1,46 @@
+import { useState } from 'react';
+import { getApiErrorMessage } from '../api/httpClient';
+import ErrorBanner from './ErrorBanner';
+import './PublishToggle.css';
+
+type ProjectVisibility = 'private' | 'public';
+
+interface PublishToggleProps {
+  visibility: ProjectVisibility;
+  onToggle: (nextVisibility: ProjectVisibility) => Promise<void>;
+}
+
+export default function PublishToggle(props: PublishToggleProps) {
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  async function handleToggle(): Promise<void> {
+    if (saving) {
+      return;
+    }
+    const nextVisibility: ProjectVisibility = props.visibility === 'private' ? 'public' : 'private';
+    setError('');
+    setSaving(true);
+    try {
+      await props.onToggle(nextVisibility);
+    } catch (caught) {
+      setError(getApiErrorMessage(caught));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <span className="publish-toggle">
+      <ErrorBanner message={error} />
+      <button
+        type="button"
+        className="btn btn-ghost publish-toggle-btn"
+        onClick={handleToggle}
+        disabled={saving}
+      >
+        {props.visibility === 'private' ? 'Make Public' : 'Make Private'}
+      </button>
+    </span>
+  );
+}

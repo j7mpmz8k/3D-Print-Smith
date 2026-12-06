@@ -1,13 +1,30 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
-import type { ProjectDetail, ProjectPatch } from '../api/projectsApi';
+import { Link } from 'react-router-dom';
+import type { ProjectDetail, ProjectPatch, RemixOrigin } from '../api/projectsApi';
 import { getApiErrorMessage } from '../api/httpClient';
 import ErrorBanner from './ErrorBanner';
+import PublishToggle from './PublishToggle';
+import RemixButton from './RemixButton';
 import './ProjectHeader.css';
 
 interface ProjectHeaderProps {
   project: ProjectDetail;
+  selectedVersionId: number;
   onUpdate: (patch: ProjectPatch) => Promise<void>;
+}
+
+function RemixAttribution(props: { origin: RemixOrigin }) {
+  if (props.origin.status === 'available') {
+    return (
+      <span>
+        Remixed from{' '}
+        <Link to={`/projects/${props.origin.projectId}`}>{props.origin.projectTitle}</Link>
+        {' '}by {props.origin.ownerUsername}
+      </span>
+    );
+  }
+  return <span>Remixed from a deleted project</span>;
 }
 
 export default function ProjectHeader(props: ProjectHeaderProps) {
@@ -38,22 +55,6 @@ export default function ProjectHeader(props: ProjectHeaderProps) {
     try {
       await props.onUpdate({ title: trimmedTitle });
       setRenaming(false);
-    } catch (caught) {
-      setError(getApiErrorMessage(caught));
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  async function handleVisibilityToggle(): Promise<void> {
-    if (saving) {
-      return;
-    }
-    const nextVisibility = project.visibility === 'private' ? 'public' : 'private';
-    setError('');
-    setSaving(true);
-    try {
-      await props.onUpdate({ visibility: nextVisibility });
     } catch (caught) {
       setError(getApiErrorMessage(caught));
     } finally {
@@ -110,18 +111,28 @@ export default function ProjectHeader(props: ProjectHeaderProps) {
           {badge}
           {project.isOwner ? 'Your project' : `by ${project.ownerUsername}`}
         </p>
+        {project.remixedFrom !== null && (
+          <p className="project-header-remix muted">
+            <RemixAttribution origin={project.remixedFrom} />
+          </p>
+        )}
       </div>
       <ErrorBanner message={error} />
-      {project.isOwner && (
-        <button
-          type="button"
-          className="btn btn-ghost project-header-visibility"
-          onClick={handleVisibilityToggle}
-          disabled={saving}
-        >
-          {project.visibility === 'private' ? 'Make Public' : 'Make Private'}
-        </button>
-      )}
+      <div className="project-header-actions">
+        {project.isOwner && (
+          <PublishToggle
+            visibility={project.visibility}
+            onToggle={(nextVisibility) => props.onUpdate({ visibility: nextVisibility })}
+          />
+        )}
+        {project.visibility === 'public' && (
+          <RemixButton
+            projectId={project.projectId}
+            versionId={props.selectedVersionId}
+            visibility={project.visibility}
+          />
+        )}
+      </div>
     </header>
   );
 }

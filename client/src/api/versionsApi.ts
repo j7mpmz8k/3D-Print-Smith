@@ -4,24 +4,9 @@ type VersionSource = 'lithophane' | 'ai' | 'manual' | 'restore' | 'remix' | 'ima
 
 type VersionCreateSource = 'manual' | 'lithophane' | 'image_edit';
 
-export interface VersionSummary {
-  versionId: number;
-  versionNumber: number;
-  parentVersionId: number | null;
-  source: VersionSource;
-  prompt: string | null;
-  hasThumbnail: boolean;
-  createdAt: string;
-}
-
 interface VersionImageLink {
   imageId: number;
   role: 'geometry' | 'reference';
-}
-
-export interface VersionDetail extends VersionSummary {
-  scadCode: string;
-  images: VersionImageLink[];
 }
 
 interface VersionCreateInput {
@@ -36,6 +21,31 @@ interface VersionListResponse {
 
 interface VersionResponse {
   version: VersionDetail;
+}
+
+interface ThumbnailUploadResponse {
+  ok: boolean;
+  versionId: number;
+  hasThumbnail: boolean;
+}
+
+export interface VersionSummary {
+  versionId: number;
+  versionNumber: number;
+  parentVersionId: number | null;
+  source: VersionSource;
+  prompt: string | null;
+  hasThumbnail: boolean;
+  createdAt: string;
+}
+
+export interface VersionDetail extends VersionSummary {
+  scadCode: string;
+  images: VersionImageLink[];
+}
+
+export function getVersionThumbnailUrl(versionId: number): string {
+  return `/api/versions/${versionId}/thumbnail`;
 }
 
 export const versionsApi = {
@@ -63,5 +73,17 @@ export const versionsApi = {
       { method: 'POST' },
     );
     return response.version;
+  },
+
+  async uploadThumbnail(projectId: number, versionId: number, pngBlob: Blob): Promise<void> {
+    // requestJson only sets Content-Type for string bodies, so the browser is
+    // free to add the multipart boundary header that FormData requires.
+    const formData = new FormData();
+    formData.append('thumbnail', pngBlob, 'thumbnail.png');
+
+    await requestJson<ThumbnailUploadResponse>(
+      `/api/projects/${projectId}/versions/${versionId}/thumbnail`,
+      { method: 'PUT', body: formData },
+    );
   },
 };

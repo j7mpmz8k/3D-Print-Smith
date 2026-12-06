@@ -1,0 +1,14 @@
+.remix-button {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.4rem;
+}
+
+.remix-button-btn {
+  flex-shrink: 0;
+}
+
+.remix-button .error-banner {
+  margin-bottom: 0;
+}

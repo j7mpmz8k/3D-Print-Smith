@@ -3,6 +3,18 @@ import type { VersionDetail } from './versionsApi';
 
 type ProjectVisibility = 'private' | 'public';
 
+interface ProjectListResponse {
+  projects: ProjectSummary[];
+}
+
+interface ProjectResponse {
+  project: ProjectDetail;
+}
+
+interface DeleteProjectResponse {
+  ok: boolean;
+}
+
 export interface ProjectSummary {
   projectId: number;
   title: string;
@@ -19,6 +31,22 @@ export interface ProjectPatch {
   visibility?: ProjectVisibility;
 }
 
+// Attribution for a project created through remix. The source project is only
+// described when the viewer may still see it; anything else collapses to
+// 'deleted' so private titles and existence are never leaked.
+export type RemixOrigin =
+  | {
+      status: 'available';
+      projectId: number;
+      projectTitle: string;
+      ownerUsername: string;
+      versionId: number;
+      versionNumber: number;
+    }
+  | {
+      status: 'deleted';
+    };
+
 export interface ProjectDetail {
   projectId: number;
   title: string;
@@ -28,22 +56,11 @@ export interface ProjectDetail {
   ownerUsername: string;
   isOwner: boolean;
   remixedFromVersionId: number | null;
+  remixedFrom: RemixOrigin | null;
   publishedAt: string | null;
   createdAt: string;
   updatedAt: string;
   latestVersion: VersionDetail;
-}
-
-interface ProjectListResponse {
-  projects: ProjectSummary[];
-}
-
-interface ProjectResponse {
-  project: ProjectDetail;
-}
-
-interface DeleteProjectResponse {
-  ok: boolean;
 }
 
 export const projectsApi = {
@@ -75,5 +92,13 @@ export const projectsApi = {
 
   async deleteProject(projectId: number): Promise<void> {
     await requestJson<DeleteProjectResponse>(`/api/projects/${projectId}`, { method: 'DELETE' });
+  },
+
+  async remixProject(projectId: number, versionId: number): Promise<ProjectDetail> {
+    const response = await requestJson<ProjectResponse>(`/api/projects/${projectId}/remix`, {
+      method: 'POST',
+      body: JSON.stringify({ versionId }),
+    });
+    return response.project;
   },
 };

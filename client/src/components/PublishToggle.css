@@ -1,0 +1,14 @@
+.publish-toggle {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.4rem;
+}
+
+.publish-toggle-btn {
+  flex-shrink: 0;
+}
+
+.publish-toggle .error-banner {
+  margin-bottom: 0;
+}
