@@ -35,6 +35,16 @@ function parseDerivedFromImageId(value: unknown): number | null {
   return Number(value);
 }
 
+// busboy decodes multipart filenames as latin1 by default, which mangles
+// UTF-8 names into Mojibake; re-decode the bytes as UTF-8 unless they already
+// contain replacement characters (i.e. they were never valid UTF-8).
+function decodeMultipartFilename(rawFilename: string): string {
+  if (rawFilename.includes('\ufffd')) {
+    return rawFilename;
+  }
+  return Buffer.from(rawFilename, 'latin1').toString('utf8');
+}
+
 export class ImageController {
   private imageModel: ImageModel;
   private projectModel: ProjectModel;
@@ -55,6 +65,19 @@ export class ImageController {
     }
   };
 
+  // Runs before uploadImage so invalid route IDs and non-owners get a uniform
+  // 404 before multer parses or buffers the multipart body in memory.
+  verifyUploadTarget = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const userId = requireSessionUserId(req);
+      const projectId = parsePositiveIntId(req.params.projectId, 'Project');
+      await this.projectModel.getOwned(projectId, userId);
+      next();
+    } catch (err) {
+      next(err);
+    }
+  };
+
   uploadForProject = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
       const userId = requireSessionUserId(req);
@@ -65,7 +88,7 @@ export class ImageController {
       if (file === undefined) {
         throw new BadRequestError('A file field is required');
       }
-      const filename = validateFilename(file.originalname);
+      const filename = validateFilename(decodeMultipartFilename(file.originalname));
 
       const body = req.body as Record<string, unknown> | undefined;
       const derivedFromRaw = body === undefined ? undefined : body.derivedFromImageId;
@@ -104,6 +127,7 @@ export class ImageController {
       res.status(200);
       res.set('Content-Type', image.mimeType);
       res.set('Cache-Control', 'private, max-age=3600');
+      res.set('X-Content-Type-Options', 'nosniff');
       res.send(image.data);
     } catch (err) {
       next(err);

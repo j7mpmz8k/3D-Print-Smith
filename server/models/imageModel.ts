@@ -2,7 +2,7 @@ import type { Pool } from 'pg';
 import { NotFoundError } from '../errors';
 import type { ImageMimeType } from '../services/imageHeader';
 
-export interface ImageMeta {
+interface ImageMeta {
   imageId: number;
   projectId: number;
   derivedFromImageId: number | null;
@@ -14,7 +14,7 @@ export interface ImageMeta {
   createdAt: string;
 }
 
-export interface CreateImageInput {
+interface CreateImageInput {
   projectId: number;
   derivedFromImageId: number | null;
   originalFilename: string;
@@ -24,7 +24,7 @@ export interface CreateImageInput {
   data: Buffer;
 }
 
-export interface ImageBinary {
+interface ImageBinary {
   imageId: number;
   projectId: number;
   mimeType: ImageMimeType;

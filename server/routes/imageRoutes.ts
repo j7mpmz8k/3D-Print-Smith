@@ -9,7 +9,15 @@ export function createProjectImageRouter(
   const router = Router();
 
   router.get('/:projectId/images', imageController.listForProject);
-  router.post('/:projectId/images', requireAuth, uploadImage, imageController.uploadForProject);
+  // verifyUploadTarget runs before multer so invalid route IDs and non-owners
+  // get a uniform 404 without buffering the multipart body in memory first.
+  router.post(
+    '/:projectId/images',
+    requireAuth,
+    imageController.verifyUploadTarget,
+    uploadImage,
+    imageController.uploadForProject,
+  );
 
   return router;
 }

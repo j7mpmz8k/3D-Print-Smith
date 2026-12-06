@@ -5,25 +5,16 @@
 // needs the extra translate([0, 0, 100 - 100 / 255]) to land the relief
 // inside [0..max_t]. Zero React imports, no DOM access — fully testable.
 
-export interface LithophaneParams {
-  widthMm: number;
-  minThicknessMm: number;
-  maxThicknessMm: number;
-  invert: boolean;
-  borderWidthMm: number;
-}
-
 const MAX_IMAGE_ID = 2147483647;
+const MAX_WIDTH_MM = 10000;
+// formatMm rounds to 4 decimal places, so every emitted millimetre value must
+// keep a margin above zero: anything smaller would round down to an invalid
+// `0`, and a thickness range below it would collapse min_t == max_t.
+const MIN_MM = 0.05;
 
 function assertInteger(value: number, name: string, minimum: number): void {
   if (!Number.isInteger(value) || value < minimum) {
     throw new Error(`${name} must be an integer of at least ${minimum}`);
-  }
-}
-
-function assertPositiveMm(value: number, name: string): void {
-  if (!Number.isFinite(value) || value <= 0) {
-    throw new Error(`${name} must be a positive number of millimetres`);
   }
 }
 
@@ -44,8 +35,28 @@ function surfaceLine(imageId: number, invert: boolean, indent: string): string {
   );
 }
 
-function reliefLines(imageId: number, invert: boolean, indent: string): string[] {
-  return [surfaceLine(imageId, invert, indent), `${indent}cube([width, depth, min_t]);`];
+function reliefLines(
+  imageId: number,
+  invert: boolean,
+  clipToMaxT: boolean,
+  indent: string,
+): string[] {
+  if (!clipToMaxT) {
+    return [surfaceLine(imageId, invert, indent), `${indent}cube([width, depth, min_t]);`];
+  }
+  // surface()'s bottom skirt sits one scaled unit below the relief, so a Z
+  // scale larger than min_t would dip under the Z = 0 build plate; clipping
+  // the relief against a max_t box keeps every vertex at or above zero.
+  const inner = `${indent}  `;
+  return [
+    `${indent}intersection() {`,
+    `${indent}  cube([width, depth, max_t]);`,
+    `${indent}  union() {`,
+    surfaceLine(imageId, invert, inner),
+    `${inner}cube([width, depth, min_t]);`,
+    `${indent}  }`,
+    `${indent}}`,
+  ];
 }
 
 function frameLines(): string[] {
@@ -55,6 +66,14 @@ function frameLines(): string[] {
     '    translate([border, border, -0.1]) cube([width, depth, max_t + 0.2]);',
     '  }',
   ];
+}
+
+export interface LithophaneParams {
+  widthMm: number;
+  minThicknessMm: number;
+  maxThicknessMm: number;
+  invert: boolean;
+  borderWidthMm: number;
 }
 
 /**
@@ -75,10 +94,17 @@ export function generateLithophaneScad(
   }
   assertInteger(pixelWidth, 'pixelWidth', 2);
   assertInteger(pixelHeight, 'pixelHeight', 2);
-  assertPositiveMm(params.widthMm, 'widthMm');
-  assertPositiveMm(params.minThicknessMm, 'minThicknessMm');
-  if (!Number.isFinite(params.maxThicknessMm) || params.maxThicknessMm <= params.minThicknessMm) {
-    throw new Error('maxThicknessMm must be greater than minThicknessMm');
+  if (!Number.isFinite(params.widthMm) || params.widthMm < 1 || params.widthMm > MAX_WIDTH_MM) {
+    throw new Error(`widthMm must be between 1 and ${MAX_WIDTH_MM} millimetres`);
+  }
+  if (!Number.isFinite(params.minThicknessMm) || params.minThicknessMm < MIN_MM) {
+    throw new Error(`minThicknessMm must be at least ${MIN_MM} millimetres`);
+  }
+  if (
+    !Number.isFinite(params.maxThicknessMm) ||
+    params.maxThicknessMm - params.minThicknessMm < MIN_MM
+  ) {
+    throw new Error(`maxThicknessMm must exceed minThicknessMm by at least ${MIN_MM} millimetres`);
   }
   if (typeof params.invert !== 'boolean') {
     throw new Error('invert must be a boolean');
@@ -86,10 +112,17 @@ export function generateLithophaneScad(
   if (!Number.isFinite(params.borderWidthMm) || params.borderWidthMm < 0) {
     throw new Error('borderWidthMm must be zero or a positive number of millimetres');
   }
+  if (params.borderWidthMm > 0 && params.borderWidthMm < MIN_MM) {
+    throw new Error(`borderWidthMm must be zero or at least ${MIN_MM} millimetres`);
+  }
 
   // Equal X/Y per-pixel scale factors keep pixels square: depth spans
   // (pixelHeight - 1) steps of the same size as the width's steps.
   const depthMm = (params.widthMm * (pixelHeight - 1)) / (pixelWidth - 1);
+  if (!Number.isFinite(depthMm) || depthMm < MIN_MM) {
+    throw new Error(`depthMm must be at least ${MIN_MM} millimetres`);
+  }
+  const clipToMaxT = (params.maxThicknessMm - params.minThicknessMm) / 100 > params.minThicknessMm;
   const hasBorder = params.borderWidthMm > 0;
 
   const lines: string[] = [];
@@ -108,7 +141,7 @@ export function generateLithophaneScad(
 
   if (hasBorder) {
     lines.push('  translate([border, border, 0]) {');
-    for (const line of reliefLines(imageId, params.invert, '    ')) {
+    for (const line of reliefLines(imageId, params.invert, clipToMaxT, '    ')) {
       lines.push(line);
     }
     lines.push('  }');
@@ -116,7 +149,7 @@ export function generateLithophaneScad(
       lines.push(line);
     }
   } else {
-    for (const line of reliefLines(imageId, params.invert, '  ')) {
+    for (const line of reliefLines(imageId, params.invert, clipToMaxT, '  ')) {
       lines.push(line);
     }
   }

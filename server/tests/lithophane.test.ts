@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { deflateSync } from 'node:zlib';
+import { crc32, deflateSync } from 'node:zlib';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import OpenSCAD from '@lofcz/openscad-wasm';
@@ -11,32 +11,6 @@ import { inspectImageBuffer } from '../services/imageHeader';
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const VP8_SYNC_CODE = [0x9d, 0x01, 0x2a];
 const MAX_DIMENSION = 16384;
-
-function buildCrcTable(): Int32Array {
-  const table = new Int32Array(256);
-  for (let n = 0; n < 256; n++) {
-    let value = n;
-    for (let bit = 0; bit < 8; bit++) {
-      if ((value & 1) !== 0) {
-        value = 0xedb88320 ^ (value >>> 1);
-      } else {
-        value = value >>> 1;
-      }
-    }
-    table[n] = value;
-  }
-  return table;
-}
-
-const CRC_TABLE = buildCrcTable();
-
-function crc32(bytes: Buffer): number {
-  let crc = -1;
-  for (const byte of bytes) {
-    crc = (crc >>> 8) ^ CRC_TABLE[(crc ^ byte) & 0xff];
-  }
-  return (crc ^ -1) >>> 0;
-}
 
 function pngChunk(type: string, data: Buffer): Buffer {
   const typeBytes = Buffer.from(type, 'ascii');
