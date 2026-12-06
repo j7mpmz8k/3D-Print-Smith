@@ -26,6 +26,8 @@ export default function ProjectCard(props: ProjectCardProps) {
   const project = props.project;
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState('');
+  const [failedThumbVersionId, setFailedThumbVersionId] = useState<number | null>(null);
+  const showThumbnail = project.hasThumbnail && failedThumbVersionId !== project.latestVersionId;
 
   async function handleDelete(): Promise<void> {
     if (deleting) {
@@ -55,7 +57,18 @@ export default function ProjectCard(props: ProjectCardProps) {
   return (
     <article className="card project-card">
       <Link to={`/projects/${project.projectId}`} className="project-card-link">
-        <ThumbnailPlaceholder />
+        {showThumbnail ? (
+          <div className="project-card-thumb">
+            <img
+              className="project-card-thumb-img"
+              src={`/api/versions/${project.latestVersionId}/thumbnail`}
+              alt={project.title}
+              onError={() => setFailedThumbVersionId(project.latestVersionId)}
+            />
+          </div>
+        ) : (
+          <ThumbnailPlaceholder />
+        )}
         <div className="project-card-body">
           <h2 className="project-card-title">{project.title}</h2>
           <p className="project-card-meta muted">
