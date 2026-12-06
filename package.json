@@ -11,7 +11,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint --no-error-on-unmatched-pattern client server",
     "build": "vite build",
-    "test": "tsx --env-file-if-exists=.env --test server/tests/"
+    "test": "tsx --env-file-if-exists=.env --test --test-concurrency=1 server/tests/*.test.ts"
   },
   "dependencies": {
     "@react-three/drei": "^9.117.3",
