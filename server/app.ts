@@ -3,14 +3,17 @@ import express, { type Express } from 'express';
 import session from 'express-session';
 import type { Pool } from 'pg';
 import { AuthController } from './controllers/authController';
+import { ImageController } from './controllers/imageController';
 import { ProjectController } from './controllers/projectController';
 import { VersionController } from './controllers/versionController';
 import { errorHandler } from './middleware/errorHandler';
 import { createRequireAuth } from './middleware/requireAuth';
+import { ImageModel } from './models/imageModel';
 import { ProjectModel } from './models/projectModel';
 import { VersionModel } from './models/versionModel';
 import { UserModel } from './models/userModel';
 import { createAuthRouter } from './routes/authRoutes';
+import { createImageAssetRouter, createProjectImageRouter } from './routes/imageRoutes';
 import { createProjectRouter } from './routes/projectRoutes';
 import { ScadParser } from './services/scadParser';
 
@@ -53,6 +56,11 @@ export function createApp(options: AppOptions): Express {
   const projectController = new ProjectController(projectModel);
   const versionController = new VersionController(projectModel, versionModel);
   app.use('/api/projects', createProjectRouter(projectController, versionController, requireAuth));
+
+  const imageModel = new ImageModel(options.pool);
+  const imageController = new ImageController(imageModel, projectModel);
+  app.use('/api/projects', createProjectImageRouter(imageController, requireAuth));
+  app.use('/api/images', createImageAssetRouter(imageController));
 
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'Not found' });
