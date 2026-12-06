@@ -18,6 +18,12 @@ interface VersionImageLink {
   role: 'geometry' | 'reference';
 }
 
+interface VersionCadAssetLink {
+  cadAssetId: number;
+  filename: string;
+  storedFormat: CadStoredFormat;
+}
+
 interface VersionCreateInput {
   scadCode: string;
   source: VersionCreateSource;
@@ -36,12 +42,6 @@ interface ThumbnailUploadResponse {
   ok: boolean;
   versionId: number;
   hasThumbnail: boolean;
-}
-
-export interface VersionCadAssetLink {
-  cadAssetId: number;
-  filename: string;
-  storedFormat: CadStoredFormat;
 }
 
 export interface VersionSummary {

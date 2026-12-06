@@ -34,54 +34,6 @@ const IMG_H_PATTERN = /(?<![a-zA-Z0-9_.])img_h\s*=\s*(\d+(?:\.\d+)?)\s*;/g;
 const WIDTH_PATTERN = /(?<![a-zA-Z0-9_.])width\s*=\s*(\d+(?:\.\d+)?)\s*;/g;
 const DEPTH_PATTERN = /(?<![a-zA-Z0-9_.])depth\s*=\s*(\d+(?:\.\d+)?)\s*;/g;
 
-// Same-length comment masking, identical to ScadParser: `//` line comments and
-// `/* ... */` block comments are blanked out while `"..."` string literals
-// (with `\"` / `\\` escapes) are preserved verbatim, so commented-out image
-// references are never matched and match indices stay aligned with the
-// original scadCode.
-function maskComments(scadCode: string): string {
-  const chars = scadCode.split('');
-  let index = 0;
-  while (index < chars.length) {
-    const char = chars[index];
-    const next = index + 1 < chars.length ? chars[index + 1] : '';
-    if (char === '/' && next === '/') {
-      while (index < chars.length && chars[index] !== '\n') {
-        chars[index] = ' ';
-        index += 1;
-      }
-    } else if (char === '/' && next === '*') {
-      chars[index] = ' ';
-      chars[index + 1] = ' ';
-      index += 2;
-      while (index < chars.length) {
-        if (chars[index] === '*' && index + 1 < chars.length && chars[index + 1] === '/') {
-          chars[index] = ' ';
-          chars[index + 1] = ' ';
-          index += 2;
-          break;
-        }
-        if (chars[index] !== '\n') {
-          chars[index] = ' ';
-        }
-        index += 1;
-      }
-    } else if (char === '"') {
-      index += 1;
-      while (index < chars.length && chars[index] !== '"') {
-        if (chars[index] === '\\') {
-          index += 1;
-        }
-        index += 1;
-      }
-      index += 1;
-    } else {
-      index += 1;
-    }
-  }
-  return chars.join('');
-}
-
 function firstMatch(masked: string, pattern: RegExp): RegExpMatchArray | null {
   for (const match of masked.matchAll(pattern)) {
     return match;
@@ -148,6 +100,55 @@ function updateLithophaneHeaderDimensions(
       rewritten.slice(0, replacement.start) + replacement.text + rewritten.slice(replacement.end);
   }
   return rewritten;
+}
+
+/**
+ * Same-length comment masking, identical to ScadParser: `//` line comments and
+ * `/* ... *\/` block comments are blanked out while `"..."` string literals
+ * (with `\"` / `\\` escapes) are preserved verbatim, so commented-out
+ * references are never matched and match indices stay aligned with `scadCode`.
+ */
+export function maskComments(scadCode: string): string {
+  const chars = scadCode.split('');
+  let index = 0;
+  while (index < chars.length) {
+    const char = chars[index];
+    const next = index + 1 < chars.length ? chars[index + 1] : '';
+    if (char === '/' && next === '/') {
+      while (index < chars.length && chars[index] !== '\n') {
+        chars[index] = ' ';
+        index += 1;
+      }
+    } else if (char === '/' && next === '*') {
+      chars[index] = ' ';
+      chars[index + 1] = ' ';
+      index += 2;
+      while (index < chars.length) {
+        if (chars[index] === '*' && index + 1 < chars.length && chars[index + 1] === '/') {
+          chars[index] = ' ';
+          chars[index + 1] = ' ';
+          index += 2;
+          break;
+        }
+        if (chars[index] !== '\n') {
+          chars[index] = ' ';
+        }
+        index += 1;
+      }
+    } else if (char === '"') {
+      index += 1;
+      while (index < chars.length && chars[index] !== '"') {
+        if (chars[index] === '\\') {
+          index += 1;
+        }
+        index += 1;
+      }
+      index += 1;
+    } else {
+      index += 1;
+    }
+  }
+  return chars.join('');
 }
 
 /**

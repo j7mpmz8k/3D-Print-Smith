@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom';
 import type { CadAssetMeta } from '../api/cadAssetsApi';
 import { ApiError, getApiErrorMessage } from '../api/httpClient';
 import type { ImageMeta } from '../api/imagesApi';
+import { formatCadDimensions, hasCadDimensions } from '../lib/cadConverter';
 import ErrorBanner from './ErrorBanner';
 import './PromptPanel.css';
 
@@ -34,17 +35,6 @@ const MAX_GEOMETRY_IMAGES = 10;
 const MAX_CAD_ASSETS = 6;
 const PROMPT_PLACEHOLDER =
   'Describe a 3D part or edit, e.g. phone stand 80 mm wide with 15 degree tilt...';
-
-function formatDimension(mm: number): string {
-  if (Math.abs(mm) < 1 && mm !== 0) {
-    return Number(mm.toFixed(2)).toString();
-  }
-  return Number(mm.toFixed(1)).toString();
-}
-
-function hasDimensions(asset: CadAssetMeta): boolean {
-  return asset.sizeX > 0 || asset.sizeY > 0 || asset.sizeZ > 0;
-}
 
 function parseRole(rawRole: string): AttachmentRole {
   switch (rawRole) {
@@ -412,9 +402,9 @@ export default function PromptPanel(props: PromptPanelProps) {
                       </span>
                       <span className="prompt-cad-sub muted">
                         <span>{asset.filename}</span>
-                        {hasDimensions(asset) && (
+                        {hasCadDimensions(asset.sizeX, asset.sizeY, asset.sizeZ) && (
                           <span>
-                            {`${formatDimension(asset.sizeX)} × ${formatDimension(asset.sizeY)} × ${formatDimension(asset.sizeZ)} mm`}
+                            {formatCadDimensions(asset.sizeX, asset.sizeY, asset.sizeZ)}
                           </span>
                         )}
                       </span>

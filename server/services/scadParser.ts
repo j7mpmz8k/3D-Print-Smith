@@ -1,9 +1,15 @@
 import type { CadStoredFormat } from './cadValidation';
 
 const IMAGE_REFERENCE_PATTERN = /(?<![a-zA-Z0-9_./-])img_([1-9]\d*)\.png(?![a-zA-Z0-9_.-])/g;
-const CAD_ASSET_REFERENCE_PATTERN =
-  /(?<![a-zA-Z0-9_./-])cad_([1-9]\d*)\.(stl|svg|dxf|off)(?![a-zA-Z0-9_.-])/g;
+const EXACT_CAD_ASSET_FILENAME = /^cad_([1-9]\d*)\.(stl|svg|dxf|off)$/;
 const MAX_ASSET_ID = 2147483647;
+
+interface CadAssetMatch {
+  cadAssetId: number;
+  extension: CadStoredFormat;
+  startIndex: number;
+  endIndex: number;
+}
 
 function parseMatchedCadExtension(raw: string): CadStoredFormat | null {
   switch (raw) {
@@ -77,6 +83,66 @@ function maskComments(scadCode: string): string {
   return chars.join('');
 }
 
+// Scans OpenSCAD code skipping `//` line comments and `/* ... */` block
+// comments, and yields CAD asset matches only when `cad_<id>.<ext>` is the
+// exact, complete content of a double-quoted string literal (`"cad_1.stl"`).
+// Path-prefixed, directory-suffixed, escaped-quote, and unquoted identifier
+// occurrences are ignored.
+function findCadAssetMatches(scadCode: string): CadAssetMatch[] {
+  const matches: CadAssetMatch[] = [];
+  let index = 0;
+  while (index < scadCode.length) {
+    const char = scadCode[index];
+    const next = index + 1 < scadCode.length ? scadCode[index + 1] : '';
+    if (char === '/' && next === '/') {
+      index += 2;
+      while (index < scadCode.length && scadCode[index] !== '\n') {
+        index += 1;
+      }
+    } else if (char === '/' && next === '*') {
+      index += 2;
+      while (index < scadCode.length) {
+        if (scadCode[index] === '*' && index + 1 < scadCode.length && scadCode[index + 1] === '/') {
+          index += 2;
+          break;
+        }
+        index += 1;
+      }
+    } else if (char === '"') {
+      const contentStart = index + 1;
+      index += 1;
+      while (index < scadCode.length && scadCode[index] !== '"') {
+        if (scadCode[index] === '\\') {
+          index += 2;
+        } else {
+          index += 1;
+        }
+      }
+      if (index < scadCode.length && scadCode[index] === '"') {
+        const contentEnd = index;
+        const literalContent = scadCode.slice(contentStart, contentEnd);
+        const matched = EXACT_CAD_ASSET_FILENAME.exec(literalContent);
+        if (matched !== null) {
+          const cadAssetId = Number(matched[1]);
+          const extension = parseMatchedCadExtension(matched[2]);
+          if (cadAssetId <= MAX_ASSET_ID && extension !== null) {
+            matches.push({
+              cadAssetId,
+              extension,
+              startIndex: contentStart,
+              endIndex: contentEnd,
+            });
+          }
+        }
+        index += 1;
+      }
+    } else {
+      index += 1;
+    }
+  }
+  return matches;
+}
+
 export interface CadAssetReference {
   cadAssetId: number;
   extension: CadStoredFormat;
@@ -122,46 +188,32 @@ export class ScadParser {
   }
 
   extractGeometryCadAssets(scadCode: string): CadAssetReference[] {
-    const masked = maskComments(scadCode);
     const references: CadAssetReference[] = [];
     const seenKeys = new Set<string>();
-    for (const match of masked.matchAll(CAD_ASSET_REFERENCE_PATTERN)) {
-      const cadAssetId = Number(match[1]);
-      if (cadAssetId > MAX_ASSET_ID) {
-        continue;
-      }
-      const extension = parseMatchedCadExtension(match[2]);
-      if (extension === null) {
-        continue;
-      }
+    for (const match of findCadAssetMatches(scadCode)) {
       // Deduplicate by (cadAssetId, extension) so referencing the same ID with
       // two different extensions keeps both and lets VersionModel reject the
       // mismatch cleanly.
-      const key = `${cadAssetId}.${extension}`;
+      const key = `${match.cadAssetId}.${match.extension}`;
       if (!seenKeys.has(key)) {
         seenKeys.add(key);
-        references.push({ cadAssetId, extension });
+        references.push({ cadAssetId: match.cadAssetId, extension: match.extension });
       }
     }
     return references;
   }
 
   rewriteCadAssetIds(scadCode: string, idMap: Map<number, number>): string {
-    const masked = maskComments(scadCode);
     let rewritten = '';
     let copiedUpTo = 0;
-    for (const match of masked.matchAll(CAD_ASSET_REFERENCE_PATTERN)) {
-      const cadAssetId = Number(match[1]);
-      if (cadAssetId > MAX_ASSET_ID) {
-        continue;
-      }
-      const replacement = idMap.get(cadAssetId);
+    for (const match of findCadAssetMatches(scadCode)) {
+      const replacement = idMap.get(match.cadAssetId);
       if (replacement === undefined) {
         continue;
       }
-      rewritten += scadCode.slice(copiedUpTo, match.index);
-      rewritten += `cad_${replacement}.${match[2]}`;
-      copiedUpTo = match.index + match[0].length;
+      rewritten += scadCode.slice(copiedUpTo, match.startIndex);
+      rewritten += `cad_${replacement}.${match.extension}`;
+      copiedUpTo = match.endIndex;
     }
     rewritten += scadCode.slice(copiedUpTo);
     return rewritten;

@@ -4,19 +4,26 @@ import { CadAssetModel } from '../models/cadAssetModel';
 import { ProjectModel } from '../models/projectModel';
 import {
   validateCadBuffer,
+  validateCadFormatPair,
   validateCadSourceFormat,
   validateCadStoredFormat,
 } from '../services/cadValidation';
 import { parsePositiveIntId, requireSessionUserId } from './requestHelpers';
 
 // busboy decodes multipart filenames as latin1 by default, which mangles
-// UTF-8 names into Mojibake; re-decode the bytes as UTF-8 unless they already
-// contain replacement characters (i.e. they were never valid UTF-8).
+// UTF-8 names into Mojibake; re-decode Latin-1 bytes as strict UTF-8 and fall
+// back to the original string if the bytes are genuine Latin-1 rather than UTF-8.
 function decodeMultipartFilename(rawFilename: string): string {
-  if (rawFilename.includes('\ufffd')) {
+  for (const [index] of Array.from({ length: rawFilename.length }).entries()) {
+    if (rawFilename.charCodeAt(index) > 0xff) {
+      return rawFilename;
+    }
+  }
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(Buffer.from(rawFilename, 'latin1'));
+  } catch {
     return rawFilename;
   }
-  return Buffer.from(rawFilename, 'latin1').toString('utf8');
 }
 
 export class CadAssetController {
@@ -58,9 +65,7 @@ export class CadAssetController {
 
   uploadForProject = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
-      const userId = requireSessionUserId(req);
       const projectId = parsePositiveIntId(req.params.projectId, 'Project');
-      await this.projectModel.getOwned(projectId, userId);
 
       const file = req.file;
       if (file === undefined) {
@@ -76,6 +81,7 @@ export class CadAssetController {
 
       const storedFormat = validateCadStoredFormat(rawStoredFormat);
       const sourceFormat = validateCadSourceFormat(rawSourceFormat);
+      validateCadFormatPair(sourceFormat, storedFormat);
       const validated = validateCadBuffer(file.buffer, storedFormat);
       const originalFilename = decodeMultipartFilename(file.originalname);
 

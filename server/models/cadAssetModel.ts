@@ -113,7 +113,20 @@ function toCadAssetMeta(row: CadAssetMetaRow): CadAssetMeta {
   };
 }
 
-export interface CadAssetMeta {
+function isProjectForeignKeyViolation(err: unknown): boolean {
+  if (typeof err !== 'object' || err === null || !('code' in err)) {
+    return false;
+  }
+  if (err.code !== '23503') {
+    return false;
+  }
+  if ('constraint' in err && err.constraint !== undefined) {
+    return err.constraint === 'cad_assets_project_id_fkey';
+  }
+  return true;
+}
+
+interface CadAssetMeta {
   cadAssetId: number;
   projectId: number;
   filename: string;
@@ -134,7 +147,7 @@ export interface CadAssetMeta {
   createdAt: string;
 }
 
-export interface CadAssetBinary {
+interface CadAssetBinary {
   cadAssetId: number;
   projectId: number;
   storedFormat: CadStoredFormat;
@@ -165,34 +178,41 @@ export class CadAssetModel {
 
   async create(input: CreateCadAssetInput): Promise<CadAssetMeta> {
     const originalFilename = validateOriginalFilename(input.originalFilename);
-    const result = await this.pool.query<CadAssetMetaRow>(
-      `INSERT INTO cad_assets (
-         project_id, original_filename, source_format, stored_format, mime_type,
-         triangle_count, bbox_min_x, bbox_min_y, bbox_min_z,
-         bbox_max_x, bbox_max_y, bbox_max_z, size_x, size_y, size_z, data
-       )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
-       RETURNING ${CAD_ASSET_META_COLUMNS}`,
-      [
-        input.projectId,
-        originalFilename,
-        input.sourceFormat,
-        input.storedFormat,
-        input.mimeType,
-        input.triangleCount,
-        input.bboxMinX,
-        input.bboxMinY,
-        input.bboxMinZ,
-        input.bboxMaxX,
-        input.bboxMaxY,
-        input.bboxMaxZ,
-        input.sizeX,
-        input.sizeY,
-        input.sizeZ,
-        input.data,
-      ],
-    );
-    return toCadAssetMeta(result.rows[0]);
+    try {
+      const result = await this.pool.query<CadAssetMetaRow>(
+        `INSERT INTO cad_assets (
+           project_id, original_filename, source_format, stored_format, mime_type,
+           triangle_count, bbox_min_x, bbox_min_y, bbox_min_z,
+           bbox_max_x, bbox_max_y, bbox_max_z, size_x, size_y, size_z, data
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+         RETURNING ${CAD_ASSET_META_COLUMNS}`,
+        [
+          input.projectId,
+          originalFilename,
+          input.sourceFormat,
+          input.storedFormat,
+          input.mimeType,
+          input.triangleCount,
+          input.bboxMinX,
+          input.bboxMinY,
+          input.bboxMinZ,
+          input.bboxMaxX,
+          input.bboxMaxY,
+          input.bboxMaxZ,
+          input.sizeX,
+          input.sizeY,
+          input.sizeZ,
+          input.data,
+        ],
+      );
+      return toCadAssetMeta(result.rows[0]);
+    } catch (err) {
+      if (isProjectForeignKeyViolation(err)) {
+        throw new NotFoundError('Project not found');
+      }
+      throw err;
+    }
   }
 
   async getProjectIdById(cadAssetId: number): Promise<number> {

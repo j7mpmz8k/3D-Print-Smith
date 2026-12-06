@@ -571,7 +571,7 @@ describe('CAD assets API & OpenSCAD WASM integration', () => {
     assert.equal(offMeta.filename, `cad_${offMeta.cadAssetId}.off`);
     assert.equal(offMeta.storedFormat, 'off');
     assert.equal(offMeta.sourceFormat, 'off');
-    assert.equal(offMeta.triangleCount, 6);
+    assert.equal(offMeta.triangleCount, 12);
     assertNear(offMeta.bboxMinX, -5, 1e-4);
     assertNear(offMeta.bboxMaxX, 5, 1e-4);
     assertNear(offMeta.bboxMinY, 0, 1e-4);

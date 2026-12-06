@@ -1,74 +1,60 @@
-// Comment-aware extraction of `cad_<id>.(stl|svg|dxf|off)` references in
-// OpenSCAD code. Mirrors client/src/lib/scadImageRefs.ts and
-// server/services/scadParser.ts so the client only prefetches CAD assets that
-// are live outside comments, anchored against path/dot prefixes, and within
-// the 32-bit PostgreSQL integer range. Zero React imports.
+// Comment-aware extraction of exact `"cad_<id>.(stl|svg|dxf|off)"` string
+// literals in OpenSCAD code. Shares maskComments with scadImageRefs.ts and
+// mirrors server/services/scadParser.ts so only live double-quoted virtual-FS
+// filenames within the 32-bit PostgreSQL integer range are prefetched.
+// Zero React imports.
+
+import { maskComments } from './scadImageRefs';
 
 interface CadAssetRef {
   cadAssetId: number;
   filename: string;
 }
 
-const CAD_REF_PATTERN =
-  /(?<![a-zA-Z0-9_./-])cad_([1-9]\d*)\.(stl|svg|dxf|off)(?![a-zA-Z0-9_.-])/g;
+const CAD_LITERAL_PATTERN = /^cad_([1-9]\d*)\.(stl|svg|dxf|off)$/;
 const MAX_CAD_ASSET_ID = 2147483647;
 
-// Same-length comment masking: `//` line comments and `/* ... */` block
-// comments are blanked out while `"..."` string literals (with `\"` / `\\`
-// escapes) are preserved verbatim.
-function maskComments(scadCode: string): string {
-  const chars = scadCode.split('');
-  let index = 0;
-  while (index < chars.length) {
-    const char = chars[index];
-    const next = index + 1 < chars.length ? chars[index + 1] : '';
-    if (char === '/' && next === '/') {
-      while (index < chars.length && chars[index] !== '\n') {
-        chars[index] = ' ';
-        index += 1;
-      }
-    } else if (char === '/' && next === '*') {
-      chars[index] = ' ';
-      chars[index + 1] = ' ';
-      index += 2;
-      while (index < chars.length) {
-        if (chars[index] === '*' && index + 1 < chars.length && chars[index + 1] === '/') {
-          chars[index] = ' ';
-          chars[index + 1] = ' ';
-          index += 2;
-          break;
-        }
-        if (chars[index] !== '\n') {
-          chars[index] = ' ';
-        }
-        index += 1;
-      }
-    } else if (char === '"') {
-      index += 1;
-      while (index < chars.length && chars[index] !== '"') {
-        if (chars[index] === '\\') {
-          index += 1;
-        }
-        index += 1;
-      }
-      index += 1;
-    } else {
-      index += 1;
-    }
-  }
-  return chars.join('');
-}
-
 /**
- * Returns every live `cad_<id>.(stl|svg|dxf|off)` reference in comment-masked
- * order, deduplicated by filename and bounded to the 32-bit id range.
+ * Returns every live double-quoted `"cad_<id>.(stl|svg|dxf|off)"` string
+ * literal in comment-masked order, deduplicated by filename and bounded to the
+ * 32-bit id range.
  */
 export function extractCadAssetReferences(scadCode: string): CadAssetRef[] {
   const masked = maskComments(scadCode);
   const seen = new Set<string>();
   const refs: CadAssetRef[] = [];
 
-  for (const match of masked.matchAll(CAD_REF_PATTERN)) {
+  let index = 0;
+  while (index < masked.length) {
+    if (masked[index] !== '"') {
+      index += 1;
+      continue;
+    }
+    index += 1;
+    const literalStart = index;
+    let closed = false;
+    while (index < masked.length) {
+      const char = masked[index];
+      if (char === '\\') {
+        index += 2;
+        continue;
+      }
+      if (char === '"') {
+        closed = true;
+        break;
+      }
+      index += 1;
+    }
+    if (!closed) {
+      break;
+    }
+    const literal = masked.slice(literalStart, index);
+    index += 1;
+
+    const match = CAD_LITERAL_PATTERN.exec(literal);
+    if (match === null) {
+      continue;
+    }
     const cadAssetId = Number(match[1]);
     const extension = match[2];
     const filename = `cad_${cadAssetId}.${extension}`;

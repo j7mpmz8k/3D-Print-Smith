@@ -152,9 +152,18 @@ export class AiController {
         projectId,
         input.geometryImageIds,
       );
+      const mergedCadAssetIds: number[] = [];
+      for (const cadAssetId of input.cadAssetIds) {
+        mergedCadAssetIds.push(cadAssetId);
+      }
+      for (const activeCadAsset of project.latestVersion.cadAssets) {
+        if (!mergedCadAssetIds.includes(activeCadAsset.cadAssetId)) {
+          mergedCadAssetIds.push(activeCadAsset.cadAssetId);
+        }
+      }
       const loadedCadAssets = await this.cadAssetModel.getForProjectByIds(
         projectId,
-        input.cadAssetIds,
+        mergedCadAssetIds,
       );
 
       const referenceImages: AiReferenceImage[] = [];

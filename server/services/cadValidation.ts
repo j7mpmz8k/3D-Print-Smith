@@ -27,13 +27,102 @@ const ALLOWED_SOURCE_FORMATS = [
 
 const ALLOWED_OFF_HEADERS = ['OFF', 'COFF', 'NOFF', 'STOFF'];
 
-const SVG_ROOT_PATTERN = /<svg[\s>/]/i;
+const SVG_ROOT_PATTERN = /^\s*(?:<\?xml\s[\s\S]*?\?>\s*)?(?:<!--[\s\S]*?-->\s*)*<svg[\s>/]/i;
 const SVG_FORBIDDEN_PATTERNS = [
-  /<\s*script\b/i,
-  /javascript\s*:/i,
-  /<\s*foreignobject\b/i,
+  /<\s*(?:[a-z0-9_-]+:)?(?:script|foreignobject|iframe|embed|object)\b/i,
+  /<!\s*(?:doctype|entity)\b/i,
   /\bon[a-z]+\s*=/i,
 ];
+const SVG_HREF_ATTRIBUTE_PATTERN =
+  /\b(?:[a-z0-9_-]+:)?href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi;
+const SVG_DISALLOWED_SCHEME_PATTERN = /(?:javascript:|vbscript:|data:text\/html)/i;
+
+interface ValidatedCadAsset {
+  storedFormat: CadStoredFormat;
+  mimeType: string;
+  triangleCount: number;
+  bboxMinX: number;
+  bboxMinY: number;
+  bboxMinZ: number;
+  bboxMaxX: number;
+  bboxMaxY: number;
+  bboxMaxZ: number;
+  sizeX: number;
+  sizeY: number;
+  sizeZ: number;
+}
+
+function decodeXmlCodePoint(rawValue: string, radix: number): string {
+  const codePoint = Number.parseInt(rawValue, radix);
+  if (!Number.isInteger(codePoint) || codePoint < 0 || codePoint > 0x10ffff) {
+    return '';
+  }
+  return String.fromCodePoint(codePoint);
+}
+
+function decodeXmlEntities(text: string): string {
+  return text
+    .replace(/&#x([0-9a-f]+);?/gi, (_match, hex: string) => decodeXmlCodePoint(hex, 16))
+    .replace(/&#(\d+);?/g, (_match, dec: string) => decodeXmlCodePoint(dec, 10))
+    .replace(/&(colon|tab|newline);/gi, (_match, name: string) => {
+      switch (name.toLowerCase()) {
+        case 'colon':
+          return ':';
+        case 'tab':
+          return '\t';
+        case 'newline':
+          return '\n';
+        default:
+          return '';
+      }
+    });
+}
+
+function stripAsciiControlAndWhitespace(text: string): string {
+  const chunks: string[] = [];
+  let runStart = 0;
+  let index = 0;
+  while (index < text.length) {
+    const code = text.charCodeAt(index);
+    if (code <= 0x20 || code === 0x7f) {
+      if (index > runStart) {
+        chunks.push(text.slice(runStart, index));
+      }
+      runStart = index + 1;
+    }
+    index += 1;
+  }
+  if (runStart < text.length) {
+    chunks.push(text.slice(runStart));
+  }
+  return chunks.join('');
+}
+
+function hasDisallowedSvgHref(text: string): boolean {
+  for (const match of text.matchAll(SVG_HREF_ATTRIBUTE_PATTERN)) {
+    let rawHref = '';
+    if (match[1] !== undefined) {
+      rawHref = match[1];
+    } else if (match[2] !== undefined) {
+      rawHref = match[2];
+    } else if (match[3] !== undefined) {
+      rawHref = match[3];
+    }
+    const compact = stripAsciiControlAndWhitespace(decodeXmlEntities(rawHref)).toLowerCase();
+    if (
+      compact.startsWith('http:') ||
+      compact.startsWith('https:') ||
+      compact.startsWith('//') ||
+      compact.startsWith('file:') ||
+      compact.startsWith('javascript:') ||
+      compact.startsWith('vbscript:') ||
+      compact.startsWith('data:text/html')
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
 
 function decodeStrictUtf8(buffer: Buffer, label: string): string {
   if (buffer.byteLength === 0) {
@@ -119,6 +208,9 @@ function validateStlBuffer(buffer: Buffer): ValidatedCadAsset {
   if (!Number.isFinite(sizeX) || !Number.isFinite(sizeY) || !Number.isFinite(sizeZ)) {
     throw new BadRequestError('STL mesh bounds exceed finite limits');
   }
+  if (sizeX === 0 && sizeY === 0 && sizeZ === 0) {
+    throw new BadRequestError('STL mesh has zero size');
+  }
 
   return {
     storedFormat: 'stl',
@@ -137,7 +229,8 @@ function validateStlBuffer(buffer: Buffer): ValidatedCadAsset {
 }
 
 function validateSvgBuffer(buffer: Buffer): ValidatedCadAsset {
-  const text = decodeStrictUtf8(buffer, 'SVG');
+  const rawText = decodeStrictUtf8(buffer, 'SVG');
+  const text = rawText.startsWith('\uFEFF') ? rawText.slice(1) : rawText;
   if (!SVG_ROOT_PATTERN.test(text)) {
     throw new BadRequestError('Invalid SVG file: missing <svg> root element');
   }
@@ -145,6 +238,10 @@ function validateSvgBuffer(buffer: Buffer): ValidatedCadAsset {
     if (forbidden.test(text)) {
       throw new BadRequestError('SVG file contains disallowed active content');
     }
+  }
+  const compactDecoded = stripAsciiControlAndWhitespace(decodeXmlEntities(text));
+  if (SVG_DISALLOWED_SCHEME_PATTERN.test(compactDecoded) || hasDisallowedSvgHref(text)) {
+    throw new BadRequestError('SVG file contains disallowed active content');
   }
   return {
     storedFormat: 'svg',
@@ -271,6 +368,9 @@ function validateOffBuffer(buffer: Buffer): ValidatedCadAsset {
   if (lines.length < dataStartLine + vertexCount + faceCount) {
     throw new BadRequestError('OFF file is truncated');
   }
+  if (lines.length > dataStartLine + vertexCount + faceCount) {
+    throw new BadRequestError('OFF file contains unexpected trailing data');
+  }
 
   let bboxMinX = Infinity;
   let bboxMinY = Infinity;
@@ -312,6 +412,7 @@ function validateOffBuffer(buffer: Buffer): ValidatedCadAsset {
     vertexIndex += 1;
   }
 
+  let triangleCount = 0;
   let faceIndex = 0;
   while (faceIndex < faceCount) {
     const parts = lines[dataStartLine + vertexCount + faceIndex].split(/\s+/);
@@ -321,6 +422,10 @@ function validateOffBuffer(buffer: Buffer): ValidatedCadAsset {
     const polygonVertices = parseNonNegativeInt(parts[0], 'Invalid OFF face vertex count');
     if (polygonVertices < 3 || parts.length < 1 + polygonVertices) {
       throw new BadRequestError('Invalid OFF face line');
+    }
+    triangleCount += polygonVertices - 2;
+    if (triangleCount > MAX_MESH_TRIANGLES) {
+      throw new BadRequestError(`OFF mesh exceeds maximum of ${MAX_MESH_TRIANGLES} triangles`);
     }
     let cornerIndex = 0;
     while (cornerIndex < polygonVertices) {
@@ -346,7 +451,7 @@ function validateOffBuffer(buffer: Buffer): ValidatedCadAsset {
   return {
     storedFormat: 'off',
     mimeType: 'text/plain',
-    triangleCount: faceCount,
+    triangleCount,
     bboxMinX,
     bboxMinY,
     bboxMinZ,
@@ -359,22 +464,34 @@ function validateOffBuffer(buffer: Buffer): ValidatedCadAsset {
   };
 }
 
-export type CadStoredFormat = 'stl' | 'svg' | 'dxf' | 'off';
-
-export interface ValidatedCadAsset {
-  storedFormat: CadStoredFormat;
-  mimeType: string;
-  triangleCount: number;
-  bboxMinX: number;
-  bboxMinY: number;
-  bboxMinZ: number;
-  bboxMaxX: number;
-  bboxMaxY: number;
-  bboxMaxZ: number;
-  sizeX: number;
-  sizeY: number;
-  sizeZ: number;
+function expectedStoredFormatForSource(sourceFormat: string): CadStoredFormat {
+  switch (sourceFormat) {
+    case 'svg':
+      return 'svg';
+    case 'dxf':
+      return 'dxf';
+    case 'off':
+      return 'off';
+    case 'stl':
+    case 'obj':
+    case 'ply':
+    case '3mf':
+    case 'glb':
+    case 'gltf':
+    case 'amf':
+    case 'dae':
+    case 'step':
+    case 'stp':
+    case 'iges':
+    case 'igs':
+    case 'brep':
+      return 'stl';
+    default:
+      throw new BadRequestError(`Unsupported CAD source format: ${sourceFormat}`);
+  }
 }
+
+export type CadStoredFormat = 'stl' | 'svg' | 'dxf' | 'off';
 
 export function validateCadSourceFormat(raw: string): string {
   const normalized = raw.trim().toLowerCase();
@@ -399,6 +516,15 @@ export function validateCadStoredFormat(raw: string): CadStoredFormat {
       return 'off';
     default:
       throw new BadRequestError('storedFormat must be stl, svg, dxf, or off');
+  }
+}
+
+export function validateCadFormatPair(sourceFormat: string, storedFormat: CadStoredFormat): void {
+  const expected = expectedStoredFormatForSource(sourceFormat);
+  if (storedFormat !== expected) {
+    throw new BadRequestError(
+      `Source format ${sourceFormat} must be stored as ${expected}, not ${storedFormat}`,
+    );
   }
 }
 

@@ -4,11 +4,11 @@ import { createApp } from '../app';
 import { createPool } from '../db';
 import { runMigrations } from '../migrate';
 
-// Fixed identifiers owned by 001_init.sql, truncated between tests so every
-// test starts from a clean database. Table names cannot be bind parameters;
-// this string is a compile-time constant, never user input.
+// Fixed identifiers owned by server/migrations/*.sql, truncated between tests
+// so every test starts from a clean database. Table names cannot be bind
+// parameters; this string is a compile-time constant, never user input.
 const RESET_TABLES =
-  'users, user_ai_settings, projects, versions, images, version_images, ai_requests, session';
+  'users, user_ai_settings, projects, versions, images, version_images, cad_assets, version_cad_assets, ai_requests, session';
 const TEST_ENCRYPTION_KEY =
   '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 const TEST_AI_TIMEOUT_MS = 180000;

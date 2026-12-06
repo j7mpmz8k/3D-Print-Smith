@@ -82,13 +82,16 @@ async function handleImportRequest(
       if (rawPositions.length < 9) {
         continue;
       }
+      if (mesh.index !== undefined && mesh.index.array.length < 3) {
+        continue;
+      }
       // occt-import-js returns plain JS Array<number>s; pack into typed arrays
       // backed by fresh transferable ArrayBuffers for zero-copy return.
       const positions = new Float32Array(rawPositions);
       transfers.push(positions.buffer);
 
       let indices: Uint32Array | null = null;
-      if (mesh.index !== undefined && mesh.index.array.length > 0) {
+      if (mesh.index !== undefined) {
         indices = new Uint32Array(mesh.index.array);
         transfers.push(indices.buffer);
       }
