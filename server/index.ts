@@ -11,6 +11,21 @@ if (!sessionSecret) {
   throw new Error('SESSION_SECRET environment variable is required');
 }
 
+const encryptionKey = process.env.ENCRYPTION_KEY;
+if (!encryptionKey) {
+  throw new Error('ENCRYPTION_KEY environment variable is required');
+}
+
+const rawAiTimeoutMs = process.env.AI_TIMEOUT_MS;
+let aiTimeoutMs = 180000;
+if (rawAiTimeoutMs) {
+  const parsed = Number(rawAiTimeoutMs);
+  if (!Number.isInteger(parsed) || parsed <= 0) {
+    throw new Error(`Invalid AI_TIMEOUT_MS value: ${rawAiTimeoutMs}`);
+  }
+  aiTimeoutMs = parsed;
+}
+
 const rawPort = process.env.PORT;
 let port = 3000;
 if (rawPort) {
@@ -22,7 +37,13 @@ if (rawPort) {
 }
 
 const pool = createPool(databaseUrl);
-const app = createApp({ pool, sessionSecret });
+const app = createApp({
+  pool,
+  sessionSecret,
+  encryptionKey,
+  aiTimeoutMs,
+  aiFetch: globalThis.fetch,
+});
 
 app.listen(port, () => {
   console.log(`PrintSmith server listening on port ${port}`);

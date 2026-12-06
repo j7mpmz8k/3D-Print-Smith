@@ -37,7 +37,10 @@ interface CreateVersionInput {
   scadCode: string;
   source: VersionSource;
   prompt: string | null;
+  referenceImageIds?: number[];
 }
+
+const MAX_IMAGE_ID = 2147483647;
 
 interface VersionSummaryRow {
   version_id: number;
@@ -61,6 +64,22 @@ interface VersionImageRow {
 const VERSION_SUMMARY_COLUMNS = `
   version_id, version_number, parent_version_id, source, prompt,
   (thumbnail_png IS NOT NULL) AS has_thumbnail, created_at`;
+
+function dedupeReferenceImageIds(rawIds: number[] | undefined): number[] {
+  if (rawIds === undefined) {
+    return [];
+  }
+  const uniqueIds: number[] = [];
+  for (const imageId of rawIds) {
+    if (!Number.isInteger(imageId) || imageId < 1 || imageId > MAX_IMAGE_ID) {
+      throw new BadRequestError(`Image ${imageId} does not belong to this project`);
+    }
+    if (!uniqueIds.includes(imageId)) {
+      uniqueIds.push(imageId);
+    }
+  }
+  return uniqueIds;
+}
 
 function toVersionSummary(row: VersionSummaryRow): VersionSummary {
   return {
@@ -135,14 +154,19 @@ export class VersionModel {
   // 1 commit atomically. The caller reads the full detail only after COMMIT:
   // another pool client could not see the uncommitted row mid-transaction.
   async createStarterVersion(db: PoolClient, projectId: number, scadCode: string): Promise<void> {
-    const imageIds = this.scadParser.extractGeometryImageIds(scadCode);
-    await this.insertVersionRows(db, {
-      projectId,
-      parentVersionId: null,
-      scadCode,
-      source: 'blank',
-      prompt: null,
-    }, imageIds);
+    const geometryImageIds = this.scadParser.extractGeometryImageIds(scadCode);
+    await this.insertVersionRows(
+      db,
+      {
+        projectId,
+        parentVersionId: null,
+        scadCode,
+        source: 'blank',
+        prompt: null,
+      },
+      geometryImageIds,
+      [],
+    );
   }
 
   async restore(projectId: number, versionId: number): Promise<VersionDetail> {
@@ -158,7 +182,7 @@ export class VersionModel {
 
   private async toDetail(row: VersionDetailRow): Promise<VersionDetail> {
     const imageResult = await this.pool.query<VersionImageRow>(
-      'SELECT image_id, role FROM version_images WHERE version_id = $1',
+      'SELECT image_id, role FROM version_images WHERE version_id = $1 ORDER BY role, image_id',
       [row.version_id],
     );
     const images: VersionImageLink[] = [];
@@ -176,13 +200,19 @@ export class VersionModel {
       throw new BadRequestError('Prompt must not contain NUL characters');
     }
 
-    const imageIds = this.scadParser.extractGeometryImageIds(input.scadCode);
+    const geometryImageIds = this.scadParser.extractGeometryImageIds(input.scadCode);
+    const referenceImageIds = dedupeReferenceImageIds(input.referenceImageIds);
     const client = await this.pool.connect();
     let versionId: number;
     let releaseError: Error | undefined;
     try {
       await client.query('BEGIN');
-      versionId = await this.insertVersionRows(client, input, imageIds);
+      versionId = await this.insertVersionRows(
+        client,
+        input,
+        geometryImageIds,
+        referenceImageIds,
+      );
       await client.query('COMMIT');
     } catch (err) {
       // A failing ROLLBACK must not mask the original error; hand it to
@@ -207,7 +237,8 @@ export class VersionModel {
   private async insertVersionRows(
     db: PoolClient,
     input: CreateVersionInput,
-    imageIds: number[],
+    geometryImageIds: number[],
+    referenceImageIds: number[],
   ): Promise<number> {
     const lockedProject = await db.query<{ project_id: number }>(
       'SELECT project_id FROM projects WHERE project_id = $1 FOR UPDATE',
@@ -217,7 +248,18 @@ export class VersionModel {
       throw new NotFoundError('Project not found');
     }
 
-    await this.assertImagesBelongToProject(db, input.projectId, imageIds);
+    const allImageIds: number[] = [];
+    for (const imageId of geometryImageIds) {
+      if (!allImageIds.includes(imageId)) {
+        allImageIds.push(imageId);
+      }
+    }
+    for (const imageId of referenceImageIds) {
+      if (!allImageIds.includes(imageId)) {
+        allImageIds.push(imageId);
+      }
+    }
+    await this.assertImagesBelongToProject(db, input.projectId, allImageIds);
 
     if (input.parentVersionId !== null) {
       await this.assertParentVersionBelongsToProject(db, input.projectId, input.parentVersionId);
@@ -247,10 +289,16 @@ export class VersionModel {
     );
     const versionId = Number(inserted.rows[0].version_id);
 
-    for (const imageId of imageIds) {
+    for (const imageId of geometryImageIds) {
       await db.query(
         'INSERT INTO version_images (version_id, image_id, role) VALUES ($1, $2, $3)',
         [versionId, imageId, 'geometry'],
+      );
+    }
+    for (const imageId of referenceImageIds) {
+      await db.query(
+        'INSERT INTO version_images (version_id, image_id, role) VALUES ($1, $2, $3)',
+        [versionId, imageId, 'reference'],
       );
     }
 

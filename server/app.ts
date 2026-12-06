@@ -2,24 +2,35 @@ import connectPgSimple from 'connect-pg-simple';
 import express, { type Express } from 'express';
 import session from 'express-session';
 import type { Pool } from 'pg';
+import { AiController } from './controllers/aiController';
 import { AuthController } from './controllers/authController';
 import { ImageController } from './controllers/imageController';
 import { ProjectController } from './controllers/projectController';
+import { SettingsController } from './controllers/settingsController';
 import { VersionController } from './controllers/versionController';
 import { errorHandler } from './middleware/errorHandler';
 import { createRequireAuth } from './middleware/requireAuth';
+import { AiRequestModel } from './models/aiRequestModel';
+import { AiSettingsModel } from './models/aiSettingsModel';
 import { ImageModel } from './models/imageModel';
 import { ProjectModel } from './models/projectModel';
 import { VersionModel } from './models/versionModel';
 import { UserModel } from './models/userModel';
+import { createAiRouter } from './routes/aiRoutes';
 import { createAuthRouter } from './routes/authRoutes';
 import { createImageAssetRouter, createProjectImageRouter } from './routes/imageRoutes';
 import { createProjectRouter } from './routes/projectRoutes';
+import { createSettingsRouter } from './routes/settingsRoutes';
+import { AiService } from './services/aiService';
+import { CryptoService } from './services/cryptoService';
 import { ScadParser } from './services/scadParser';
 
 interface AppOptions {
   pool: Pool;
   sessionSecret: string;
+  encryptionKey: string;
+  aiTimeoutMs: number;
+  aiFetch: typeof fetch;
 }
 
 export function createApp(options: AppOptions): Express {
@@ -61,6 +72,22 @@ export function createApp(options: AppOptions): Express {
   const imageController = new ImageController(imageModel, projectModel);
   app.use('/api/projects', createProjectImageRouter(imageController, requireAuth));
   app.use('/api/images', createImageAssetRouter(imageController));
+
+  const cryptoService = new CryptoService(options.encryptionKey);
+  const aiSettingsModel = new AiSettingsModel(options.pool, cryptoService);
+  const aiRequestModel = new AiRequestModel(options.pool);
+  const aiService = new AiService(options.aiFetch, options.aiTimeoutMs);
+  const settingsController = new SettingsController(aiSettingsModel, aiService);
+  const aiController = new AiController(
+    projectModel,
+    versionModel,
+    imageModel,
+    aiSettingsModel,
+    aiRequestModel,
+    aiService,
+  );
+  app.use('/api/settings/ai', createSettingsRouter(settingsController, requireAuth));
+  app.use('/api/projects', createAiRouter(aiController, requireAuth));
 
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'Not found' });

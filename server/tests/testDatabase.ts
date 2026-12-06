@@ -9,6 +9,9 @@ import { runMigrations } from '../migrate';
 // this string is a compile-time constant, never user input.
 const RESET_TABLES =
   'users, user_ai_settings, projects, versions, images, version_images, ai_requests, session';
+const TEST_ENCRYPTION_KEY =
+  '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+const TEST_AI_TIMEOUT_MS = 180000;
 
 function readTestDatabaseUrl(): string {
   const testDatabaseUrl = process.env.TEST_DATABASE_URL;
@@ -35,6 +38,26 @@ export async function resetDatabase(pool: Pool): Promise<void> {
   await pool.query(`TRUNCATE ${RESET_TABLES} RESTART IDENTITY CASCADE`);
 }
 
-export function createTestApp(pool: Pool): Express {
-  return createApp({ pool, sessionSecret: 'test-session-secret' });
+export function createTestApp(pool: Pool, aiFetch?: typeof fetch): Express {
+  return createApp({
+    pool,
+    sessionSecret: 'test-session-secret',
+    encryptionKey: TEST_ENCRYPTION_KEY,
+    aiTimeoutMs: TEST_AI_TIMEOUT_MS,
+    aiFetch: aiFetch === undefined ? globalThis.fetch : aiFetch,
+  });
+}
+
+export function createTestAppWithAi(
+  pool: Pool,
+  aiFetch: typeof fetch,
+  aiTimeoutMs: number,
+): Express {
+  return createApp({
+    pool,
+    sessionSecret: 'test-session-secret',
+    encryptionKey: TEST_ENCRYPTION_KEY,
+    aiTimeoutMs,
+    aiFetch,
+  });
 }

@@ -1,5 +1,5 @@
 import type { Pool } from 'pg';
-import { NotFoundError } from '../errors';
+import { BadRequestError, NotFoundError } from '../errors';
 import type { ImageMimeType } from '../services/imageHeader';
 
 interface ImageMeta {
@@ -31,6 +31,19 @@ interface ImageBinary {
   data: Buffer;
 }
 
+interface ProjectImageData {
+  imageId: number;
+  projectId: number;
+  derivedFromImageId: number | null;
+  originalFilename: string;
+  mimeType: ImageMimeType;
+  width: number;
+  height: number;
+  url: string;
+  createdAt: string;
+  data: Buffer;
+}
+
 interface ImageMetaRow {
   image_id: number;
   project_id: number;
@@ -42,12 +55,18 @@ interface ImageMetaRow {
   created_at: Date;
 }
 
+interface ProjectImageRow extends ImageMetaRow {
+  data: Buffer;
+}
+
 interface ImageBinaryRow {
   image_id: number;
   project_id: number;
   mime_type: ImageMimeType;
   data: Buffer;
 }
+
+const MAX_IMAGE_ID = 2147483647;
 
 const IMAGE_META_COLUMNS = `
   image_id, project_id, derived_from_image_id, original_filename,
@@ -66,6 +85,13 @@ function toImageMeta(row: ImageMetaRow): ImageMeta {
     height: Number(row.height),
     url: `/api/images/${imageId}`,
     createdAt: row.created_at.toISOString(),
+  };
+}
+
+function toProjectImageData(row: ProjectImageRow): ProjectImageData {
+  return {
+    ...toImageMeta(row),
+    data: row.data,
   };
 }
 
@@ -133,5 +159,51 @@ export class ImageModel {
       [imageId, projectId],
     );
     return result.rows.length > 0;
+  }
+
+  async getForProjectByIds(projectId: number, imageIds: number[]): Promise<ProjectImageData[]> {
+    if (imageIds.length === 0) {
+      return [];
+    }
+
+    const uniqueIds: number[] = [];
+    for (const imageId of imageIds) {
+      if (!Number.isInteger(imageId) || imageId < 1 || imageId > MAX_IMAGE_ID) {
+        throw new BadRequestError(`Image ${imageId} does not belong to this project`);
+      }
+      if (!uniqueIds.includes(imageId)) {
+        uniqueIds.push(imageId);
+      }
+    }
+
+    const placeholders: string[] = [];
+    const params: number[] = [projectId];
+    for (const imageId of uniqueIds) {
+      params.push(imageId);
+      placeholders.push(`$${params.length}`);
+    }
+
+    const result = await this.pool.query<ProjectImageRow>(
+      `SELECT ${IMAGE_META_COLUMNS}, data
+       FROM images
+       WHERE project_id = $1 AND image_id IN (${placeholders.join(', ')})`,
+      params,
+    );
+
+    const byId = new Map<number, ProjectImageData>();
+    for (const row of result.rows) {
+      const item = toProjectImageData(row);
+      byId.set(item.imageId, item);
+    }
+
+    const ordered: ProjectImageData[] = [];
+    for (const imageId of uniqueIds) {
+      const found = byId.get(imageId);
+      if (found === undefined) {
+        throw new BadRequestError(`Image ${imageId} does not belong to this project`);
+      }
+      ordered.push(found);
+    }
+    return ordered;
   }
 }
