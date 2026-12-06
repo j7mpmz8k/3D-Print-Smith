@@ -30,6 +30,39 @@ function containsForbiddenCharacter(value: string): boolean {
   return false;
 }
 
+function isForbiddenMetadataHost(rawHostname: string): boolean {
+  let hostname = rawHostname.toLowerCase();
+  while (hostname.endsWith('.')) {
+    hostname = hostname.slice(0, -1);
+  }
+  if (
+    hostname === 'metadata.google.internal' ||
+    hostname.endsWith('.metadata.google.internal')
+  ) {
+    return true;
+  }
+  if (hostname.startsWith('169.254.')) {
+    return true;
+  }
+  if (hostname.startsWith('[') && hostname.endsWith(']')) {
+    const ipv6 = hostname.slice(1, -1);
+    if (ipv6 === 'fd00:ec2::254') {
+      return true;
+    }
+    if (ipv6.startsWith('::ffff:a9fe:') || ipv6.startsWith('::ffff:169.254.')) {
+      return true;
+    }
+    const firstSegment = ipv6.split(':')[0];
+    if (firstSegment.length > 0) {
+      const firstGroup = Number.parseInt(firstSegment, 16);
+      if (!Number.isNaN(firstGroup) && (firstGroup & 0xffc0) === 0xfe80) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function validateBaseUrl(rawBaseUrl: string): string {
   const trimmed = rawBaseUrl.trim();
   if (containsForbiddenCharacter(trimmed)) {
@@ -65,6 +98,9 @@ function validateBaseUrl(rawBaseUrl: string): string {
     throw new BadRequestError(
       'baseUrl must not contain credentials, query strings, fragments, or whitespace',
     );
+  }
+  if (isForbiddenMetadataHost(parsed.hostname)) {
+    throw new BadRequestError('baseUrl must not target link-local or cloud metadata addresses');
   }
   return normalized;
 }
@@ -193,6 +229,25 @@ export class AiSettingsModel {
     const trimmedKey = validateApiKey(input.apiKey);
 
     if (trimmedKey.length === 0) {
+      const existingResult = await this.pool.query<{
+        base_url: string;
+        api_key_ciphertext: string | null;
+      }>(
+        'SELECT base_url, api_key_ciphertext FROM user_ai_settings WHERE user_id = $1',
+        [userId],
+      );
+      if (existingResult.rows.length > 0) {
+        const existing = existingResult.rows[0];
+        if (
+          existing.api_key_ciphertext !== null &&
+          new URL(baseUrl).origin !== new URL(existing.base_url).origin
+        ) {
+          throw new BadRequestError(
+            'Please re-enter your API key when changing the provider URL',
+          );
+        }
+      }
+
       const result = await this.pool.query<AiSettingsRow>(
         `INSERT INTO user_ai_settings (user_id, base_url, model)
          VALUES ($1, $2, $3)

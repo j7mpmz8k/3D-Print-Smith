@@ -1,5 +1,5 @@
 import type { NextFunction, Request, Response } from 'express';
-import { BadRequestError } from '../errors';
+import { BadRequestError, NotFoundError } from '../errors';
 import { ImageModel } from '../models/imageModel';
 import { ProjectModel } from '../models/projectModel';
 import { inspectImageBuffer } from '../services/imageHeader';
@@ -121,9 +121,19 @@ export class ImageController {
   getBinary = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
       const imageId = parsePositiveIntId(req.params.imageId, 'Image');
+      const projectId = await this.imageModel.getProjectIdById(imageId);
+      // Verify project viewability before loading up to 10 MB of image bytes,
+      // and normalize NotFoundError so private images cannot be distinguished
+      // from nonexistent image IDs.
+      try {
+        await this.projectModel.getViewable(projectId, req.session.userId);
+      } catch (err) {
+        if (err instanceof NotFoundError) {
+          throw new NotFoundError('Image not found');
+        }
+        throw err;
+      }
       const image = await this.imageModel.getBinaryById(imageId);
-      // A private project (or a missing one) must 404 for non-owners, never 403.
-      await this.projectModel.getViewable(image.projectId, req.session.userId);
       res.status(200);
       res.set('Content-Type', image.mimeType);
       res.set('Cache-Control', 'private, max-age=3600');

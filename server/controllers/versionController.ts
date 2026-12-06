@@ -8,6 +8,7 @@ import { parsePositiveIntId, requireSessionUserId } from './requestHelpers';
 type NewVersionSource = 'manual' | 'lithophane' | 'image_edit';
 
 const NEW_VERSION_SOURCES = ['manual', 'lithophane', 'image_edit'];
+const MAX_PROMPT_LENGTH = 4000;
 const MAX_THUMBNAIL_DIMENSION = 2048;
 
 interface VersionInput {
@@ -40,6 +41,9 @@ function parseVersionInput(req: Request): VersionInput {
       throw new BadRequestError('prompt must be a string or null');
     }
     const trimmedPrompt = body.prompt.trim();
+    if (trimmedPrompt.length > MAX_PROMPT_LENGTH) {
+      throw new BadRequestError(`prompt must be at most ${MAX_PROMPT_LENGTH} characters`);
+    }
     if (trimmedPrompt.length > 0) {
       prompt = trimmedPrompt;
     }

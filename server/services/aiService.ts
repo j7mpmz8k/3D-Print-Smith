@@ -17,6 +17,7 @@ const SYSTEM_PROMPT = [
 ].join('\n');
 
 const MAX_ERROR_DETAIL_LENGTH = 240;
+const MAX_AI_RESPONSE_BYTES = 2 * 1024 * 1024;
 
 interface ChatMessagePartText {
   type: 'text';
@@ -79,13 +80,50 @@ function redactSecret(text: string, apiKey: string | null): string {
   if (apiKey === null || apiKey.length === 0) {
     return text;
   }
-  // Upstream bodies often carry the key in escaped forms: JSON.stringify
-  // escapes quotes/backslashes/control chars, and many serializers also
-  // escape "/" as "\/", so each variant must be stripped explicitly.
+  // Upstream bodies often carry the key in escaped or URL-encoded forms:
+  // JSON.stringify escapes quotes/backslashes/control chars, many serializers
+  // also escape "/" as "\/", and proxies/WAFs may echo encodeURIComponent(apiKey).
   let redacted = text.split(apiKey).join('[REDACTED]');
   redacted = redacted.split(JSON.stringify(apiKey).slice(1, -1)).join('[REDACTED]');
   redacted = redacted.split(apiKey.replace(/\//g, '\\/')).join('[REDACTED]');
+  redacted = redacted.split(encodeURIComponent(apiKey)).join('[REDACTED]');
   return redacted;
+}
+
+async function readBoundedResponseText(response: Response, maxBytes: number): Promise<string> {
+  const body = response.body;
+  if (body === null) {
+    const text = await response.text();
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+      throw new UpstreamError('AI response exceeded maximum allowed size');
+    }
+    return text;
+  }
+
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  try {
+    while (true) {
+      const chunk = await reader.read();
+      if (chunk.done) {
+        break;
+      }
+      totalBytes += chunk.value.byteLength;
+      if (totalBytes > maxBytes) {
+        try {
+          await reader.cancel();
+        } catch {
+          // Ignore stream cancellation errors so the size limit error surfaces cleanly.
+        }
+        throw new UpstreamError('AI response exceeded maximum allowed size');
+      }
+      chunks.push(chunk.value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, totalBytes).toString('utf8');
 }
 
 function isAbortOrTimeoutError(err: unknown): boolean {
@@ -361,13 +399,13 @@ export class AiService {
       payload,
       request.signal,
     );
-    const rawResponse = extractAssistantText(parsedBody);
+    // Redact before extracting the fenced block so an API key echoed inside
+    // ```openscad never persists in versions.scad_code or ai_requests.raw_response.
+    const rawResponse = redactSecret(extractAssistantText(parsedBody), request.apiKey);
     const scadCode = extractScadCode(rawResponse);
     return {
       scadCode,
-      // Redacted here so no caller can ever receive or persist secret material
-      // echoed by a proxy or prompt-injected completion in raw_response.
-      rawResponse: redactSecret(rawResponse, request.apiKey),
+      rawResponse,
       durationMs: Date.now() - startMs,
     };
   }
@@ -422,6 +460,7 @@ export class AiService {
         headers,
         body: JSON.stringify(payload),
         signal: combinedSignal,
+        redirect: 'error',
       });
     } catch (err) {
       if (callerSignal !== null && callerSignal.aborted) {
@@ -436,8 +475,11 @@ export class AiService {
 
     let responseText: string;
     try {
-      responseText = await response.text();
+      responseText = await readBoundedResponseText(response, MAX_AI_RESPONSE_BYTES);
     } catch (err) {
+      if (err instanceof UpstreamError) {
+        throw err;
+      }
       if (callerSignal !== null && callerSignal.aborted) {
         throw new UpstreamError('AI request was cancelled');
       }

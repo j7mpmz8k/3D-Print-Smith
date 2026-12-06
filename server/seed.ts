@@ -275,12 +275,13 @@ async function ensureDemoUser(pool: Pool, userModel: UserModel): Promise<number>
   return user.userId;
 }
 
-// Creates the public sample project with its description, or returns null
-// when the demo user already owns a project with the same title (the whole
-// sample, including its version 2 content, is skipped in that case).
+// Creates the public sample project with its description, or recovers a
+// partial seed when the project already exists with only starter version 1
+// (source = 'blank'). Returns null when version 2+ is already present.
 async function createSampleProject(
   pool: Pool,
   projectModel: ProjectModel,
+  versionModel: VersionModel,
   demoUserId: number,
   title: string,
   description: string,
@@ -290,8 +291,20 @@ async function createSampleProject(
     [demoUserId, title],
   );
   if (existing.rows.length > 0) {
-    console.log(`Skipped "${title}" (already seeded).`);
-    return null;
+    const existingProjectId = Number(existing.rows[0].project_id);
+    const versions = await versionModel.listForProject(existingProjectId);
+    const hasOnlyStarterBlank =
+      versions.length === 1 &&
+      versions[0].versionNumber === 1 &&
+      versions[0].source === 'blank';
+    if (!hasOnlyStarterBlank) {
+      console.log(`Skipped "${title}" (already seeded).`);
+      return null;
+    }
+    const patch: ProjectPatch = { title: null, description, visibility: 'public' };
+    await projectModel.update(existingProjectId, demoUserId, patch);
+    console.log(`Completing partial seed for "${title}".`);
+    return existingProjectId;
   }
   const project = await projectModel.create(demoUserId, title);
   const patch: ProjectPatch = { title: null, description, visibility: 'public' };
@@ -310,6 +323,7 @@ async function seedMountainSunset(
   const projectId = await createSampleProject(
     pool,
     projectModel,
+    versionModel,
     demoUserId,
     MOUNTAIN_TITLE,
     MOUNTAIN_DESCRIPTION,
@@ -317,20 +331,32 @@ async function seedMountainSunset(
   if (projectId === null) {
     return;
   }
-  const heightmapPng = buildMountainHeightmapPng();
-  const image = await imageModel.create({
-    projectId,
-    derivedFromImageId: null,
-    originalFilename: 'mountain-sunset-heightmap.png',
-    mimeType: 'image/png',
-    width: IMG_WIDTH_PX,
-    height: IMG_HEIGHT_PX,
-    data: heightmapPng,
-  });
+  const heightmapFilename = 'mountain-sunset-heightmap.png';
+  const existingImages = await imageModel.listForProject(projectId);
+  let imageId: number | null = null;
+  for (const existingImage of existingImages) {
+    if (existingImage.originalFilename === heightmapFilename) {
+      imageId = existingImage.imageId;
+      break;
+    }
+  }
+  if (imageId === null) {
+    const heightmapPng = buildMountainHeightmapPng();
+    const image = await imageModel.create({
+      projectId,
+      derivedFromImageId: null,
+      originalFilename: heightmapFilename,
+      mimeType: 'image/png',
+      width: IMG_WIDTH_PX,
+      height: IMG_HEIGHT_PX,
+      data: heightmapPng,
+    });
+    imageId = image.imageId;
+  }
   // The verified Milestone 2 spike formula (AGENTS.md pitfall #5): pixels map
   // to [0..w-1] x [0..h-1] and invert=true needs the inner z translate, so
   // the relief lands inside [0..max_t] on top of the base cube.
-  const scadCode = generateLithophaneScad(image.imageId, IMG_WIDTH_PX, IMG_HEIGHT_PX, {
+  const scadCode = generateLithophaneScad(imageId, IMG_WIDTH_PX, IMG_HEIGHT_PX, {
     widthMm: 100,
     minThicknessMm: 0.8,
     maxThicknessMm: 3,
@@ -355,6 +381,7 @@ async function seedPhoneStand(
   const projectId = await createSampleProject(
     pool,
     projectModel,
+    versionModel,
     demoUserId,
     PHONE_STAND_TITLE,
     PHONE_STAND_DESCRIPTION,
@@ -380,6 +407,7 @@ async function seedStorageBox(
   const projectId = await createSampleProject(
     pool,
     projectModel,
+    versionModel,
     demoUserId,
     STORAGE_BOX_TITLE,
     STORAGE_BOX_DESCRIPTION,
@@ -396,11 +424,24 @@ async function seedStorageBox(
   });
 }
 
+async function runCli(): Promise<void> {
+  const databaseUrl = process.env.DATABASE_URL;
+  if (databaseUrl === undefined) {
+    throw new Error('DATABASE_URL is not set. Copy .env.example to .env and fill it in.');
+  }
+  const pool = createPool(databaseUrl);
+  try {
+    await seedDatabase(pool);
+  } finally {
+    await pool.end();
+  }
+}
+
 /**
  * Seeds the demo user and the three sample public projects. Safe to run any
- * number of times: the demo user is only created when missing, and each
- * sample project is only created when the demo user does not already own a
- * project with the same title.
+ * number of times: the demo user is only created when missing, each sample
+ * project is skipped once version 2+ exists, and an interrupted seed with only
+ * starter version 1 (blank) is completed cleanly.
  */
 export async function seedDatabase(pool: Pool): Promise<void> {
   const userModel = new UserModel(pool);
@@ -413,19 +454,6 @@ export async function seedDatabase(pool: Pool): Promise<void> {
   await seedMountainSunset(pool, projectModel, imageModel, versionModel, demoUserId);
   await seedPhoneStand(pool, projectModel, versionModel, demoUserId);
   await seedStorageBox(pool, projectModel, versionModel, demoUserId);
-}
-
-async function runCli(): Promise<void> {
-  const databaseUrl = process.env.DATABASE_URL;
-  if (databaseUrl === undefined) {
-    throw new Error('DATABASE_URL is not set. Copy .env.example to .env and fill it in.');
-  }
-  const pool = createPool(databaseUrl);
-  try {
-    await seedDatabase(pool);
-  } finally {
-    await pool.end();
-  }
 }
 
 // CLI entry: only runs when this file is executed directly (npm run seed),

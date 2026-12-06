@@ -228,7 +228,7 @@ describe('AI settings API', () => {
     assert.ok(!echoed.includes(row.api_key_tag as string), 'no response may echo the auth tag');
   });
 
-  it('keeps the stored key on blank apiKey PUTs and rotates it on a new key', async () => {
+  it('keeps the stored key on same-origin blank apiKey PUTs, rejects cross-origin blank swaps, and rotates on a new key', async () => {
     const alice = await signUp(app, 'alice');
     const initial = await alice
       .put('/api/settings/ai')
@@ -238,15 +238,15 @@ describe('AI settings API', () => {
     assert.ok(firstRow !== null && firstRow.api_key_ciphertext !== null);
 
     const blankKey = await alice.put('/api/settings/ai').send({
-      baseUrl: 'https://other.example.com/v1',
+      baseUrl: 'https://api.example.com/v2',
       model: 'second-model',
       apiKey: '   ',
     });
     assert.equal(blankKey.status, 200);
     const blankSettings = settingsOf(blankKey);
-    assert.equal(blankSettings.baseUrl, 'https://other.example.com/v1');
+    assert.equal(blankSettings.baseUrl, 'https://api.example.com/v2');
     assert.equal(blankSettings.model, 'second-model');
-    assert.equal(blankSettings.hasKey, true, 'a blank apiKey must preserve the stored key');
+    assert.equal(blankSettings.hasKey, true, 'a same-origin blank apiKey must preserve the stored key');
     assert.equal(blankSettings.keyLast4, '1234');
 
     const blankRow = await fetchStoredKeyRow(pool, 'alice');
@@ -255,6 +255,13 @@ describe('AI settings API', () => {
     assert.equal(blankRow.api_key_iv, firstRow.api_key_iv);
     assert.equal(blankRow.api_key_tag, firstRow.api_key_tag);
     assert.equal(blankRow.api_key_last4, '1234');
+
+    const crossOriginBlank = await alice.put('/api/settings/ai').send({
+      baseUrl: 'https://other.example.com/v1',
+      model: 'second-model',
+      apiKey: '',
+    });
+    assertErrorJson(crossOriginBlank, 400);
 
     const rotated = await alice
       .put('/api/settings/ai')

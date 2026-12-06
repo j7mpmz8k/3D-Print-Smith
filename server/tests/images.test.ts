@@ -480,9 +480,16 @@ describe('images API', () => {
     const imagePath = `/api/images/${image.imageId}`;
 
     assertErrorJson(await bobAgent.get(listPath), 404);
-    assertErrorJson(await bobAgent.get(imagePath), 404);
+    const bobPrivateImage = await bobAgent.get(imagePath);
+    assertErrorJson(bobPrivateImage, 404);
     assertErrorJson(await request(app).get(listPath), 404);
-    assertErrorJson(await request(app).get(imagePath), 404);
+    const anonPrivateImage = await request(app).get(imagePath);
+    assertErrorJson(anonPrivateImage, 404);
+    const missingImage = await request(app).get('/api/images/999999');
+    assertErrorJson(missingImage, 404);
+    assert.deepEqual(bobPrivateImage.body, { error: 'Image not found' });
+    assert.deepEqual(anonPrivateImage.body, { error: 'Image not found' });
+    assert.deepEqual(missingImage.body, { error: 'Image not found' });
 
     const published = await aliceAgent
       .patch(`/api/projects/${project.projectId}`)

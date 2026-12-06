@@ -7,6 +7,7 @@ type Visibility = 'private' | 'public';
 
 const EXPLORE_PAGE_SIZE = 20;
 const MAX_TITLE_LENGTH = 100;
+const MAX_DESCRIPTION_LENGTH = 2000;
 const REMIX_SUFFIX = ' (Remix)';
 
 interface ProjectSummary {
@@ -195,6 +196,21 @@ function isLoneSurrogateAt(value: string, index: number): boolean {
   return false;
 }
 
+// Multi-line descriptions may contain standard newlines and tabs, while NUL,
+// other C0 controls, DEL, C1 controls, and lone UTF-16 surrogates are blocked.
+function containsForbiddenDescriptionCharacter(value: string): boolean {
+  for (const [index] of Array.from({ length: value.length }).entries()) {
+    const code = value.charCodeAt(index);
+    const isAllowedWhitespace = code === 0x09 || code === 0x0a || code === 0x0d;
+    const isControl =
+      (code <= 0x1f && !isAllowedWhitespace) || code === 0x7f || (code >= 0x80 && code <= 0x9f);
+    if (isControl || isLoneSurrogateAt(value, index)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // Titles are trimmed and must land between 1 and 100 visible characters with
 // no NUL or other control bytes, or Postgres would reject the row with a 500.
 function validateTitle(rawTitle: string): string {
@@ -206,6 +222,17 @@ function validateTitle(rawTitle: string): string {
     throw new BadRequestError('Title contains invalid characters');
   }
   return trimmedTitle;
+}
+
+function validateDescription(rawDescription: string): string {
+  const trimmedDescription = rawDescription.trim();
+  if (trimmedDescription.length > MAX_DESCRIPTION_LENGTH) {
+    throw new BadRequestError(`Description must be at most ${MAX_DESCRIPTION_LENGTH} characters`);
+  }
+  if (containsForbiddenDescriptionCharacter(trimmedDescription)) {
+    throw new BadRequestError('Description contains invalid characters');
+  }
+  return trimmedDescription;
 }
 
 // Slicing UTF-16 code units can cut an astral character (emoji, etc.) in half,
@@ -539,10 +566,7 @@ export class ProjectModel {
       updates.push(`title = $${values.length}`);
     }
     if (patch.description !== null) {
-      if (patch.description.includes('\u0000')) {
-        throw new BadRequestError('Description must not contain NUL characters');
-      }
-      values.push(patch.description);
+      values.push(validateDescription(patch.description));
       updates.push(`description = $${values.length}`);
     }
     if (patch.visibility !== null) {

@@ -136,6 +136,17 @@ export class ImageModel {
     return toImageMeta(result.rows[0]);
   }
 
+  async getProjectIdById(imageId: number): Promise<number> {
+    const result = await this.pool.query<{ project_id: number }>(
+      'SELECT project_id FROM images WHERE image_id = $1',
+      [imageId],
+    );
+    if (result.rows.length === 0) {
+      throw new NotFoundError('Image not found');
+    }
+    return Number(result.rows[0].project_id);
+  }
+
   async getBinaryById(imageId: number): Promise<ImageBinary> {
     const result = await this.pool.query<ImageBinaryRow>(
       'SELECT image_id, project_id, mime_type, data FROM images WHERE image_id = $1',

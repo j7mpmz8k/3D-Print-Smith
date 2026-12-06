@@ -28,6 +28,8 @@ import { AiService } from './services/aiService';
 import { CryptoService } from './services/cryptoService';
 import { ScadParser } from './services/scadParser';
 
+const SESSION_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
 interface AppOptions {
   pool: Pool;
   sessionSecret: string;
@@ -38,6 +40,14 @@ interface AppOptions {
 
 export function createApp(options: AppOptions): Express {
   const app = express();
+  app.disable('x-powered-by');
+  app.use((_req, res, next) => {
+    res.set('X-Content-Type-Options', 'nosniff');
+    res.set('X-Frame-Options', 'DENY');
+    res.set('Referrer-Policy', 'same-origin');
+    res.set('Content-Security-Policy', "frame-ancestors 'none'");
+    next();
+  });
 
   app.use(express.json({ limit: '1mb' }));
 
@@ -55,6 +65,8 @@ export function createApp(options: AppOptions): Express {
       cookie: {
         httpOnly: true,
         sameSite: 'lax',
+        maxAge: SESSION_MAX_AGE_MS,
+        secure: process.env.NODE_ENV === 'production',
       },
     }),
   );

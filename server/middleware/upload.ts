@@ -8,7 +8,14 @@ const MAX_THUMBNAIL_BYTES = 2 * 1024 * 1024;
 function createUploadLimits(fileSize: number): multer.Options {
   return {
     storage: multer.memoryStorage(),
-    limits: { fileSize, files: 1, fields: 10, fieldSize: 1024 },
+    limits: {
+      fileSize,
+      files: 1,
+      fields: 10,
+      fieldSize: 1024,
+      fieldNameSize: 64,
+      parts: 12,
+    },
   };
 }
 

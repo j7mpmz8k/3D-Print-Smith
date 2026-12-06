@@ -3,6 +3,9 @@ import type { Pool } from 'pg';
 import { BadRequestError, ConflictError, UnauthorizedError } from '../errors';
 
 const BCRYPT_COST = 12;
+// Precomputed cost-12 hash compared on missing-user login attempts so failed
+// lookups take the same bcrypt time as wrong-password lookups.
+const DUMMY_BCRYPT_HASH = '$2b$12$fppIvvU0qk/AvJ1dDB1sbut4GN5AtJOQS5VBGSKESExREzkEvYZAe';
 
 interface User {
   userId: number;
@@ -28,16 +31,35 @@ function toUser(row: UserSummaryRow): User {
   };
 }
 
+// UTF-16 surrogate halves never appear alone in valid text: a high surrogate
+// must be followed by a low surrogate, and a low surrogate must follow one.
+function isLoneSurrogateAt(value: string, index: number): boolean {
+  const code = value.charCodeAt(index);
+  if (code >= 0xd800 && code <= 0xdbff) {
+    const next = index + 1 < value.length ? value.charCodeAt(index + 1) : 0;
+    return next < 0xdc00 || next > 0xdfff;
+  }
+  if (code >= 0xdc00 && code <= 0xdfff) {
+    const prev = index > 0 ? value.charCodeAt(index - 1) : 0;
+    return prev < 0xd800 || prev > 0xdbff;
+  }
+  return false;
+}
+
 function containsForbiddenCharacter(username: string): boolean {
-  for (const char of username) {
-    const code = char.charCodeAt(0);
-    const isControl = code <= 0x1f || code === 0x7f;
+  for (const [index] of Array.from({ length: username.length }).entries()) {
+    const code = username.charCodeAt(index);
+    const isControl = code <= 0x1f || code === 0x7f || (code >= 0x80 && code <= 0x9f);
     const isZeroWidth = (code >= 0x200b && code <= 0x200d) || code === 0xfeff;
-    if (isControl || isZeroWidth) {
+    if (isControl || isZeroWidth || isLoneSurrogateAt(username, index)) {
       return true;
     }
   }
   return false;
+}
+
+function normalizeUsername(rawUsername: string): string {
+  return rawUsername.normalize('NFC').trim();
 }
 
 function exceedsBcryptByteLimit(password: string): boolean {
@@ -59,11 +81,11 @@ export class UserModel {
   }
 
   async createUser(username: string, password: string): Promise<User> {
-    const trimmedUsername = username.trim();
-    if (trimmedUsername.length < 3 || trimmedUsername.length > 30) {
+    const normalizedUsername = normalizeUsername(username);
+    if (normalizedUsername.length < 3 || normalizedUsername.length > 30) {
       throw new BadRequestError('Username must be between 3 and 30 characters');
     }
-    if (containsForbiddenCharacter(trimmedUsername)) {
+    if (containsForbiddenCharacter(normalizedUsername)) {
       throw new BadRequestError('Username contains invalid characters');
     }
     if (password.length < 8) {
@@ -75,7 +97,7 @@ export class UserModel {
 
     const existing = await this.pool.query<{ user_id: number }>(
       'SELECT user_id FROM users WHERE username = $1',
-      [trimmedUsername],
+      [normalizedUsername],
     );
     if (existing.rows.length > 0) {
       throw new ConflictError('Username is already taken');
@@ -85,7 +107,7 @@ export class UserModel {
     try {
       const result = await this.pool.query<UserSummaryRow>(
         'INSERT INTO users (username, password_hash) VALUES ($1, $2) RETURNING user_id, username, created_at',
-        [trimmedUsername, passwordHash],
+        [normalizedUsername, passwordHash],
       );
       return toUser(result.rows[0]);
     } catch (err) {
@@ -97,19 +119,20 @@ export class UserModel {
   }
 
   async authenticate(username: string, password: string): Promise<User> {
-    const trimmedUsername = username.trim();
-    if (trimmedUsername.length === 0 || password.length === 0) {
+    const normalizedUsername = normalizeUsername(username);
+    if (normalizedUsername.length === 0 || password.length === 0) {
       throw new UnauthorizedError('Invalid username or password');
     }
-    if (containsForbiddenCharacter(trimmedUsername) || exceedsBcryptByteLimit(password)) {
+    if (containsForbiddenCharacter(normalizedUsername) || exceedsBcryptByteLimit(password)) {
       throw new UnauthorizedError('Invalid username or password');
     }
 
     const result = await this.pool.query<UserAuthRow>(
       'SELECT user_id, username, password_hash, created_at FROM users WHERE username = $1',
-      [trimmedUsername],
+      [normalizedUsername],
     );
     if (result.rows.length === 0) {
+      await bcrypt.compare(password, DUMMY_BCRYPT_HASH);
       throw new UnauthorizedError('Invalid username or password');
     }
 
