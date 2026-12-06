@@ -3,9 +3,15 @@ import express, { type Express } from 'express';
 import session from 'express-session';
 import type { Pool } from 'pg';
 import { AuthController } from './controllers/authController';
+import { ProjectController } from './controllers/projectController';
+import { VersionController } from './controllers/versionController';
 import { errorHandler } from './middleware/errorHandler';
+import { ProjectModel } from './models/projectModel';
+import { VersionModel } from './models/versionModel';
 import { UserModel } from './models/userModel';
 import { createAuthRouter } from './routes/authRoutes';
+import { createProjectRouter } from './routes/projectRoutes';
+import { ScadParser } from './services/scadParser';
 
 export interface AppOptions {
   pool: Pool;
@@ -38,6 +44,13 @@ export function createApp(options: AppOptions): Express {
   const userModel = new UserModel(options.pool);
   const authController = new AuthController(userModel);
   app.use('/api/auth', createAuthRouter(authController));
+
+  const scadParser = new ScadParser();
+  const versionModel = new VersionModel(options.pool, scadParser);
+  const projectModel = new ProjectModel(options.pool, versionModel);
+  const projectController = new ProjectController(projectModel);
+  const versionController = new VersionController(projectModel, versionModel);
+  app.use('/api/projects', createProjectRouter(projectController, versionController));
 
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'Not found' });
