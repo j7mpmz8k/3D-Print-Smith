@@ -11,7 +11,8 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint --no-error-on-unmatched-pattern client server",
     "build": "vite build",
-    "test": "tsx --env-file-if-exists=.env --test --test-concurrency=1 server/tests/*.test.ts"
+    "test": "tsx --env-file-if-exists=.env --test --test-concurrency=1 server/tests/*.test.ts",
+    "test:e2e": "tsx --env-file-if-exists=.env server/e2e/smoke.ts"
   },
   "dependencies": {
     "@lofcz/openscad-wasm": "^0.0.2",
@@ -45,6 +46,7 @@
     "@vitejs/plugin-react": "^4.3.4",
     "eslint": "^9.15.0",
     "globals": "^15.12.0",
+    "playwright": "^1.65.2",
     "supertest": "^7.0.0",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2",
