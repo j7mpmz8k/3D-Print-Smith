@@ -63,8 +63,19 @@ function formatRelativeTime(isoTimestamp: string): string {
   });
 }
 
+function CubePlaceholder() {
+  return (
+    <svg viewBox="0 0 48 48" width="20" height="20" role="presentation" aria-hidden="true">
+      <polygon points="24,5 43,14.5 43,33.5 24,43 5,33.5 5,14.5" fill="none" stroke="currentColor" strokeWidth="3" strokeLinejoin="round" />
+      <polyline points="5,14.5 24,24 43,14.5" fill="none" stroke="currentColor" strokeWidth="3" strokeLinejoin="round" />
+      <line x1="24" y1="24" x2="24" y2="43" stroke="currentColor" strokeWidth="3" />
+    </svg>
+  );
+}
+
 export default function VersionTimeline(props: VersionTimelineProps) {
   const [restoringVersionId, setRestoringVersionId] = useState<number | null>(null);
+  const [failedThumbIds, setFailedThumbIds] = useState(new Set<number>());
   const [error, setError] = useState('');
 
   async function handleRestore(versionId: number): Promise<void> {
@@ -100,6 +111,7 @@ export default function VersionTimeline(props: VersionTimelineProps) {
           const isSelected = version.versionId === props.selectedVersionId;
           const isLatest = version.versionId === props.latestVersionId;
           const isRestoring = restoringVersionId === version.versionId;
+          const showVersionThumb = version.hasThumbnail && !failedThumbIds.has(version.versionId);
           const itemClasses = `version-item${isSelected ? ' version-item-selected' : ''}`;
           return (
             <li key={version.versionId} className={itemClasses}>
@@ -108,17 +120,37 @@ export default function VersionTimeline(props: VersionTimelineProps) {
                 className="version-item-main"
                 onClick={() => props.onSelect(version.versionId)}
               >
-                <span className="version-item-top">
-                  <span className={`version-source version-source-${version.source}`}>
-                    {sourceLabel(version.source)}
-                  </span>
-                  <span className="version-number muted">v{version.versionNumber}</span>
-                  {isLatest && <span className="version-latest-badge">Latest</span>}
+                <span className="timeline-thumb">
+                  {showVersionThumb ? (
+                    <img
+                      className="timeline-thumb-img"
+                      src={`/api/versions/${version.versionId}/thumbnail`}
+                      alt={`Version ${version.versionNumber} preview`}
+                      onError={() => {
+                        setFailedThumbIds((currentIds) => {
+                          const nextIds = new Set(currentIds);
+                          nextIds.add(version.versionId);
+                          return nextIds;
+                        });
+                      }}
+                    />
+                  ) : (
+                    <CubePlaceholder />
+                  )}
                 </span>
-                {version.prompt !== null && (
-                  <span className="version-prompt">“{version.prompt}”</span>
-                )}
-                <span className="version-time muted">{formatRelativeTime(version.createdAt)}</span>
+                <span className="version-item-details">
+                  <span className="version-item-top">
+                    <span className={`version-source version-source-${version.source}`}>
+                      {sourceLabel(version.source)}
+                    </span>
+                    <span className="version-number muted">v{version.versionNumber}</span>
+                    {isLatest && <span className="version-latest-badge">Latest</span>}
+                  </span>
+                  {version.prompt !== null && (
+                    <span className="version-prompt">“{version.prompt}”</span>
+                  )}
+                  <span className="version-time muted">{formatRelativeTime(version.createdAt)}</span>
+                </span>
               </button>
               {props.isOwner && !isLatest && (
                 <button
