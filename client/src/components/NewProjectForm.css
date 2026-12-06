@@ -1,0 +1,22 @@
+.new-project-form {
+  margin-bottom: 1.5rem;
+}
+
+.new-project-row {
+  display: flex;
+  gap: 0.6rem;
+}
+
+.new-project-input {
+  max-width: 420px;
+}
+
+@media (max-width: 560px) {
+  .new-project-row {
+    flex-direction: column;
+  }
+
+  .new-project-input {
+    max-width: none;
+  }
+}

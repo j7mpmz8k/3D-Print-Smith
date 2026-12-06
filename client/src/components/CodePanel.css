@@ -1,0 +1,44 @@
+.code-panel {
+  margin-top: 1.25rem;
+  padding: 1.1rem;
+}
+
+.code-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 0.75rem;
+}
+
+.code-panel-save {
+  padding: 0.4rem 0.9rem;
+  font-size: 0.88rem;
+}
+
+.code-panel-readonly {
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.code-panel-editor {
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--surface-elevated);
+}
+
+.code-panel-editor .cm-editor {
+  font-family: var(--font-mono);
+  font-size: 0.88rem;
+  background: var(--surface-elevated);
+}
+
+.code-panel-editor .cm-editor.cm-focused {
+  outline: none;
+}
+
+.code-panel-editor .cm-gutters {
+  background: var(--surface-elevated);
+  border-color: var(--border);
+}

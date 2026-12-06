@@ -1,0 +1,70 @@
+.project-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 1.1rem 1.25rem;
+  margin-bottom: 1.25rem;
+}
+
+.project-header-main {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  min-width: 0;
+  flex: 1;
+}
+
+.project-header-title {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-width: 0;
+}
+
+.project-header-name {
+  font-size: 1.35rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-header-rename-btn {
+  padding: 0.25rem 0.7rem;
+  font-size: 0.82rem;
+}
+
+.project-header-rename {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.project-header-rename .text-input {
+  max-width: 360px;
+}
+
+.project-header-sub {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  font-size: 0.88rem;
+}
+
+.project-header .error-banner {
+  margin-bottom: 0;
+}
+
+.project-header-visibility {
+  flex-shrink: 0;
+}
+
+@media (max-width: 640px) {
+  .project-header {
+    flex-direction: column;
+  }
+
+  .project-header-rename {
+    flex-wrap: wrap;
+  }
+}
