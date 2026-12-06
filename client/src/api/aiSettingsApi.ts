@@ -1,5 +1,17 @@
 import { requestJson } from './httpClient';
 
+interface SettingsResponse {
+  settings: AiSettingsSummary | null;
+}
+
+interface SaveResponse {
+  settings: AiSettingsSummary;
+}
+
+interface TestResponse {
+  result: AiTestResult;
+}
+
 export interface AiSettingsSummary {
   baseUrl: string;
   model: string;
@@ -18,18 +30,6 @@ export interface AiTestResult {
   ok: true;
   model: string;
   latencyMs: number;
-}
-
-interface SettingsResponse {
-  settings: AiSettingsSummary | null;
-}
-
-interface SaveResponse {
-  settings: AiSettingsSummary;
-}
-
-interface TestResponse {
-  result: AiTestResult;
 }
 
 export const aiSettingsApi = {
