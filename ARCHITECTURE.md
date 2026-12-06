@@ -318,3 +318,77 @@ interface AiGenerateInput {       // POST /api/projects/:projectId/ai
 - `AiService`: calls `POST ${baseUrl}/chat/completions` using injectable `fetchFn` (defaults to global `fetch`) with `AbortSignal.timeout(timeoutMs)` (from `AI_TIMEOUT_MS`, default `180000`). Extracts the first ```` ```openscad ```` fenced code block (fallback: first generic ```` ``` ```` fenced block).
 - Every `POST /api/projects/:projectId/ai` attempt (both `'success'` and `'error'`) inserts a row into `ai_requests` (`user_id`, `project_id`, `version_id`, `prompt`, `model`, `status`, `raw_response`, `error_message`, `duration_ms`).
 - `createApp(options)` accepts `{ pool, sessionSecret, encryptionKey, aiTimeoutMs, aiFetch }` (with `aiFetch` optional only for tests, or passed explicitly in `index.ts` and `testDatabase.ts` to obey zero speculative optional params!).
+
+---
+
+## 11. API & Client Contracts — Publish, Explore, Remix & 3D Thumbnails (Milestone 5)
+
+### Explore, Remix & Thumbnail REST API (`server/routes/exploreRoutes.ts`, `projectRoutes.ts`, `versionRoutes.ts`, `thumbnailRoutes.ts`)
+
+```ts
+type RemixOrigin =
+  | {
+      status: 'available';
+      projectId: number;
+      projectTitle: string;
+      ownerUsername: string;
+      versionId: number;
+      versionNumber: number;
+    }
+  | {
+      status: 'deleted';
+    };
+
+// Extended on ProjectDetail (GET /api/projects/:projectId, POST /api/projects, PATCH, POST /remix):
+// remixedFrom: RemixOrigin | null;
+
+interface ExploreProjectSummary {
+  projectId: number;
+  title: string;
+  description: string;
+  ownerUsername: string;
+  latestVersionId: number;
+  latestVersionNumber: number;
+  hasThumbnail: boolean;
+  remixCount: number;
+  publishedAt: string | null;
+  updatedAt: string;
+}
+
+interface ExploreResponse {       // GET /api/explore?search=&page=
+  projects: ExploreProjectSummary[];
+  page: number;
+  pageSize: number;               // 20
+  totalCount: number;
+  totalPages: number;
+}
+
+interface ThumbnailUploadResult { // PUT /api/projects/:projectId/versions/:versionId/thumbnail
+  ok: true;
+  versionId: number;
+  hasThumbnail: true;
+}
+```
+
+| Method & Path | Auth | Request | Response |
+|---|---|---|---|
+| `GET /api/explore?search=&page=` | public | `search` (optional trimmed string, ≤ 100 chars, escape `%`/`_`/`\` for `ILIKE` on `title`), `page` (optional positive int, default `1`; invalid → `400`) | `200 ExploreResponse` (public projects only, ordered by `COALESCE(published_at, created_at) DESC, project_id DESC`, `pageSize = 20`, includes `remixCount`) |
+| `POST /api/projects/:projectId/remix` | logged in (`requireAuth`) | `{ versionId: number }` (positive 32-bit int belonging to `:projectId`; `:projectId` MUST be `visibility = 'public'`, else `404`) | `201 { project: ProjectDetail }` (new private project owned by caller with `remixed_from_version_id = versionId`, version 1 `source: 'remix'`, copied images, `img_<id>.png` rewritten via `ScadParser.rewriteImageIds`, copied thumbnail if present) |
+| `PUT /api/projects/:projectId/versions/:versionId/thumbnail` | owner (`requireAuth` + owned project + version belongs to project) | `multipart/form-data` field `thumbnail` (PNG ≤ 2 MB, verified via `inspectImageBuffer`: `mimeType === 'image/png'`, `width <= 2048`, `height <= 2048`; >2 MB → `413`, non-PNG/corrupt → `400`) | `200 ThumbnailUploadResult` (JSON) |
+| `GET /api/versions/:versionId/thumbnail` | viewer (public project or owner; private non-owner → `404` JSON) | — | `200` raw PNG bytes (`Content-Type: image/png`, `X-Content-Type-Options: nosniff`, `Cache-Control: private, max-age=60`); `404` JSON if version/project inaccessible or `thumbnail_png IS NULL` |
+
+**Remix & Attribution Invariants:**
+- **Atomic remix transaction:** Copy the source version's linked images (`version_images` both `'geometry'` and `'reference'`), insert the new private project (`title` derived from source title, e.g. `${sourceTitle} (Remix)` capped at 100 chars; `description` copied; `visibility = 'private'`), rewrite `scad_code` via `ScadParser.rewriteImageIds(scadCode, oldToNewIdMap)`, insert version 1 (`source: 'remix'`, `parent_version_id: null`, `prompt: null`, copying `thumbnail_png` if present), copy `'reference'` links using mapped IDs, and derive `'geometry'` links from rewritten `scad_code` via `ScadParser.extractGeometryImageIds`.
+- **Deleted / unpublished original attribution (zero existence leakage):**
+  - When `projects.remixed_from_version_id` is non-null: join the source version + source project + owner. Return `{ status: 'available', projectId, projectTitle, ownerUsername, versionId, versionNumber }` ONLY if the source project is `visibility = 'public'` or owned by `viewerUserId`. If the source project was later unpublished (`private` to non-owner), return `{ status: 'deleted' }` so private titles/existence are never leaked.
+  - When `projects.remixed_from_version_id` is `NULL`: check whether this project's `version_number = 1` has `source = 'remix'`. If yes, return `{ status: 'deleted' }` (UI displays `"Remixed from a deleted project"`); otherwise return `null`.
+
+**Client Contracts (Milestone 5):**
+- `client/src/api/exploreApi.ts` (ZERO React imports): exports `ExploreProjectSummary`, `ExplorePageResult`, and `exploreApi.list(search: string, page: number): Promise<ExplorePageResult>`.
+- `client/src/api/projectsApi.ts`: extend `ProjectDetail` with `remixedFrom: RemixOrigin | null` (export `RemixOrigin`), add `projectsApi.remixProject(projectId: number, versionId: number): Promise<ProjectDetail>`.
+- `client/src/api/versionsApi.ts`: add `versionsApi.uploadThumbnail(projectId: number, versionId: number, pngBlob: Blob): Promise<void>` (multipart `FormData` with field `thumbnail`) and helper `getVersionThumbnailUrl(versionId: number): string`.
+- `client/src/components/ModelPreview.tsx`: accept `onRenderThumbnail: ((pngBlob: Blob) => void) | null` (or capture callback) — after a successful STL compile and mesh frame render on the `<Canvas gl={{ preserveDrawingBuffer: true }}>`, capture a PNG snapshot (downscaled to ≤ 640×480 via an offscreen canvas so uploads stay tiny) and invoke the callback once per rendered version when owner is viewing a version without a thumbnail (or after render settles).
+- `client/src/components/PublishToggle.tsx`, `RemixButton.tsx`, `ProjectCard.tsx`, `VersionTimeline.tsx`, `ExplorePage.{tsx,css}`:
+  - `ExplorePage` (`/explore`, publicly accessible in `App.tsx`) displays search input, 20-per-page pagination, and cards with thumbnail (or placeholder icon), title, owner username, and remix count.
+  - `ProjectHeader` uses `PublishToggle` (for owner) and `RemixButton` (for logged-in viewers on public projects, remixing `selectedVersionId` and navigating to `/projects/<newProjectId>`), plus displays the remix attribution line (`Remixed from <title> by <owner>` link when `available`, or `"Remixed from a deleted project"` when `deleted`).
+  - `ProjectCard` and `VersionTimeline` render `<img src={getVersionThumbnailUrl(versionId)} ... />` when `hasThumbnail` is true, falling back cleanly to the placeholder icon if absent or on `onError`.
