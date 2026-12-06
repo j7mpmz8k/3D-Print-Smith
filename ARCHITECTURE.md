@@ -274,3 +274,47 @@ interface ImageMeta {
     - Validates inputs (`pixelWidth >= 2`, `pixelHeight >= 2`, `widthMm > 0`, `minThicknessMm > 0`, `maxThicknessMm > minThicknessMm`, `borderWidthMm >= 0`).
 - `client/src/hooks/useImages.ts`:
   - Exports `useImages(projectId: number | null)` returning `{ images, loading, error, uploadImage, refresh }` (resets on `projectId` change, race-guarded, functional `setState`).
+
+---
+
+## 10. API & Client Contracts — AI Settings & AI Generation (Milestone 4)
+
+### AI Settings & Generation REST API (`server/routes/settingsRoutes.ts`, `server/routes/aiRoutes.ts`)
+
+```ts
+interface AiSettingsSummary {     // GET /api/settings/ai → { settings: AiSettingsSummary | null }
+  baseUrl: string;
+  model: string;
+  hasKey: boolean;
+  keyLast4: string | null;        // NEVER return plaintext or ciphertext API key!
+  updatedAt: string;
+}
+
+interface AiTestResult {          // POST /api/settings/ai/test → { result: AiTestResult }
+  ok: true;
+  model: string;
+  latencyMs: number;
+}
+
+interface AiGenerateInput {       // POST /api/projects/:projectId/ai
+  prompt: string;                 // trimmed, 1..4000 chars, no NUL bytes
+  referenceImageIds: number[];    // optional/empty array, unique positive 32-bit ints belonging to project (max 6)
+  geometryImageIds: number[];     // optional/empty array, unique positive 32-bit ints belonging to project (max 10)
+}
+// Response: 201 { version: VersionDetail } (source: 'ai', prompt stored, reference links in version_images role='reference', geometry links derived from scad_code via ScadParser)
+```
+
+| Method & Path | Auth | Request | Response |
+|---|---|---|---|
+| `GET /api/settings/ai` | logged in (`requireAuth`) | — | `200 { settings: AiSettingsSummary \| null }` |
+| `PUT /api/settings/ai` | logged in (`requireAuth`) | `{ baseUrl: string, model: string, apiKey: string }` (trim `baseUrl` & `model`; strip trailing slash on `baseUrl`; validate `http://` or `https://` URL; `model` 1..200 chars; blank `apiKey` keeps existing stored key; non-blank `apiKey` encrypts via AES-256-GCM and stores `keyLast4 = trimmedKey.slice(-4)`) | `200 { settings: AiSettingsSummary }` |
+| `DELETE /api/settings/ai/key` | logged in (`requireAuth`) | — | `200 { settings: AiSettingsSummary \| null }` (clears ciphertext/iv/tag/last4; keeps `baseUrl` & `model` if row exists) |
+| `POST /api/settings/ai/test` | logged in (`requireAuth`) | — | `200 { result: AiTestResult }` (tiny completion call `max_tokens: 16`; 400 if settings unconfigured; 502 on upstream failure; 504 on timeout) |
+| `POST /api/projects/:projectId/ai` | owner (`requireAuth` + `projectModel.getOwned`) | `AiGenerateInput` | `201 { version: VersionDetail }` (400 if AI settings unconfigured or invalid prompt/image IDs; 404 if project missing/not owned; 502 if LLM errors or returns no fenced code block; 504 on timeout) |
+
+**Security & Logging Invariants:**
+- `CryptoService`: AES-256-GCM using 32-byte key parsed from 64-hex-char `ENCRYPTION_KEY` (validates hex length on construction), random 12-byte IV per encrypt, returns `{ ciphertext, iv, tag }` base64 strings; verifies auth tag on decrypt.
+- **API keys are NEVER returned in any response and NEVER logged** (not even on error!). Note: local self-hosted endpoints (like Strata) may work without an API key (`hasKey: false`, omit `Authorization` header when no key is stored).
+- `AiService`: calls `POST ${baseUrl}/chat/completions` using injectable `fetchFn` (defaults to global `fetch`) with `AbortSignal.timeout(timeoutMs)` (from `AI_TIMEOUT_MS`, default `180000`). Extracts the first ```` ```openscad ```` fenced code block (fallback: first generic ```` ``` ```` fenced block).
+- Every `POST /api/projects/:projectId/ai` attempt (both `'success'` and `'error'`) inserts a row into `ai_requests` (`user_id`, `project_id`, `version_id`, `prompt`, `model`, `status`, `raw_response`, `error_message`, `duration_ms`).
+- `createApp(options)` accepts `{ pool, sessionSecret, encryptionKey, aiTimeoutMs, aiFetch }` (with `aiFetch` optional only for tests, or passed explicitly in `index.ts` and `testDatabase.ts` to obey zero speculative optional params!).
