@@ -5,11 +5,29 @@ interface AiGenerateResponse {
   version: VersionDetail;
 }
 
+export type LaserColor = 'red' | 'green' | 'blue' | 'yellow';
+
+export interface AiLaserHighlight {
+  color: LaserColor;
+  minX: number;
+  minY: number;
+  minZ: number;
+  maxX: number;
+  maxY: number;
+  maxZ: number;
+  centerX: number;
+  centerY: number;
+  centerZ: number;
+  pointCount: number;
+}
+
 export interface AiGenerateInput {
   prompt: string;
   referenceImageIds: number[];
   geometryImageIds: number[];
   cadAssetIds: number[];
+  viewportSnapshot: string | null;
+  laserHighlights: AiLaserHighlight[];
 }
 
 export const aiApi = {
@@ -26,6 +44,8 @@ export const aiApi = {
         referenceImageIds: input.referenceImageIds,
         geometryImageIds: input.geometryImageIds,
         cadAssetIds: input.cadAssetIds,
+        viewportSnapshot: input.viewportSnapshot,
+        laserHighlights: input.laserHighlights,
       }),
     });
     return response.version;

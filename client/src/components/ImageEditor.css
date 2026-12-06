@@ -131,16 +131,37 @@
 
 .image-editor-mode-toggle .btn {
   padding: 0.45rem 0.6rem;
-  font-size: 0.88rem;
+  font-size: 0.85rem;
 }
 
-.image-editor-crop-actions {
-  display: flex;
-  gap: 0.5rem;
+.image-editor-swatch-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.45rem;
 }
 
-.image-editor-crop-actions .btn {
-  flex: 1;
+.image-editor-swatch-btn {
+  padding: 0.4rem 0.55rem;
+  font-size: 0.85rem;
+}
+
+.image-editor-swatch {
+  width: 0.85rem;
+  height: 0.85rem;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  flex-shrink: 0;
+}
+
+.image-editor-swatch-black {
+  background: #000000;
+}
+
+.image-editor-swatch-white {
+  background: #ffffff;
+}
+
+.image-editor-crop-apply {
   padding: 0.45rem 0.6rem;
   font-size: 0.88rem;
 }

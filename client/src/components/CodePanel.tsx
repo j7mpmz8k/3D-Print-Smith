@@ -1,14 +1,18 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import CodeMirror from '@uiw/react-codemirror';
 import { getApiErrorMessage } from '../api/httpClient';
+import { extractScadParameters, updateScadParameter } from '../lib/scadParams';
+import CustomizeBar from './CustomizeBar';
 import ErrorBanner from './ErrorBanner';
 import './CodePanel.css';
 
 interface CodePanelProps {
   code: string;
+  resetKey: number;
   readOnly: boolean;
   saveDisabled: boolean;
   onChange: (nextCode: string) => void;
+  onSliderPreview: (nextCode: string) => void;
   onSave: (scadCode: string) => Promise<void>;
 }
 
@@ -85,6 +89,20 @@ export default function CodePanel(props: CodePanelProps) {
     }
   }
 
+  const params = useMemo(() => extractScadParameters(props.code), [props.code]);
+
+  function handleParamChange(name: string, nextValue: number): void {
+    if (props.readOnly || !Number.isFinite(nextValue)) {
+      return;
+    }
+    const nextCode = updateScadParameter(props.code, name, nextValue);
+    if (nextCode === props.code) {
+      return;
+    }
+    props.onChange(nextCode);
+    props.onSliderPreview(nextCode);
+  }
+
   return (
     <section className="code-panel card">
       <header className="code-panel-head">
@@ -115,6 +133,14 @@ export default function CodePanel(props: CodePanelProps) {
         <p className="code-panel-copy-error" role="status">
           {copyError}
         </p>
+      )}
+      {params.length > 0 && (
+        <CustomizeBar
+          params={params}
+          resetKey={props.resetKey}
+          readOnly={props.readOnly}
+          onParamChange={handleParamChange}
+        />
       )}
       <div className="code-panel-editor">
         <CodeMirror

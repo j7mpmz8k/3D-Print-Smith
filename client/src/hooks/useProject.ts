@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { aiApi } from '../api/aiApi';
-import type { AiGenerateInput } from '../api/aiApi';
+import type { AiGenerateInput, AiLaserHighlight } from '../api/aiApi';
 import { ApiError, getApiErrorMessage } from '../api/httpClient';
 import { projectsApi } from '../api/projectsApi';
 import type { ProjectDetail, ProjectPatch } from '../api/projectsApi';
@@ -27,6 +27,8 @@ interface UseProjectValue {
     referenceImageIds: number[],
     geometryImageIds: number[],
     cadAssetIds: number[],
+    viewportSnapshot: string | null,
+    laserHighlights: AiLaserHighlight[],
     signal: AbortSignal,
   ) => Promise<void>;
   updateProject: (patch: ProjectPatch) => Promise<void>;
@@ -132,9 +134,9 @@ export function useProject(projectId: number): UseProjectValue {
     };
   }, [projectId, authLoading, viewerUserId]);
 
-  // Load the code of whichever version is selected; clears the stale one and
-  // any previous error first. Skipped when that version's detail is already in
-  // hand (initial load, fresh save/restore).
+  // Load the code of whichever version is selected while keeping the previous
+  // CodePanel mounted until the fetched version resolves. Skipped when that
+  // version's detail is already in hand (initial load, fresh save/restore).
   useEffect(() => {
     if (selectedVersionId === null) {
       return;
@@ -142,7 +144,6 @@ export function useProject(projectId: number): UseProjectValue {
     if (loadedVersionIdRef.current === selectedVersionId) {
       return;
     }
-    setSelectedVersion(null);
     setError('');
     let cancelled = false;
     versionsApi
@@ -248,6 +249,8 @@ export function useProject(projectId: number): UseProjectValue {
       referenceImageIds: number[],
       geometryImageIds: number[],
       cadAssetIds: number[],
+      viewportSnapshot: string | null,
+      laserHighlights: AiLaserHighlight[],
       signal: AbortSignal,
     ): Promise<void> => {
       const targetProjectId = projectId;
@@ -256,6 +259,8 @@ export function useProject(projectId: number): UseProjectValue {
         referenceImageIds,
         geometryImageIds,
         cadAssetIds,
+        viewportSnapshot,
+        laserHighlights,
       };
       setAiGenerating(true);
       try {

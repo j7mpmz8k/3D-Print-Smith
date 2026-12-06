@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
 import { Link } from 'react-router-dom';
+import type { AiLaserHighlight } from '../api/aiApi';
 import type { CadAssetMeta } from '../api/cadAssetsApi';
 import { ApiError, getApiErrorMessage } from '../api/httpClient';
 import type { ImageMeta } from '../api/imagesApi';
 import { formatCadDimensions, hasCadDimensions } from '../lib/cadConverter';
 import ErrorBanner from './ErrorBanner';
+import { getLaserColorHex, getLaserColorLabel } from './LaserControls';
 import './PromptPanel.css';
 
 type AttachmentRole = 'none' | 'reference' | 'geometry' | 'both';
@@ -20,11 +22,16 @@ interface PromptPanelProps {
   // True when the CodePanel holds unsaved edits that a new version would
   // silently wipe; generating confirms first.
   hasUnsavedCode: boolean;
+  laserHighlights: AiLaserHighlight[];
+  onClearLaserMarks: () => void;
+  captureViewportSnapshot: (includeLaserOverlay: boolean) => string | null;
   onGenerate: (
     prompt: string,
     referenceImageIds: number[],
     geometryImageIds: number[],
     cadAssetIds: number[],
+    viewportSnapshot: string | null,
+    laserHighlights: AiLaserHighlight[],
     signal: AbortSignal,
   ) => Promise<void>;
 }
@@ -79,6 +86,7 @@ export default function PromptPanel(props: PromptPanelProps) {
   const [prompt, setPrompt] = useState('');
   const [roles, setRoles] = useState<Record<number, AttachmentRole>>({});
   const [selectedCadIds, setSelectedCadIds] = useState<number[]>([]);
+  const [includeViewport, setIncludeViewport] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [error, setError] = useState('');
   const [showSettingsLink, setShowSettingsLink] = useState(false);
@@ -96,6 +104,7 @@ export default function PromptPanel(props: PromptPanelProps) {
     setPrompt('');
     setRoles({});
     setSelectedCadIds([]);
+    setIncludeViewport(false);
     setGenerating(false);
     setError('');
     setShowSettingsLink(false);
@@ -238,6 +247,12 @@ export default function PromptPanel(props: PromptPanelProps) {
       }
     }
 
+    const hasLaserMarks = props.laserHighlights.length > 0;
+    const willIncludeViewport = hasLaserMarks || includeViewport;
+    const viewportSnapshot = willIncludeViewport
+      ? props.captureViewportSnapshot(hasLaserMarks)
+      : null;
+
     const targetProjectId = props.projectId;
     const controller = new AbortController();
     abortControllerRef.current = controller;
@@ -252,6 +267,8 @@ export default function PromptPanel(props: PromptPanelProps) {
         referenceImageIds,
         geometryImageIds,
         activeSelectedCadIds,
+        viewportSnapshot,
+        props.laserHighlights,
         controller.signal,
       );
       if (projectIdRef.current !== targetProjectId) {
@@ -262,9 +279,11 @@ export default function PromptPanel(props: PromptPanelProps) {
       setPrompt('');
       setRoles({});
       setSelectedCadIds([]);
+      setIncludeViewport(false);
       setError('');
       setShowSettingsLink(false);
       setNotice('');
+      props.onClearLaserMarks();
     } catch (caught) {
       if (projectIdRef.current !== targetProjectId) {
         return;
@@ -294,6 +313,10 @@ export default function PromptPanel(props: PromptPanelProps) {
   }
 
   const trimmedLength = prompt.trim().length;
+  const hasLaserMarks = props.laserHighlights.length > 0;
+  const willIncludeViewport = hasLaserMarks || includeViewport;
+  const regionCountLabel =
+    props.laserHighlights.length === 1 ? '1 marked region' : `${props.laserHighlights.length} marked regions`;
 
   return (
     <aside className="prompt-panel card" aria-label="AI prompt">
@@ -323,6 +346,51 @@ export default function PromptPanel(props: PromptPanelProps) {
         <span className="prompt-counter muted">
           {prompt.length} / {MAX_PROMPT_LENGTH} characters
         </span>
+      </div>
+
+      {hasLaserMarks && (
+        <div className="prompt-laser-box">
+          <div className="prompt-laser-head">
+            <span className="field-label">{`Laser marks (${regionCountLabel})`}</span>
+            <button
+              type="button"
+              className="btn btn-ghost prompt-laser-clear"
+              disabled={generating}
+              onClick={props.onClearLaserMarks}
+            >
+              Clear marks
+            </button>
+          </div>
+          <div className="prompt-laser-chips">
+            {props.laserHighlights.map((highlight) => (
+              <span key={highlight.color} className="prompt-laser-chip">
+                <span
+                  className="prompt-laser-dot"
+                  style={{ backgroundColor: getLaserColorHex(highlight.color) }}
+                  aria-hidden="true"
+                />
+                <span>{getLaserColorLabel(highlight.color)}</span>
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <div className="prompt-viewport-option">
+        <label className="prompt-viewport-label">
+          <input
+            type="checkbox"
+            checked={willIncludeViewport}
+            disabled={generating || hasLaserMarks}
+            onChange={(event) => setIncludeViewport(event.target.checked)}
+          />
+          <span>Include current 3D view</span>
+        </label>
+        <p className="prompt-attachment-hint muted">
+          {hasLaserMarks
+            ? 'Automatically included with Laser Pointer marks so the AI can see each colored region.'
+            : 'Send a snapshot of the 3D viewport alongside your prompt for vision-capable AI models.'}
+        </p>
       </div>
 
       {props.images.length > 0 && (

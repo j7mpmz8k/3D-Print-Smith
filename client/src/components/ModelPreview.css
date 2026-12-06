@@ -35,6 +35,18 @@
   color: var(--text);
 }
 
+.model-preview-stats {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.28rem 0.55rem;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  color: var(--text-muted);
+}
+
 .model-preview-plate-warning {
   display: inline-flex;
   align-items: center;
@@ -85,6 +97,20 @@
 .model-preview-canvas-wrap {
   position: absolute;
   inset: 0;
+}
+
+.model-preview-laser-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  touch-action: none;
+}
+
+.model-preview-laser-canvas-active {
+  pointer-events: auto;
+  cursor: crosshair;
 }
 
 .model-preview-overlay {

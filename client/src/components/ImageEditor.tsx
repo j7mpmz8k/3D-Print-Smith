@@ -4,7 +4,12 @@ import type { ImageMeta } from '../api/imagesApi';
 import { ApiError, getApiErrorMessage } from '../api/httpClient';
 import { buildDerivedFilename } from '../lib/imageUtils';
 import { ImageCanvasSession } from '../lib/imageCanvasSession';
-import type { CanvasDimensions, CropRect, ImageAdjustments } from '../lib/imageCanvasSession';
+import type {
+  CanvasDimensions,
+  CropRect,
+  DrawBrushColor,
+  ImageAdjustments,
+} from '../lib/imageCanvasSession';
 import ErrorBanner from './ErrorBanner';
 import './ImageEditor.css';
 
@@ -14,7 +19,8 @@ interface ImageEditorProps {
   onClose: () => void;
 }
 
-type EditorToolMode = 'erase' | 'crop';
+type EditorToolMode = 'erase' | 'wand' | 'draw' | 'crop';
+type ActiveStroke = 'none' | 'erase' | 'draw';
 
 interface Point {
   x: number;
@@ -82,6 +88,8 @@ export default function ImageEditor(props: ImageEditorProps) {
   const onClose = props.onClose;
   const [mode, setMode] = useState<EditorToolMode>('erase');
   const [brushSize, setBrushSize] = useState(24);
+  const [wandTolerance, setWandTolerance] = useState(32);
+  const [drawColor, setDrawColor] = useState<DrawBrushColor>('#000000');
   const [adjustments, setAdjustments] = useState<ImageAdjustments>(createDefaultAdjustments);
   const [canUndo, setCanUndo] = useState(false);
   const [dimensions, setDimensions] = useState<CanvasDimensions>({
@@ -95,7 +103,7 @@ export default function ImageEditor(props: ImageEditorProps) {
 
   const sessionRef = useRef<ImageCanvasSession | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const draggingEraseRef = useRef(false);
+  const activeStrokeRef = useRef<ActiveStroke>('none');
   const cropStartRef = useRef<Point | null>(null);
 
   function renderSessionCanvas(): void {
@@ -115,7 +123,7 @@ export default function ImageEditor(props: ImageEditorProps) {
   useEffect(() => {
     let cancelled = false;
     sessionRef.current = null;
-    draggingEraseRef.current = false;
+    activeStrokeRef.current = 'none';
     cropStartRef.current = null;
     setImageLoading(true);
     setError('');
@@ -173,13 +181,14 @@ export default function ImageEditor(props: ImageEditorProps) {
   }, [saving, onClose]);
 
   function handleModeChange(nextMode: EditorToolMode): void {
-    draggingEraseRef.current = false;
+    activeStrokeRef.current = 'none';
     cropStartRef.current = null;
     const session = sessionRef.current;
     if (session !== null) {
       session.endEraseStroke();
+      session.endDrawStroke();
     }
-    if (nextMode === 'erase') {
+    if (nextMode !== 'crop') {
       setCropRect(null);
     }
     setMode(nextMode);
@@ -205,16 +214,35 @@ export default function ImageEditor(props: ImageEditorProps) {
     event.currentTarget.setPointerCapture(event.pointerId);
     const point = toCanvasPoint(event, canvas);
 
-    if (mode === 'erase') {
-      draggingEraseRef.current = true;
-      session.beginEraseStroke(point.x, point.y, brushSize / 2);
-      setCanUndo(session.canUndo());
-      renderSessionCanvas();
-      return;
+    switch (mode) {
+      case 'erase': {
+        activeStrokeRef.current = 'erase';
+        session.beginEraseStroke(point.x, point.y, brushSize / 2);
+        setCanUndo(session.canUndo());
+        renderSessionCanvas();
+        return;
+      }
+      case 'draw': {
+        activeStrokeRef.current = 'draw';
+        session.beginDrawStroke(point.x, point.y, brushSize / 2, drawColor);
+        setCanUndo(session.canUndo());
+        renderSessionCanvas();
+        return;
+      }
+      case 'wand': {
+        const erased = session.magicWandErase(point.x, point.y, wandTolerance);
+        if (erased) {
+          setCanUndo(session.canUndo());
+          renderSessionCanvas();
+        }
+        return;
+      }
+      case 'crop': {
+        cropStartRef.current = point;
+        setCropRect(null);
+        return;
+      }
     }
-
-    cropStartRef.current = point;
-    setCropRect(null);
   }
 
   function handlePointerMove(event: ReactPointerEvent<HTMLCanvasElement>): void {
@@ -225,21 +253,36 @@ export default function ImageEditor(props: ImageEditorProps) {
     }
     const point = toCanvasPoint(event, canvas);
 
-    if (mode === 'erase') {
-      if (!draggingEraseRef.current) {
+    switch (mode) {
+      case 'erase': {
+        if (activeStrokeRef.current !== 'erase') {
+          return;
+        }
+        session.continueEraseStroke(point.x, point.y, brushSize / 2);
+        renderSessionCanvas();
         return;
       }
-      session.continueEraseStroke(point.x, point.y, brushSize / 2);
-      renderSessionCanvas();
-      return;
+      case 'draw': {
+        if (activeStrokeRef.current !== 'draw') {
+          return;
+        }
+        session.continueDrawStroke(point.x, point.y, brushSize / 2, drawColor);
+        renderSessionCanvas();
+        return;
+      }
+      case 'wand': {
+        return;
+      }
+      case 'crop': {
+        const start = cropStartRef.current;
+        if (start === null) {
+          return;
+        }
+        const dims = session.getDimensions();
+        setCropRect(normalizeCropRect(start, point, dims.width, dims.height));
+        return;
+      }
     }
-
-    const start = cropStartRef.current;
-    if (start === null) {
-      return;
-    }
-    const dims = session.getDimensions();
-    setCropRect(normalizeCropRect(start, point, dims.width, dims.height));
   }
 
   function handlePointerUp(event: ReactPointerEvent<HTMLCanvasElement>): void {
@@ -249,27 +292,43 @@ export default function ImageEditor(props: ImageEditorProps) {
       event.currentTarget.releasePointerCapture(event.pointerId);
     }
     if (session === null || canvas === null) {
-      draggingEraseRef.current = false;
+      activeStrokeRef.current = 'none';
       cropStartRef.current = null;
       return;
     }
 
-    if (mode === 'erase') {
-      if (draggingEraseRef.current) {
-        draggingEraseRef.current = false;
-        session.endEraseStroke();
-        setCanUndo(session.canUndo());
-        renderSessionCanvas();
+    switch (mode) {
+      case 'erase': {
+        if (activeStrokeRef.current === 'erase') {
+          activeStrokeRef.current = 'none';
+          session.endEraseStroke();
+          setCanUndo(session.canUndo());
+          renderSessionCanvas();
+        }
+        return;
       }
-      return;
-    }
-
-    const start = cropStartRef.current;
-    cropStartRef.current = null;
-    if (start !== null) {
-      const dims = session.getDimensions();
-      const point = toCanvasPoint(event, canvas);
-      setCropRect(normalizeCropRect(start, point, dims.width, dims.height));
+      case 'draw': {
+        if (activeStrokeRef.current === 'draw') {
+          activeStrokeRef.current = 'none';
+          session.endDrawStroke();
+          setCanUndo(session.canUndo());
+          renderSessionCanvas();
+        }
+        return;
+      }
+      case 'wand': {
+        return;
+      }
+      case 'crop': {
+        const start = cropStartRef.current;
+        cropStartRef.current = null;
+        if (start !== null) {
+          const dims = session.getDimensions();
+          const point = toCanvasPoint(event, canvas);
+          setCropRect(normalizeCropRect(start, point, dims.width, dims.height));
+        }
+        return;
+      }
     }
   }
 
@@ -309,6 +368,8 @@ export default function ImageEditor(props: ImageEditorProps) {
     if (session === null || saving) {
       return;
     }
+    activeStrokeRef.current = 'none';
+    cropStartRef.current = null;
     session.reset();
     setCropRect(null);
     setAdjustments(createDefaultAdjustments());
@@ -416,6 +477,22 @@ export default function ImageEditor(props: ImageEditorProps) {
                 </button>
                 <button
                   type="button"
+                  className={`btn ${mode === 'wand' ? 'btn-primary' : 'btn-ghost'}`}
+                  onClick={() => handleModeChange('wand')}
+                  disabled={saving}
+                >
+                  Bg Remove
+                </button>
+                <button
+                  type="button"
+                  className={`btn ${mode === 'draw' ? 'btn-primary' : 'btn-ghost'}`}
+                  onClick={() => handleModeChange('draw')}
+                  disabled={saving}
+                >
+                  Draw
+                </button>
+                <button
+                  type="button"
                   className={`btn ${mode === 'crop' ? 'btn-primary' : 'btn-ghost'}`}
                   onClick={() => handleModeChange('crop')}
                   disabled={saving}
@@ -425,8 +502,8 @@ export default function ImageEditor(props: ImageEditorProps) {
               </div>
             </div>
 
-            {mode === 'erase' ? (
-              <div className="image-editor-section">
+            <div className="image-editor-section">
+              {(mode === 'erase' || mode === 'draw') && (
                 <label className="field">
                   <span className="image-editor-slider-head">
                     <span className="field-label">Brush size</span>
@@ -442,45 +519,97 @@ export default function ImageEditor(props: ImageEditorProps) {
                     disabled={!hasReadyCanvas || saving}
                   />
                 </label>
-                <button
-                  type="button"
-                  className="btn btn-ghost"
-                  onClick={handleUndo}
-                  disabled={!canUndo || !hasReadyCanvas || saving}
-                >
-                  Undo
-                </button>
+              )}
+
+              {mode === 'erase' && (
                 <p className="field-hint">
                   Erased areas flatten to white in lithophanes (minimum thickness).
                 </p>
-              </div>
-            ) : (
-              <div className="image-editor-section">
-                <p className="field-hint">
-                  {cropRect === null
-                    ? 'Drag a rectangle on the image to crop.'
-                    : `Selection: ${cropRect.width} × ${cropRect.height} px`}
-                </p>
-                <div className="image-editor-crop-actions">
+              )}
+
+              {mode === 'wand' && (
+                <>
+                  <label className="field">
+                    <span className="image-editor-slider-head">
+                      <span className="field-label">Tolerance</span>
+                      <span className="image-editor-readout muted">{wandTolerance}</span>
+                    </span>
+                    <input
+                      className="editor-range"
+                      type="range"
+                      min={5}
+                      max={100}
+                      value={wandTolerance}
+                      onChange={(event) => setWandTolerance(Number(event.target.value))}
+                      disabled={!hasReadyCanvas || saving}
+                    />
+                  </label>
+                  <p className="field-hint">
+                    Click any background region to remove matching pixels.
+                  </p>
+                </>
+              )}
+
+              {mode === 'draw' && (
+                <>
+                  <div className="field">
+                    <span className="field-label">Color</span>
+                    <div className="image-editor-swatch-row" role="group" aria-label="Draw color">
+                      <button
+                        type="button"
+                        className={`btn image-editor-swatch-btn ${drawColor === '#000000' ? 'btn-primary' : 'btn-ghost'}`}
+                        onClick={() => setDrawColor('#000000')}
+                        disabled={!hasReadyCanvas || saving}
+                        aria-pressed={drawColor === '#000000'}
+                      >
+                        <span className="image-editor-swatch image-editor-swatch-black" aria-hidden="true" />
+                        Black
+                      </button>
+                      <button
+                        type="button"
+                        className={`btn image-editor-swatch-btn ${drawColor === '#ffffff' ? 'btn-primary' : 'btn-ghost'}`}
+                        onClick={() => setDrawColor('#ffffff')}
+                        disabled={!hasReadyCanvas || saving}
+                        aria-pressed={drawColor === '#ffffff'}
+                      >
+                        <span className="image-editor-swatch image-editor-swatch-white" aria-hidden="true" />
+                        White
+                      </button>
+                    </div>
+                  </div>
+                  <p className="field-hint">
+                    Draw black or white strokes directly onto the image.
+                  </p>
+                </>
+              )}
+
+              {mode === 'crop' && (
+                <>
+                  <p className="field-hint">
+                    {cropRect === null
+                      ? 'Drag a rectangle on the image to crop.'
+                      : `Selection: ${cropRect.width} × ${cropRect.height} px`}
+                  </p>
                   <button
                     type="button"
-                    className="btn btn-primary"
+                    className="btn btn-primary image-editor-crop-apply"
                     onClick={handleApplyCrop}
                     disabled={cropRect === null || !hasReadyCanvas || saving}
                   >
                     Apply Crop
                   </button>
-                  <button
-                    type="button"
-                    className="btn btn-ghost"
-                    onClick={handleUndo}
-                    disabled={!canUndo || !hasReadyCanvas || saving}
-                  >
-                    Undo
-                  </button>
-                </div>
-              </div>
-            )}
+                </>
+              )}
+
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={handleUndo}
+                disabled={!canUndo || !hasReadyCanvas || saving}
+              >
+                Undo
+              </button>
+            </div>
 
             <div className="image-editor-section">
               <span className="field-label">Adjustments</span>

@@ -297,7 +297,7 @@ export default function ImagePanel(props: ImagePanelProps) {
       {!props.loading && props.images.length === 0 ? (
         <p className="muted image-panel-empty">
           {props.isOwner
-            ? 'No images yet. Upload a photo or sketch to edit or turn into a lithophane.'
+            ? 'No images yet. Upload a photo or sketch to remove backgrounds, erase, draw, crop, or turn into a lithophane.'
             : 'No images in this project.'}
         </p>
       ) : null}

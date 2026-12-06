@@ -1,10 +1,23 @@
 import AiSettingsForm from '../components/AiSettingsForm';
+import AiUsageCard from '../components/AiUsageCard';
 import ErrorBanner from '../components/ErrorBanner';
 import { useAiSettings } from '../hooks/useAiSettings';
 import './SettingsPage.css';
 
 export default function SettingsPage() {
-  const { settings, loading, error, saveSettings, deleteKey, testConnection } = useAiSettings();
+  const {
+    settings,
+    loading,
+    error,
+    saveSettings,
+    deleteKey,
+    testConnection,
+    listModels,
+    usage,
+    usageLoading,
+    usageError,
+    refreshUsage,
+  } = useAiSettings();
 
   if (loading) {
     return <main className="page settings-page"><p className="muted">Loading settings…</p></main>;
@@ -21,8 +34,15 @@ export default function SettingsPage() {
           saveSettings={saveSettings}
           deleteKey={deleteKey}
           testConnection={testConnection}
+          listModels={listModels}
         />
       </section>
+      <AiUsageCard
+        usage={usage}
+        loading={usageLoading}
+        error={usageError}
+        onRefresh={refreshUsage}
+      />
     </main>
   );
 }
