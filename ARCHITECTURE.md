@@ -392,3 +392,67 @@ interface ThumbnailUploadResult { // PUT /api/projects/:projectId/versions/:vers
   - `ExplorePage` (`/explore`, publicly accessible in `App.tsx`) displays search input, 20-per-page pagination, and cards with thumbnail (or placeholder icon), title, owner username, and remix count.
   - `ProjectHeader` uses `PublishToggle` (for owner) and `RemixButton` (for logged-in viewers on public projects, remixing `selectedVersionId` and navigating to `/projects/<newProjectId>`), plus displays the remix attribution line (`Remixed from <title> by <owner>` link when `available`, or `"Remixed from a deleted project"` when `deleted`).
   - `ProjectCard` and `VersionTimeline` render `<img src={getVersionThumbnailUrl(versionId)} ... />` when `hasThumbnail` is true, falling back cleanly to the placeholder icon if absent or on `onError`.
+
+---
+
+## 12. API & Client Contracts — Multi-Format CAD Upload & STL Conversion (Milestone 7)
+
+### Supported Formats (Verified in Milestone 7 Spike)
+- **B-Rep CAD → Binary STL** (via lazy `occt-import-js@0.0.23` Web Worker, `{ linearUnit: 'millimeter' }`): `.step`, `.stp`, `.iges`, `.igs`, `.brep` → stored as canonical `cad_<id>.stl`.
+- **3D Meshes → Binary STL** (via bundled `three@0.169.0` loaders + `STLExporter({ binary: true })`): `.stl` (binary & ASCII), `.obj`, `.ply`, `.glb`, `.gltf` + main-thread `DOMParser` loaders `.3mf`, `.amf`, `.dae` → stored as canonical `cad_<id>.stl`. Optional client-side scale (`1x mm`, `25.4x in→mm`, `1000x m→mm`) & `Y-up → Z-up` conversion.
+- **Native OpenSCAD 3D/2D/Source:** `.off` (stored as `cad_<id>.off`), `.svg` (stored as `cad_<id>.svg`, `linear_extrude` + `dpi = 96`), `.dxf` (stored as `cad_<id>.dxf`, `linear_extrude`), `.scad` (direct UTF-8 OpenSCAD source import as a new `'cad_import'` version).
+- **Direct STL Converter:** Any 3D mesh/B-Rep upload can be downloaded directly as a normalized binary `.stl` immediately in the browser (no server round-trip required for download-only conversion).
+
+### Database Migration (`server/migrations/003_cad_assets.sql`)
+- `cad_assets`: `cad_asset_id serial PRIMARY KEY`, `project_id integer NOT NULL REFERENCES projects(project_id) ON DELETE CASCADE`, `original_filename text NOT NULL`, `source_format text NOT NULL`, `stored_format text NOT NULL CHECK (stored_format IN ('stl', 'svg', 'dxf', 'off'))`, `mime_type text NOT NULL`, `triangle_count integer NOT NULL`, `bbox_min_x/y/z`, `bbox_max_x/y/z`, `size_x/y/z` `double precision NOT NULL`, `data bytea NOT NULL`, `created_at timestamptz NOT NULL DEFAULT now()`.
+- `version_cad_assets`: `(version_id integer NOT NULL REFERENCES versions(version_id) ON DELETE CASCADE, cad_asset_id integer NOT NULL REFERENCES cad_assets(cad_asset_id), PRIMARY KEY (version_id, cad_asset_id))` (`NO ACTION` default on `cad_asset_id`, mirroring `version_images`).
+- Indexes: `idx_cad_assets_project ON cad_assets (project_id)`, `idx_version_cad_assets_asset ON version_cad_assets (cad_asset_id)`.
+- Extend `versions.source` CHECK constraint to include `'cad_import'`.
+
+### CAD Asset REST API (`server/routes/cadAssetRoutes.ts`, `server/app.ts`)
+
+```ts
+type CadStoredFormat = 'stl' | 'svg' | 'dxf' | 'off';
+
+interface CadAssetMeta {
+  cadAssetId: number;
+  projectId: number;
+  filename: string;             // e.g. 'cad_42.stl'
+  originalFilename: string;
+  sourceFormat: string;         // e.g. 'step', 'obj', 'stl', 'svg'
+  storedFormat: CadStoredFormat;
+  triangleCount: number;        // 0 for 2D svg/dxf
+  sizeX: number;
+  sizeY: number;
+  sizeZ: number;
+  bboxMinX: number;
+  bboxMinY: number;
+  bboxMinZ: number;
+  bboxMaxX: number;
+  bboxMaxY: number;
+  bboxMaxZ: number;
+  byteLength: number;
+  createdAt: string;
+}
+
+interface VersionCadAssetLink {
+  cadAssetId: number;
+  filename: string;
+  storedFormat: CadStoredFormat;
+}
+```
+
+| Method & Path | Auth | Request | Response |
+|---|---|---|---|
+| `GET /api/projects/:projectId/cad-assets` | viewer (owner or public; private non-owner → `404`) | — | `200 { cadAssets: CadAssetMeta[] }` (newest first, no binary bytes) |
+| `POST /api/projects/:projectId/cad-assets` | owner (`requireAuth` + pre-multer `verifyCadUploadTarget`) | `multipart/form-data` field `file` (≤ 25 MB, `storedFormat`: `'stl' \| 'svg' \| 'dxf' \| 'off'`, `sourceFormat`: validated extension string) | `201 { cadAsset: CadAssetMeta }` (server validates binary STL/SVG/DXF/OFF and recomputes exact `triangleCount` + bounding box server-side; >25 MB → `413`, invalid → `400`) |
+| `GET /api/cad-assets/:cadAssetId` | viewer of its project (checks viewability BEFORE loading `data`; private non-owner → uniform `404 { error: 'CAD asset not found' }`) | — | `200` raw bytes (`Content-Type: application/octet-stream`, `Content-Disposition: attachment; filename="cad_<id>.<ext>"`, `X-Content-Type-Options: nosniff`, `Cache-Control: private, max-age=60`) |
+
+**Integrity, Security, Remix & AI Contracts:**
+- **Binary asset exception update:** `GET /api/cad-assets/:cadAssetId` joins `GET /api/images/:imageId` and `GET /api/versions/:versionId/thumbnail` as the third raw-byte GET endpoint (always served as `application/octet-stream` + `attachment` + `nosniff` so SVGs can never execute in a browser tab).
+- **SVG security (`server/services/cadValidation.ts`):** Reject `<script`, `javascript:`, `<foreignObject`, and inline `on[a-z]+\s*=` handlers; validate UTF-8 + `<svg` root element.
+- **STL server-side validation:** Verify `byteLength >= 84`, `1 <= triangleCount <= 500000`, `84 + triangleCount * 50 === byteLength`, finite float32 vertices, recompute `bboxMin/Max/size` server-side.
+- **Version derivation (`ScadParser` + `VersionModel`):** `ScadParser.extractGeometryCadAssets(scadCode)` extracts comment-masked, path-anchored `cad_([1-9]\d*)\.(stl|svg|dxf|off)` refs; `VersionModel` verifies each referenced `cadAssetId` belongs to `projectId` AND matches `stored_format`, inserts `version_cad_assets` links, and returns `cadAssets: VersionCadAssetLink[]` on `VersionDetail`. `POST /api/projects/:projectId/versions` accepts `source: 'cad_import'`.
+- **Remix (`ProjectModel.remix`):** Copies all `cad_assets` linked via `version_cad_assets` to the new private project, rewrites `cad_<oldId>.<ext>` → `cad_<newId>.<ext>` via `ScadParser.rewriteCadAssetIds`, and links them on remix version 1.
+- **AI Generation (`POST /api/projects/:projectId/ai`):** Accepts optional `cadAssetIds?: number[]` (max 6, project-owned); `AiService` lists available `cad_<id>.<ext>` filenames with exact `sizeX × sizeY × sizeZ mm`, `bbox`, and `triangleCount` in the user message so AI can perform accurate Manifold CSG edits; hallucinated `cad_<id>.<ext>` references convert to `502 UpstreamError` + `ai_requests` error log.
+- **Browser Rendering (`openScadRenderer.ts` + `openscadWorker.ts`):** Prefetch `cad_<id>.<ext>` via `GET /api/cad-assets/:cadAssetId` alongside `img_<id>.png` and mount both in WASM virtual FS (`FS.writeFile('/' + filename, bytes)`).

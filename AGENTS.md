@@ -103,6 +103,8 @@ Every change must pass these commands from the repo root:
 9. **`ProjectPage.tsx` line ceiling:** `ProjectPage.tsx` is at the 100-line ceiling. Extract helpers or subcomponents into `client/src/components/` rather than growing `ProjectPage.tsx` past 100 lines.
 10. **No `backdrop-filter` over the WebGL canvas:** `backdrop-filter: blur(...)` on modals layered over the continuously rendering R3F WebGL canvas freezes software-composited browsers (7–10 s per interaction). Use a plain translucent `--modal-backdrop` color instead.
 11. **R3F `<Canvas>` inside flex viewports:** Placing `@react-three/fiber` `<Canvas>` directly inside a flex container that only sets `min-height` collapses the canvas to its 150 px intrinsic height and can widen CSS Grid tracks on resize. Wrap `<Canvas>` in a `position: absolute; inset: 0` container inside the `position: relative` viewport.
+12. **`occt-import-js` Vite bundling (verified in Milestone 7 spike):** Do **NOT** add `occt-import-js` to `vite.config.ts` `optimizeDeps.exclude` — unlike ESM `@lofcz/openscad-wasm`, `occt-import-js` is CJS/UMD and needs Vite dev pre-bundling. Load its WASM via `import occtWasmUrl from 'occt-import-js/dist/occt-import-js.wasm?url'` + `locateFile` inside a lazy ES Web Worker (`client/src/workers/occtImportWorker.ts`), and note `mesh.attributes.position.array` / `index.array` are plain JS `Array<number>`s.
+13. **Three.js `DOMParser` loaders & `ArrayBuffer` strict types:** `ThreeMFLoader`, `AMFLoader`, and `ColladaLoader` call `new DOMParser()` and must run on the main thread (not in Web Workers). Copy `DataView` / `Uint8Array` views into a fresh `Uint8Array(byteLength).buffer` when passing to `STLLoader.parse` under strict TS (`ArrayBuffer | SharedArrayBuffer`).
 
 ---
 
