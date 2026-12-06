@@ -6,7 +6,7 @@
   align-items: center;
   justify-content: center;
   padding: 1.25rem;
-  background: rgba(45, 40, 34, 0.56);
+  background: var(--modal-backdrop);
   backdrop-filter: blur(2px);
 }
 
@@ -61,7 +61,7 @@
   object-fit: contain;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
-  background: #ffffff;
+  background: var(--surface);
   flex-shrink: 0;
 }
 

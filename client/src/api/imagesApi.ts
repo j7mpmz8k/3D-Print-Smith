@@ -2,6 +2,14 @@ import { requestJson } from './httpClient';
 
 type ImageMimeType = 'image/png' | 'image/jpeg' | 'image/webp';
 
+interface ImageListResponse {
+  images: ImageMeta[];
+}
+
+interface ImageResponse {
+  image: ImageMeta;
+}
+
 export interface ImageMeta {
   imageId: number;
   projectId: number;
@@ -12,14 +20,6 @@ export interface ImageMeta {
   height: number;
   url: string;
   createdAt: string;
-}
-
-interface ImageListResponse {
-  images: ImageMeta[];
-}
-
-interface ImageResponse {
-  image: ImageMeta;
 }
 
 export const imagesApi = {

@@ -5,7 +5,8 @@ import type { ImageMeta } from '../api/imagesApi';
 import type { VersionDetail } from '../api/versionsApi';
 import { useImages } from '../hooks/useImages';
 import type { VersionSaveSource } from '../hooks/useProject';
-import { downscaleImageFile } from '../lib/imageUtils';
+import { buildUploadFilename, downscaleImageFile } from '../lib/imageUtils';
+import { replaceGeometryImageId } from '../lib/scadImageRefs';
 import ErrorBanner from './ErrorBanner';
 import ImageEditor from './ImageEditor';
 import LithophaneForm from './LithophaneForm';
@@ -14,6 +15,13 @@ import './ImagePanel.css';
 interface ImagePanelProps {
   projectId: number;
   isOwner: boolean;
+  // True only when the owner is viewing the latest version: "Use in model"
+  // and lithophane saves create versions, so they must not run against a
+  // historical preview.
+  editingEnabled: boolean;
+  // True when the CodePanel holds unsaved edits that a new version would
+  // silently wipe; destructive image actions confirm first.
+  hasUnsavedCode: boolean;
   currentVersion: VersionDetail;
   onSaveVersion: (
     scadCode: string,
@@ -22,84 +30,46 @@ interface ImagePanelProps {
   ) => Promise<void>;
 }
 
-interface ScadRewriteResult {
-  scadCode: string;
-  replacedCount: number;
-}
-
-const IMAGE_REF_PATTERN = /(?<![a-zA-Z0-9_./-])img_([1-9]\d*)\.png(?![a-zA-Z0-9_.-])/g;
-const MAX_IMAGE_ID = 2147483647;
 const MAX_UPLOAD_LONG_SIDE = 1024;
 
-// Same-length comment masking matching ScadParser so commented-out references
-// are never rewritten and indices stay aligned with the original scadCode.
-function maskComments(scadCode: string): string {
-  const chars = scadCode.split('');
-  let index = 0;
-  while (index < chars.length) {
-    const char = chars[index];
-    const next = index + 1 < chars.length ? chars[index + 1] : '';
-    if (char === '/' && next === '/') {
-      while (index < chars.length && chars[index] !== '\n') {
-        chars[index] = ' ';
-        index += 1;
-      }
-    } else if (char === '/' && next === '*') {
-      chars[index] = ' ';
-      chars[index + 1] = ' ';
-      index += 2;
-      while (index < chars.length) {
-        if (chars[index] === '*' && index + 1 < chars.length && chars[index + 1] === '/') {
-          chars[index] = ' ';
-          chars[index + 1] = ' ';
-          index += 2;
-          break;
-        }
-        if (chars[index] !== '\n') {
-          chars[index] = ' ';
-        }
-        index += 1;
-      }
-    } else if (char === '"') {
-      index += 1;
-      while (index < chars.length && chars[index] !== '"') {
-        if (chars[index] === '\\') {
-          index += 1;
-        }
-        index += 1;
-      }
-      index += 1;
-    } else {
-      index += 1;
+function findRootAncestorId(image: ImageMeta, imageById: Map<number, ImageMeta>): number {
+  const visited = new Set<number>();
+  visited.add(image.imageId);
+  let rootId = image.imageId;
+  let cursorId = image.derivedFromImageId;
+  while (cursorId !== null && !visited.has(cursorId)) {
+    visited.add(cursorId);
+    rootId = cursorId;
+    const parent = imageById.get(cursorId);
+    if (parent === undefined) {
+      break;
     }
+    cursorId = parent.derivedFromImageId;
   }
-  return chars.join('');
+  return rootId;
 }
 
-function replaceGeometryImageId(
-  scadCode: string,
-  oldImageId: number,
-  newImageId: number,
-): ScadRewriteResult {
-  const masked = maskComments(scadCode);
-  let rewritten = '';
-  let copiedUpTo = 0;
-  let replacedCount = 0;
-
-  for (const match of masked.matchAll(IMAGE_REF_PATTERN)) {
-    const matchedId = Number(match[1]);
-    if (matchedId > MAX_IMAGE_ID || matchedId !== oldImageId) {
+function findSiblingGeometryId(
+  rootId: number,
+  imageById: Map<number, ImageMeta>,
+  geometryImageIds: Set<number>,
+): number | null {
+  let matchedId: number | null = null;
+  for (const geometryImageId of geometryImageIds) {
+    const geometryImage = imageById.get(geometryImageId);
+    if (geometryImage === undefined) {
       continue;
     }
-    const matchIndex = match.index;
-    rewritten += scadCode.slice(copiedUpTo, matchIndex);
-    rewritten += `img_${newImageId}.png`;
-    copiedUpTo = matchIndex + match[0].length;
-    replacedCount += 1;
+    if (findRootAncestorId(geometryImage, imageById) !== rootId) {
+      continue;
+    }
+    if (matchedId !== null) {
+      // Several geometry images share this root — ambiguous replacement.
+      return null;
+    }
+    matchedId = geometryImageId;
   }
-
-  rewritten += scadCode.slice(copiedUpTo);
-  return { scadCode: rewritten, replacedCount };
+  return matchedId;
 }
 
 function findGeometryAncestorId(
@@ -107,22 +77,34 @@ function findGeometryAncestorId(
   imageById: Map<number, ImageMeta>,
   geometryImageIds: Set<number>,
 ): number | null {
+  // The image itself already feeds the model: replacing anything would
+  // duplicate or self-clobber its own reference.
+  if (geometryImageIds.has(image.imageId)) {
+    return null;
+  }
+
+  // 1) Direct ancestors first: parent, grandparent, ... .
   const visited = new Set<number>();
   visited.add(image.imageId);
   let cursorId = image.derivedFromImageId;
-
+  let rootId = image.imageId;
   while (cursorId !== null && !visited.has(cursorId)) {
     if (geometryImageIds.has(cursorId)) {
       return cursorId;
     }
     visited.add(cursorId);
+    rootId = cursorId;
     const parent = imageById.get(cursorId);
     if (parent === undefined) {
-      return null;
+      break;
     }
     cursorId = parent.derivedFromImageId;
   }
-  return null;
+
+  // 2) No ancestor is the active geometry: fall back to a UNIQUE geometry
+  // image sharing the same root, so sibling derivations (e.g. a second edit
+  // of the image the lithophane came from) still offer "Use in model".
+  return findSiblingGeometryId(rootId, imageById, geometryImageIds);
 }
 
 function formatActionError(caught: unknown, fallback: string): string {
@@ -135,9 +117,19 @@ function formatActionError(caught: unknown, fallback: string): string {
   return fallback;
 }
 
+function confirmDiscardsUnsavedEdits(action: string): boolean {
+  return window.confirm(
+    `${action} will create a new version and discard your unsaved code edits. Continue?`,
+  );
+}
+
 export default function ImagePanel(props: ImagePanelProps) {
   const imagesState = useImages(props.projectId);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  // Latest projectId; async handlers compare against it so a downscale that
+  // outlives a project switch never uploads into the wrong project.
+  const projectIdRef = useRef<number>(props.projectId);
+  projectIdRef.current = props.projectId;
   const [uploading, setUploading] = useState(false);
   const [applyingImageId, setApplyingImageId] = useState<number | null>(null);
   const [actionError, setActionError] = useState('');
@@ -179,16 +171,21 @@ export default function ImagePanel(props: ImagePanelProps) {
       return;
     }
 
+    const targetProjectId = props.projectId;
     setActionError('');
     setUploading(true);
     try {
       const scaledBlob = await downscaleImageFile(file, MAX_UPLOAD_LONG_SIDE);
-      const filename = file.name.trim().length > 0 ? file.name.trim() : 'upload.png';
-      await imagesState.uploadImage(scaledBlob, filename, null);
+      if (projectIdRef.current !== targetProjectId) {
+        return;
+      }
+      await imagesState.uploadImage(scaledBlob, buildUploadFilename(file.name), null);
     } catch (caught) {
       setActionError(formatActionError(caught, 'Unable to upload image.'));
     } finally {
-      setUploading(false);
+      if (projectIdRef.current === targetProjectId) {
+        setUploading(false);
+      }
     }
   }
 
@@ -200,14 +197,29 @@ export default function ImagePanel(props: ImagePanelProps) {
     await imagesState.uploadImage(blob, filename, derivedFromImageId);
   }
 
+  function handleLithophaneClick(image: ImageMeta): void {
+    if (applyingImageId !== null) {
+      return;
+    }
+    if (props.hasUnsavedCode && !confirmDiscardsUnsavedEdits('Generating a lithophane')) {
+      return;
+    }
+    setLithophaneImage(image);
+  }
+
   async function handleUseInModel(image: ImageMeta, ancestorId: number): Promise<void> {
     if (applyingImageId !== null) {
+      return;
+    }
+    if (props.hasUnsavedCode && !confirmDiscardsUnsavedEdits('Updating the model image')) {
       return;
     }
     const rewritten = replaceGeometryImageId(
       props.currentVersion.scadCode,
       ancestorId,
       image.imageId,
+      image.width,
+      image.height,
     );
     if (rewritten.replacedCount === 0) {
       setActionError(`Could not find img_${ancestorId}.png in the current model code.`);
@@ -314,8 +326,13 @@ export default function ImagePanel(props: ImagePanelProps) {
                     <button
                       type="button"
                       className="btn btn-ghost image-action-btn"
-                      onClick={() => setLithophaneImage(image)}
-                      disabled={applyingImageId !== null}
+                      onClick={() => handleLithophaneClick(image)}
+                      disabled={!props.editingEnabled || applyingImageId !== null}
+                      title={
+                        props.editingEnabled
+                          ? undefined
+                          : 'Switch to the latest version to generate a lithophane'
+                      }
                     >
                       Lithophane
                     </button>
@@ -324,7 +341,12 @@ export default function ImagePanel(props: ImagePanelProps) {
                         type="button"
                         className="btn btn-primary image-action-btn image-use-btn"
                         onClick={() => handleUseInModel(image, ancestorId)}
-                        disabled={applyingImageId !== null}
+                        disabled={!props.editingEnabled || applyingImageId !== null}
+                        title={
+                          props.editingEnabled
+                            ? undefined
+                            : 'Switch to the latest version to update the model'
+                        }
                       >
                         {isApplying ? 'Applying…' : 'Use in model'}
                       </button>
@@ -345,7 +367,7 @@ export default function ImagePanel(props: ImagePanelProps) {
         />
       )}
 
-      {props.isOwner && lithophaneImage !== null && (
+      {props.isOwner && props.editingEnabled && lithophaneImage !== null && (
         <LithophaneForm
           image={lithophaneImage}
           onUploadImage={imagesState.uploadImage}

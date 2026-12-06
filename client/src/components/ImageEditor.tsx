@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import type { ImageMeta } from '../api/imagesApi';
 import { ApiError, getApiErrorMessage } from '../api/httpClient';
+import { buildDerivedFilename } from '../lib/imageUtils';
 import { ImageCanvasSession } from '../lib/imageCanvasSession';
 import type { CanvasDimensions, CropRect, ImageAdjustments } from '../lib/imageCanvasSession';
 import ErrorBanner from './ErrorBanner';
@@ -44,14 +45,6 @@ function formatEditorError(caught: unknown, fallback: string): string {
     return caught.message;
   }
   return fallback;
-}
-
-function buildEditedFilename(originalFilename: string): string {
-  const trimmed = originalFilename.trim();
-  const dotIndex = trimmed.lastIndexOf('.');
-  const stem = dotIndex > 0 ? trimmed.slice(0, dotIndex) : trimmed;
-  const safeStem = stem.length > 0 ? stem : 'image';
-  return `${safeStem}-edited.png`;
 }
 
 function toCanvasPoint(event: ReactPointerEvent<HTMLCanvasElement>, canvas: HTMLCanvasElement): Point {
@@ -334,7 +327,7 @@ export default function ImageEditor(props: ImageEditorProps) {
     setError('');
     try {
       const pngBlob = await session.exportPngBlob();
-      const filename = buildEditedFilename(props.image.originalFilename);
+      const filename = buildDerivedFilename(props.image.originalFilename, '-edited');
       await props.onSaveNewImage(pngBlob, filename, props.image.imageId);
       onClose();
     } catch (caught) {

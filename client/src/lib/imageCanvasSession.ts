@@ -5,25 +5,6 @@
 // the composite to whatever backing store the target canvas already has.
 // Zero React imports.
 
-export interface ImageAdjustments {
-  brightness: number;
-  contrast: number;
-  invert: boolean;
-  grayscale: boolean;
-}
-
-export interface CropRect {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
-
-export interface CanvasDimensions {
-  width: number;
-  height: number;
-}
-
 interface Point {
   x: number;
   y: number;
@@ -127,6 +108,25 @@ function assertAdjustments(adjustments: ImageAdjustments): void {
   if (typeof adjustments.grayscale !== 'boolean') {
     throw new Error('grayscale must be a boolean');
   }
+}
+
+export interface ImageAdjustments {
+  brightness: number;
+  contrast: number;
+  invert: boolean;
+  grayscale: boolean;
+}
+
+export interface CropRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface CanvasDimensions {
+  width: number;
+  height: number;
 }
 
 /**

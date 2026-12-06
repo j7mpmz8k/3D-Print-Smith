@@ -56,6 +56,8 @@ export default function ProjectPage() {
   const project = workspace.project;
   const latestVersionId = project.latestVersion.versionId;
   const editingEnabled = project.isOwner && workspace.selectedVersionId === latestVersionId;
+  const selectedVersionCode = selectedVersion === null ? '' : selectedVersion.scadCode;
+  const hasUnsavedCode = draftCode !== selectedVersionCode;
   const saveDisabled = !editingEnabled || selectedVersion === null || draftCode === selectedVersion.scadCode;
   const previewCode = previewVersion === null ? '' : previewVersion.scadCode;
   const downloadName = buildDownloadFileName(project.title, previewVersion === null ? 0 : previewVersion.versionNumber);
@@ -66,8 +68,12 @@ export default function ProjectPage() {
       {workspace.error.length > 0 && <ErrorBanner message={workspace.error} />}
       <div className="project-layout">
         <ImagePanel
-          projectId={project.projectId} isOwner={project.isOwner}
-          currentVersion={project.latestVersion} onSaveVersion={workspace.saveVersion}
+          projectId={project.projectId}
+          isOwner={project.isOwner}
+          editingEnabled={editingEnabled}
+          hasUnsavedCode={hasUnsavedCode}
+          currentVersion={project.latestVersion}
+          onSaveVersion={workspace.saveVersion}
         />
         <section className="preview-pane card" aria-label="3D preview">
           <ModelPreview scadCode={previewCode} downloadFileName={downloadName} />
