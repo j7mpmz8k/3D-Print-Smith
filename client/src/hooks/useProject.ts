@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { aiApi } from '../api/aiApi';
+import type { AiGenerateInput } from '../api/aiApi';
 import { ApiError, getApiErrorMessage } from '../api/httpClient';
 import { projectsApi } from '../api/projectsApi';
 import type { ProjectDetail, ProjectPatch } from '../api/projectsApi';
@@ -19,6 +21,12 @@ interface UseProjectValue {
   saveVersion: (scadCode: string, source: VersionSaveSource, prompt: string | null) => Promise<void>;
   saveManualVersion: (scadCode: string) => Promise<void>;
   restoreVersion: (versionId: number) => Promise<void>;
+  generateAiVersion: (
+    prompt: string,
+    referenceImageIds: number[],
+    geometryImageIds: number[],
+    signal: AbortSignal,
+  ) => Promise<void>;
   updateProject: (patch: ProjectPatch) => Promise<void>;
 }
 
@@ -204,6 +212,23 @@ export function useProject(projectId: number): UseProjectValue {
     [projectId, applyCreatedVersion],
   );
 
+  const generateAiVersion = useCallback(
+    async (
+      prompt: string,
+      referenceImageIds: number[],
+      geometryImageIds: number[],
+      signal: AbortSignal,
+    ): Promise<void> => {
+      const input: AiGenerateInput = { prompt, referenceImageIds, geometryImageIds };
+      const created = await aiApi.generateScad(projectId, input, signal);
+      if (projectIdRef.current !== projectId) {
+        return;
+      }
+      applyCreatedVersion(created);
+    },
+    [projectId, applyCreatedVersion],
+  );
+
   const updateProject = useCallback(
     async (patch: ProjectPatch): Promise<void> => {
       const updated = await projectsApi.updateProject(projectId, patch);
@@ -229,6 +254,7 @@ export function useProject(projectId: number): UseProjectValue {
     saveVersion,
     saveManualVersion,
     restoreVersion,
+    generateAiVersion,
     updateProject,
   };
 }

@@ -16,6 +16,13 @@
   min-height: 540px;
 }
 
+.project-right-column {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+  min-width: 0;
+}
+
 .preview-pane .model-preview {
   flex: 1;
   min-height: 0;
@@ -50,6 +57,7 @@
   }
 
   .image-panel,
+  .prompt-panel,
   .version-timeline {
     max-height: none;
   }
