@@ -7,7 +7,6 @@
   justify-content: center;
   padding: 1.25rem;
   background: var(--modal-backdrop);
-  backdrop-filter: blur(2px);
 }
 
 .lithophane-modal {

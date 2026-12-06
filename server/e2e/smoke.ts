@@ -1,13 +1,75 @@
 import assert from 'node:assert/strict';
-import type http from 'node:http';
+import { readFile } from 'node:fs/promises';
+import http from 'node:http';
 import path from 'node:path';
-import { chromium, type Browser, type BrowserContext, type Locator, type Page, type Response } from 'playwright';
+import { chromium, type Browser, type BrowserContext, type ConsoleMessage, type Locator, type Page, type Response } from 'playwright';
 import { createServer, type ViteDevServer } from 'vite';
 import { createTestApp, resetDatabase, setupTestDatabase } from '../tests/testDatabase';
 
-const RENDER_TIMEOUT_MS = 60000;
+// Full-workflow browser E2E suite: real Express + Vite + headless Chromium
+// (software WebGL) against TEST_DATABASE_URL, plus an in-process mock
+// OpenAI-compatible server so AI Settings and AI generation run offline.
+
+const RENDER_TIMEOUT_MS = 90000;
 const STEP_TIMEOUT_MS = 15000;
 const PNG_MAGIC_BYTES = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+const DESKTOP_VIEWPORT = { width: 1280, height: 800 };
+const NARROW_VIEWPORT = { width: 390, height: 844 };
+
+const PASSWORD = 'password123';
+const PROJECT_TITLE = 'E2E Demo Bracket';
+const STARTER_DIMENSIONS = '10.0 × 10.0 × 10.0 mm';
+const MANUAL_CODE = 'cube([20, 15, 10]);';
+const MANUAL_DIMENSIONS = '20.0 × 15.0 × 10.0 mm';
+
+const UPLOAD_FILENAME = 'e2e-contrast.png';
+const EDITED_FILENAME = 'e2e-contrast-edited.png';
+const LITHOPHANE_FILENAME = 'e2e-contrast-edited-lithophane.png';
+const UPLOAD_WIDTH_PX = 160;
+const UPLOAD_HEIGHT_PX = 100;
+const LITHOPHANE_WIDTH_MM = 40;
+const LITHOPHANE_MAX_THICKNESS_MM = 3;
+
+const MOCK_MODEL = 'printsmith-e2e-mock';
+const MOCK_API_KEY = 'sk-e2e-test-key-9876';
+const GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/openai';
+const AI_PROMPT = 'Make a 25mm tall cylinder';
+const AI_DIMENSIONS = '20.0 × 20.0 × 25.0 mm';
+const MOCK_CYLINDER_SCAD = [
+  '// Mock AI output: a 25 mm tall cylinder with a 20 mm diameter',
+  'height = 25; // mm',
+  'radius = 10; // mm',
+  'cylinder(h = height, r = radius, $fn = 64);',
+].join('\n');
+
+interface MockContentPart {
+  type: string;
+  text: string | undefined;
+  image_url: { url: string } | undefined;
+}
+
+interface MockChatMessage {
+  role: string;
+  content: string | MockContentPart[];
+}
+
+interface MockChatRequestBody {
+  model: string;
+  max_tokens: number | undefined;
+  messages: MockChatMessage[];
+}
+
+interface RecordedLlmRequest {
+  authorization: string | null;
+  body: MockChatRequestBody;
+}
+
+interface AuditTarget {
+  label: string;
+  page: Page;
+  path: string;
+  waitUntilReady: () => Promise<void>;
+}
 
 class FailureTracker {
   private failures: string[] = [];
@@ -30,6 +92,7 @@ class FailureTracker {
 
   async run<T>(stepName: string, action: () => Promise<T>): Promise<T> {
     this.throwIfFailed();
+    const startedAt = Date.now();
     let activeReject: ((err: Error) => void) | null = null;
     const failurePromise = new Promise<never>((_resolve, reject) => {
       activeReject = reject;
@@ -38,8 +101,10 @@ class FailureTracker {
     try {
       const result = await Promise.race([action(), failurePromise]);
       this.throwIfFailed();
+      console.log(`  ✓ ${stepName} (${Date.now() - startedAt} ms)`);
       return result;
     } catch (caught) {
+      console.error(`  ✗ ${stepName}`);
       if (this.failures.length > 0) {
         throw new Error(`${stepName}: ${this.failures.join('; ')}`);
       }
@@ -58,9 +123,107 @@ class FailureTracker {
   }
 }
 
+function sendJson(res: http.ServerResponse, status: number, payload: object): void {
+  res.writeHead(status, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify(payload));
+}
+
+async function closeHttpServer(server: http.Server): Promise<void> {
+  server.closeAllConnections();
+  await new Promise<void>((resolve, reject) => {
+    server.close((err) => {
+      if (err !== undefined) {
+        reject(err);
+        return;
+      }
+      resolve();
+    });
+  });
+}
+
+async function listenOnEphemeralPort(server: http.Server): Promise<number> {
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      resolve();
+    });
+  });
+  const address = server.address();
+  if (address === null || typeof address === 'string') {
+    throw new Error('Failed to obtain an ephemeral server port');
+  }
+  return address.port;
+}
+
+// Minimal OpenAI-compatible /chat/completions endpoint. Test Connection
+// requests (max_tokens set) get "OK"; generation requests get a fenced
+// OpenSCAD cylinder. Every request is recorded for assertions.
+class MockLlmServer {
+  private server: http.Server;
+  private port = 0;
+  private requests: RecordedLlmRequest[] = [];
+
+  constructor() {
+    this.server = http.createServer((req, res) => {
+      this.handleRequest(req, res);
+    });
+  }
+
+  async start(): Promise<void> {
+    this.port = await listenOnEphemeralPort(this.server);
+  }
+
+  baseUrl(): string {
+    return `http://127.0.0.1:${this.port}/v1`;
+  }
+
+  takeRequests(): RecordedLlmRequest[] {
+    const taken = this.requests;
+    this.requests = [];
+    return taken;
+  }
+
+  async stop(): Promise<void> {
+    await closeHttpServer(this.server);
+  }
+
+  private handleRequest(req: http.IncomingMessage, res: http.ServerResponse): void {
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk: Buffer) => {
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (req.method !== 'POST' || req.url !== '/v1/chat/completions') {
+        sendJson(res, 404, { error: { message: `Unexpected mock route ${String(req.method)} ${String(req.url)}` } });
+        return;
+      }
+      const body: MockChatRequestBody = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      const authorization = req.headers.authorization === undefined ? null : req.headers.authorization;
+      this.requests.push({ authorization, body });
+      let content = 'OK';
+      if (body.max_tokens === undefined) {
+        content = 'Here is your part:\n```openscad\n' + MOCK_CYLINDER_SCAD + '\n```';
+      }
+      sendJson(res, 200, {
+        id: 'chatcmpl-e2e',
+        object: 'chat.completion',
+        model: body.model,
+        choices: [{ index: 0, message: { role: 'assistant', content }, finish_reason: 'stop' }],
+      });
+    });
+  }
+}
+
 function attachPageMonitors(page: Page, tracker: FailureTracker, label: string): void {
   page.on('pageerror', (error: Error) => {
     tracker.record(`[${label}] Uncaught pageerror: ${error.message}`);
+  });
+  page.on('console', (message: ConsoleMessage) => {
+    // 4xx resource logs are expected (e.g. 401 from /api/auth/me while logged
+    // out, a deliberate wrong-password login); every other error is a bug.
+    if (message.type() === 'error' && !message.text().startsWith('Failed to load resource')) {
+      tracker.record(`[${label}] Console error: ${message.text()}`);
+    }
   });
   page.on('response', (response: Response) => {
     const url = response.url();
@@ -80,15 +243,24 @@ function extractProjectIdFromUrl(urlString: string): number {
   return Number(match[1]);
 }
 
-function verifyPngBytes(bytes: Buffer): void {
-  assert.ok(bytes.length > PNG_MAGIC_BYTES.length, 'Thumbnail PNG body must not be empty');
+function verifyPngBytes(bytes: Buffer, label: string): void {
+  assert.ok(bytes.length > PNG_MAGIC_BYTES.length, `${label} PNG body must not be empty`);
   for (const [index, expectedByte] of PNG_MAGIC_BYTES.entries()) {
-    assert.equal(
-      bytes[index],
-      expectedByte,
-      `Thumbnail PNG header mismatch at byte ${index}`,
-    );
+    assert.equal(bytes[index], expectedByte, `${label} PNG header mismatch at byte ${index}`);
   }
+}
+
+function formatMm(value: number): string {
+  return value.toFixed(1);
+}
+
+function expectedLithophaneDimensions(): string {
+  const depthMm = (LITHOPHANE_WIDTH_MM * (UPLOAD_HEIGHT_PX - 1)) / (UPLOAD_WIDTH_PX - 1);
+  return `${formatMm(LITHOPHANE_WIDTH_MM)} × ${formatMm(depthMm)} × ${formatMm(LITHOPHANE_MAX_THICKNESS_MM)} mm`;
+}
+
+async function sleep(ms: number): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 async function waitForVisibleText(locator: Locator, expectedText: string, timeoutMs: number): Promise<void> {
@@ -99,80 +271,185 @@ async function waitForVisibleText(locator: Locator, expectedText: string, timeou
     if (text !== null && text.includes(expectedText)) {
       return;
     }
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await sleep(100);
   }
   const finalText = await locator.textContent();
   throw new Error(`Timed out waiting for "${expectedText}" in element text "${String(finalText)}"`);
 }
 
-async function waitForEnabled(locator: Locator, timeoutMs: number): Promise<void> {
+async function waitForTextMatch(locator: Locator, pattern: RegExp, timeoutMs: number): Promise<string> {
   await locator.waitFor({ state: 'visible', timeout: timeoutMs });
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (await locator.isEnabled()) {
-      return;
+    const text = await locator.textContent();
+    if (text !== null && pattern.test(text.trim())) {
+      return text.trim();
     }
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await sleep(100);
   }
-  throw new Error('Timed out waiting for button to become enabled');
+  const finalText = await locator.textContent();
+  throw new Error(`Timed out waiting for ${String(pattern)} in element text "${String(finalText)}"`);
 }
 
-async function signUpUser(
-  page: Page,
-  baseUrl: string,
-  username: string,
-  password: string,
-): Promise<void> {
-  await page.goto(`${baseUrl}/signup`, { waitUntil: 'domcontentloaded' });
-  await page.locator('#signup-username').fill(username);
-  await page.locator('#signup-password').fill(password);
-  await page.getByRole('button', { name: 'Sign Up' }).click();
-  await page.waitForURL(`${baseUrl}/`, { timeout: STEP_TIMEOUT_MS });
-  await page.getByRole('heading', { name: 'My Projects' }).waitFor({
-    state: 'visible',
-    timeout: STEP_TIMEOUT_MS,
+async function waitForEnabledState(locator: Locator, enabled: boolean, timeoutMs: number): Promise<void> {
+  await locator.waitFor({ state: 'visible', timeout: timeoutMs });
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if ((await locator.isEnabled()) === enabled) {
+      return;
+    }
+    await sleep(100);
+  }
+  throw new Error(`Timed out waiting for control to become ${enabled ? 'enabled' : 'disabled'}`);
+}
+
+async function assertAbsent(locator: Locator, message: string): Promise<void> {
+  assert.equal(await locator.count(), 0, message);
+}
+
+async function pressRepeatedly(locator: Locator, key: string, count: number): Promise<void> {
+  let remaining = count;
+  while (remaining > 0) {
+    await locator.press(key);
+    remaining -= 1;
+  }
+}
+
+// Waits for the preview to show exactly `expected` for the active version (no
+// "(previous version)" suffix) and fails fast on an OpenSCAD compile error.
+async function waitForDimensions(page: Page, expected: string): Promise<void> {
+  const dimensions = page.locator('.model-preview-dimensions');
+  const compileError = page.locator('.model-preview-error');
+  await dimensions.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+  const deadline = Date.now() + RENDER_TIMEOUT_MS;
+  let lastText = '';
+  while (Date.now() < deadline) {
+    if ((await compileError.count()) > 0) {
+      throw new Error(`3D preview error while waiting for ${expected}: ${String(await compileError.first().textContent())}`);
+    }
+    const text = await dimensions.textContent();
+    lastText = text === null ? '' : text.replace(/\s+/g, ' ').trim();
+    if (lastText === expected) {
+      return;
+    }
+    await sleep(150);
+  }
+  throw new Error(`Timed out waiting for 3D dimensions "${expected}", last saw "${lastText}"`);
+}
+
+async function waitForImageLoaded(image: Locator, label: string): Promise<void> {
+  await image.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+  const naturalWidth = await image.evaluate(async (element: HTMLImageElement) => {
+    if (!element.complete) {
+      await new Promise((resolve) => {
+        element.addEventListener('load', resolve, { once: true });
+        element.addEventListener('error', resolve, { once: true });
+        setTimeout(resolve, 10000);
+      });
+    }
+    return element.naturalWidth;
+  });
+  assert.ok(naturalWidth > 0, `${label} image failed to load`);
+}
+
+async function fetchAndVerifyPng(page: Page, baseUrl: string, src: string, label: string): Promise<void> {
+  const response = await page.request.get(`${baseUrl}${src}`);
+  assert.equal(response.status(), 200, `Expected 200 from GET ${src}`);
+  const contentType = response.headers()['content-type'];
+  assert.ok(
+    contentType !== undefined && contentType.includes('image/png'),
+    `Expected image/png content-type for ${label}, got ${String(contentType)}`,
+  );
+  verifyPngBytes(await response.body(), label);
+}
+
+function versionItem(page: Page, versionNumber: number): Locator {
+  return page.locator('li.version-item').filter({
+    has: page.locator('.version-number', { hasText: new RegExp(`^v${versionNumber}$`) }),
   });
 }
 
-async function verifyRenderedPreviewAndThumbnail(
-  page: Page,
-  baseUrl: string,
-  verifyThumbnail: boolean,
-): Promise<void> {
-  const dimensions = page.locator('.model-preview-dimensions');
-  await waitForVisibleText(dimensions, '10.0 × 10.0 × 10.0 mm', RENDER_TIMEOUT_MS);
+async function verifyVersionEntry(page: Page, versionNumber: number, sourceLabel: string, isLatest: boolean): Promise<void> {
+  const item = versionItem(page, versionNumber);
+  await item.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+  assert.equal(await item.locator('.version-source').textContent(), sourceLabel, `v${versionNumber} source label`);
+  assert.equal(await item.locator('.version-latest-badge').count(), isLatest ? 1 : 0, `v${versionNumber} Latest badge`);
+}
 
+async function verifyVersionThumbnail(page: Page, baseUrl: string, versionNumber: number): Promise<void> {
+  const thumb = page.locator(`img.timeline-thumb-img[alt="Version ${versionNumber} preview"]`);
+  await thumb.waitFor({ state: 'visible', timeout: RENDER_TIMEOUT_MS });
+  const src = await thumb.getAttribute('src');
+  assert.ok(src !== null && /^\/api\/versions\/\d+\/thumbnail$/.test(src), `Unexpected thumbnail src: ${String(src)}`);
+  await waitForImageLoaded(thumb, `Version ${versionNumber} thumbnail`);
+  await fetchAndVerifyPng(page, baseUrl, src, `Version ${versionNumber} thumbnail`);
+}
+
+async function downloadAndVerifyStl(page: Page): Promise<void> {
   const downloadButton = page.getByRole('button', { name: 'Download STL' });
-  await waitForEnabled(downloadButton, STEP_TIMEOUT_MS);
+  await waitForEnabledState(downloadButton, true, STEP_TIMEOUT_MS);
+  const downloadPromise = page.waitForEvent('download', { timeout: STEP_TIMEOUT_MS });
+  await downloadButton.click();
+  const download = await downloadPromise;
+  assert.ok(download.suggestedFilename().endsWith('.stl'), `Unexpected STL filename ${download.suggestedFilename()}`);
+  const bytes = await readFile(await download.path());
+  assert.ok(bytes.length >= 84, 'Binary STL must contain an 80-byte header and triangle count');
+  const triangleCount = bytes.readUInt32LE(80);
+  assert.ok(triangleCount > 0, 'Downloaded STL must contain triangles');
+  assert.equal(bytes.length, 84 + triangleCount * 50, 'Binary STL size must match its triangle count');
+}
 
-  if (verifyThumbnail) {
-    const thumbImg = page.locator('img.timeline-thumb-img').first();
-    await thumbImg.waitFor({ state: 'visible', timeout: RENDER_TIMEOUT_MS });
-    const thumbSrc = await thumbImg.getAttribute('src');
-    assert.ok(thumbSrc !== null && thumbSrc.startsWith('/api/versions/'), `Unexpected thumbnail src: ${String(thumbSrc)}`);
-    const thumbResponse = await page.request.get(`${baseUrl}${thumbSrc}`);
-    assert.equal(thumbResponse.status(), 200, `Expected 200 from GET ${thumbSrc}`);
-    const contentType = thumbResponse.headers()['content-type'];
-    assert.ok(
-      contentType !== undefined && contentType.includes('image/png'),
-      `Expected image/png content-type, got ${String(contentType)}`,
-    );
-    verifyPngBytes(await thumbResponse.body());
-  }
+async function createContrastPng(page: Page): Promise<Buffer> {
+  const dataUrl = await page.evaluate((size: { width: number; height: number }) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = size.width;
+    canvas.height = size.height;
+    const context = canvas.getContext('2d');
+    if (context === null) {
+      throw new Error('2D canvas is unavailable');
+    }
+    context.fillStyle = '#ffffff';
+    context.fillRect(0, 0, size.width, size.height);
+    context.fillStyle = '#000000';
+    context.fillRect(10, 10, 60, size.height - 20);
+    context.beginPath();
+    context.arc(size.width - 45, size.height / 2, 30, 0, Math.PI * 2);
+    context.fill();
+    return canvas.toDataURL('image/png');
+  }, { width: UPLOAD_WIDTH_PX, height: UPLOAD_HEIGHT_PX });
+  const bytes = Buffer.from(dataUrl.slice(dataUrl.indexOf(',') + 1), 'base64');
+  verifyPngBytes(bytes, 'Generated upload');
+  return bytes;
+}
+
+async function signUpUser(page: Page, baseUrl: string, username: string): Promise<void> {
+  await page.goto(`${baseUrl}/signup`, { waitUntil: 'domcontentloaded' });
+  await page.locator('#signup-username').fill(username);
+  await page.locator('#signup-password').fill(PASSWORD);
+  await page.getByRole('button', { name: 'Sign Up' }).click();
+  await page.waitForURL(`${baseUrl}/`, { timeout: STEP_TIMEOUT_MS });
+  await page.getByRole('heading', { name: 'My Projects' }).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+  await waitForVisibleText(page.locator('.navbar-username'), username, STEP_TIMEOUT_MS);
+}
+
+async function openOwnProjectFromDashboard(page: Page, baseUrl: string, projectId: number): Promise<void> {
+  await page.getByRole('link', { name: 'Dashboard', exact: true }).click();
+  await page.waitForURL(`${baseUrl}/`, { timeout: STEP_TIMEOUT_MS });
+  await page.locator('a.project-card-link', { hasText: PROJECT_TITLE }).click();
+  await page.waitForURL(`${baseUrl}/projects/${projectId}`, { timeout: STEP_TIMEOUT_MS });
+  await page.getByRole('heading', { name: PROJECT_TITLE }).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+}
+
+function imageItem(page: Page, filename: string): Locator {
+  return page.locator('li.image-item').filter({
+    has: page.locator('.image-filename', { hasText: new RegExp(`^${filename.replace(/\./g, '\\.')}$`) }),
+  });
 }
 
 async function startExpressServer(app: ReturnType<typeof createTestApp>): Promise<{ server: http.Server; port: number }> {
-  const server = await new Promise<http.Server>((resolve, reject) => {
-    const listening = app.listen(0, '127.0.0.1', () => {
-      resolve(listening);
-    });
-    listening.on('error', reject);
-  });
-  const address = server.address();
-  if (address === null || typeof address === 'string') {
-    throw new Error('Failed to obtain ephemeral Express server port');
-  }
-  return { server, port: address.port };
+  const server = http.createServer(app);
+  const port = await listenOnEphemeralPort(server);
+  return { server, port };
 }
 
 async function startViteServer(apiPort: number): Promise<{ viteServer: ViteDevServer; baseUrl: string }> {
@@ -200,21 +477,539 @@ async function startViteServer(apiPort: number): Promise<{ viteServer: ViteDevSe
   return { viteServer, baseUrl: `http://127.0.0.1:${address.port}` };
 }
 
-async function closeHttpServer(server: http.Server): Promise<void> {
-  server.closeAllConnections();
-  await new Promise<void>((resolve, reject) => {
-    server.close((err) => {
-      if (err !== undefined) {
-        reject(err);
-        return;
-      }
-      resolve();
-    });
+// Journey 1: sign up, dashboard, log out (redirect to /login), log back in.
+async function runAuthJourney(tracker: FailureTracker, page: Page, baseUrl: string): Promise<void> {
+  await tracker.run('Auth: sign up alice_e2e & see empty dashboard', async () => {
+    await signUpUser(page, baseUrl, 'alice_e2e');
+    await page.getByRole('heading', { name: 'No projects yet' }).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+  });
+
+  await tracker.run('Auth: log out redirects to /login and guards /', async () => {
+    await page.getByRole('button', { name: 'Log Out' }).click();
+    await page.waitForURL(`${baseUrl}/login`, { timeout: STEP_TIMEOUT_MS });
+    await page.getByRole('heading', { name: 'Welcome back' }).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    await assertAbsent(page.locator('.navbar-username'), 'Logged-out navbar must not show a username');
+    await page.goto(`${baseUrl}/`, { waitUntil: 'domcontentloaded' });
+    await page.waitForURL(`${baseUrl}/login`, { timeout: STEP_TIMEOUT_MS });
+  });
+
+  await tracker.run('Auth: wrong password rejected, correct password logs in', async () => {
+    await page.locator('#login-username').fill('alice_e2e');
+    await page.locator('#login-password').fill('wrong-password');
+    await page.getByRole('button', { name: 'Log In' }).click();
+    await page.locator('.error-banner').waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    assert.equal(new URL(page.url()).pathname, '/login', 'Failed login must stay on /login');
+
+    await page.locator('#login-password').fill(PASSWORD);
+    await page.getByRole('button', { name: 'Log In' }).click();
+    await page.waitForURL(`${baseUrl}/`, { timeout: STEP_TIMEOUT_MS });
+    await page.getByRole('heading', { name: 'My Projects' }).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    await waitForVisibleText(page.locator('.navbar-username'), 'alice_e2e', STEP_TIMEOUT_MS);
   });
 }
 
-async function runSmokeTest(): Promise<void> {
+// Journey 2: create project, starter render + thumbnail, manual CodeMirror
+// edit saved as v2, restore v1 as v3 (thumbnail carried over).
+async function runVersionJourney(tracker: FailureTracker, page: Page, baseUrl: string): Promise<number> {
+  const projectId = await tracker.run('Project: create "E2E Demo Bracket"', async () => {
+    await page.getByLabel('New project title').fill(PROJECT_TITLE);
+    await page.getByRole('button', { name: 'New Project' }).click();
+    await page.waitForURL(/\/projects\/\d+$/, { timeout: STEP_TIMEOUT_MS });
+    await page.getByRole('heading', { name: PROJECT_TITLE }).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    await waitForVisibleText(page.locator('.project-header-sub'), 'Your project', STEP_TIMEOUT_MS);
+    return extractProjectIdFromUrl(page.url());
+  });
+
+  await tracker.run('Project: starter 10mm cube renders & auto-thumbnail uploads', async () => {
+    await waitForDimensions(page, STARTER_DIMENSIONS);
+    await waitForEnabledState(page.getByRole('button', { name: 'Download STL' }), true, STEP_TIMEOUT_MS);
+    await verifyVersionEntry(page, 1, 'Blank', true);
+    await verifyVersionThumbnail(page, baseUrl, 1);
+  });
+
+  await tracker.run('Project: edit code in CodeMirror & save as v2', async () => {
+    const saveButton = page.getByRole('button', { name: 'Save as version' });
+    await waitForEnabledState(saveButton, false, STEP_TIMEOUT_MS);
+    await page.locator('.cm-content').click();
+    await page.keyboard.press('ControlOrMeta+A');
+    await page.keyboard.insertText(MANUAL_CODE);
+    await waitForVisibleText(page.locator('.cm-content'), MANUAL_CODE, STEP_TIMEOUT_MS);
+    await waitForEnabledState(saveButton, true, STEP_TIMEOUT_MS);
+    await saveButton.click();
+
+    await verifyVersionEntry(page, 2, 'Manual', true);
+    await verifyVersionEntry(page, 1, 'Blank', false);
+    await waitForDimensions(page, MANUAL_DIMENSIONS);
+    await waitForEnabledState(saveButton, false, STEP_TIMEOUT_MS);
+    assert.equal(await page.locator('.cm-content').textContent(), MANUAL_CODE, 'Saved code must stay in the editor');
+    await downloadAndVerifyStl(page);
+    await verifyVersionThumbnail(page, baseUrl, 2);
+  });
+
+  await tracker.run('Project: select v1 shows a read-only historical preview', async () => {
+    await versionItem(page, 1).locator('.version-item-main').click();
+    await waitForDimensions(page, STARTER_DIMENSIONS);
+    await page.locator('.code-panel-readonly').waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    await assertAbsent(page.getByRole('button', { name: 'Save as version' }), 'Historical versions must not offer Save as version');
+    await waitForEnabledState(page.getByRole('button', { name: 'Generate with AI' }), false, STEP_TIMEOUT_MS);
+  });
+
+  await tracker.run('Project: restore v1 creates v3 with starter geometry & thumbnail', async () => {
+    await versionItem(page, 1).getByRole('button', { name: 'Restore' }).click();
+    await verifyVersionEntry(page, 3, 'Restore', true);
+    await verifyVersionEntry(page, 2, 'Manual', false);
+    await waitForDimensions(page, STARTER_DIMENSIONS);
+    await page.getByRole('button', { name: 'Save as version' }).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    await waitForVisibleText(page.locator('.cm-content'), 'cube(', STEP_TIMEOUT_MS);
+    await waitForEnabledState(page.getByRole('button', { name: 'Download STL' }), true, STEP_TIMEOUT_MS);
+    await verifyVersionThumbnail(page, baseUrl, 3);
+  });
+
+  return projectId;
+}
+
+// Journey 3: upload a generated PNG, edit it non-destructively in the canvas
+// editor, then turn the derived PNG into a WASM-rendered lithophane.
+async function runImageJourney(tracker: FailureTracker, page: Page, baseUrl: string): Promise<void> {
+  await tracker.run('Images: upload high-contrast PNG', async () => {
+    const pngBytes = await createContrastPng(page);
+    await page.locator('input.image-panel-file-input').setInputFiles({
+      name: UPLOAD_FILENAME,
+      mimeType: 'image/png',
+      buffer: pngBytes,
+    });
+    const uploaded = imageItem(page, UPLOAD_FILENAME);
+    await uploaded.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    await waitForVisibleText(uploaded.locator('.image-dimensions'), `${UPLOAD_WIDTH_PX} × ${UPLOAD_HEIGHT_PX}`, STEP_TIMEOUT_MS);
+    await waitForImageLoaded(uploaded.locator('img.image-thumb'), 'Uploaded image');
+    const src = await uploaded.locator('img.image-thumb').getAttribute('src');
+    assert.ok(src !== null, 'Uploaded image must have a src');
+    await fetchAndVerifyPng(page, baseUrl, src, 'Uploaded image');
+  });
+
+  await tracker.run('Images: brightness, grayscale & eraser stroke saved as derived PNG', async () => {
+    await imageItem(page, UPLOAD_FILENAME).getByRole('button', { name: 'Edit' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Edit Image' });
+    await dialog.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    const canvas = dialog.locator('canvas.image-editor-canvas');
+    await canvas.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+
+    const brightness = dialog.getByRole('slider', { name: /Brightness/ });
+    await brightness.focus();
+    await pressRepeatedly(brightness, 'ArrowRight', 20);
+    await waitForVisibleText(dialog.locator('label.field', { hasText: 'Brightness' }).locator('.image-editor-readout'), '20', STEP_TIMEOUT_MS);
+    await dialog.getByLabel('Grayscale').check();
+
+    const undoButton = dialog.getByRole('button', { name: 'Undo' });
+    await waitForEnabledState(undoButton, false, STEP_TIMEOUT_MS);
+    const box = await canvas.boundingBox();
+    assert.ok(box !== null && box.width > 0 && box.height > 0, 'Editor canvas must have a visible size');
+    await page.mouse.move(box.x + box.width * 0.2, box.y + box.height * 0.5);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width * 0.45, box.y + box.height * 0.5, { steps: 8 });
+    await page.mouse.up();
+    await waitForEnabledState(undoButton, true, STEP_TIMEOUT_MS);
+
+    await dialog.getByRole('button', { name: 'Save as new image' }).click();
+    await dialog.waitFor({ state: 'hidden', timeout: STEP_TIMEOUT_MS });
+    const edited = imageItem(page, EDITED_FILENAME);
+    await edited.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    await edited.locator('.image-derived-badge').waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    await waitForImageLoaded(edited.locator('img.image-thumb'), 'Edited image');
+    assert.equal(await imageItem(page, UPLOAD_FILENAME).count(), 1, 'Original image must be kept (non-destructive edit)');
+  });
+
+  await tracker.run('Images: 40mm lithophane compiles surface() in WASM & renders', async () => {
+    await imageItem(page, EDITED_FILENAME).getByRole('button', { name: 'Lithophane' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Generate Lithophane' });
+    await dialog.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    await dialog.getByLabel('Width (mm)', { exact: true }).fill(String(LITHOPHANE_WIDTH_MM));
+    await waitForVisibleText(dialog.locator('.lithophane-estimate'), `Estimated footprint: ${LITHOPHANE_WIDTH_MM} ×`, STEP_TIMEOUT_MS);
+    await dialog.getByRole('button', { name: 'Generate Lithophane' }).click();
+    await dialog.waitFor({ state: 'hidden', timeout: STEP_TIMEOUT_MS });
+
+    await verifyVersionEntry(page, 4, 'Lithophane', true);
+    await waitForVisibleText(versionItem(page, 4).locator('.version-prompt'), `Lithophane from ${EDITED_FILENAME} (${LITHOPHANE_WIDTH_MM}mm)`, STEP_TIMEOUT_MS);
+    await imageItem(page, LITHOPHANE_FILENAME).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    await waitForVisibleText(page.locator('.cm-content'), 'surface(', STEP_TIMEOUT_MS);
+    await waitForDimensions(page, expectedLithophaneDimensions());
+    await downloadAndVerifyStl(page);
+    await verifyVersionThumbnail(page, baseUrl, 4);
+  });
+}
+
+// Journey 4: AI Settings presets, keyed save, dirty-state guard, Test
+// Connection against the mock, Remove Key, keyless test, re-save keyed.
+async function runSettingsJourney(tracker: FailureTracker, page: Page, baseUrl: string, llm: MockLlmServer): Promise<void> {
+  const baseUrlInput = page.locator('#settings-base-url');
+  const modelInput = page.locator('#settings-model');
+  const apiKeyInput = page.locator('#settings-api-key');
+  const testButton = page.getByRole('button', { name: 'Test Connection' });
+  const statusNote = page.locator('p.action-note');
+  const keyBadge = page.locator('.key-badge');
+
+  await tracker.run('Settings: Gemini preset shows hint, Test disabled while unsaved', async () => {
+    await page.getByRole('link', { name: 'Settings', exact: true }).click();
+    await page.waitForURL(`${baseUrl}/settings`, { timeout: STEP_TIMEOUT_MS });
+    await page.getByRole('heading', { name: 'AI Settings' }).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    await waitForEnabledState(testButton, false, STEP_TIMEOUT_MS);
+    await page.getByRole('button', { name: 'Gemini (Free Key)' }).click();
+    assert.equal(await baseUrlInput.inputValue(), GEMINI_BASE_URL, 'Gemini preset must fill the base URL');
+    assert.equal(await modelInput.inputValue(), 'gemini-2.5-flash', 'Gemini preset must fill the model');
+    await waitForVisibleText(page.locator('.preset-note'), 'aistudio.google.com', STEP_TIMEOUT_MS);
+    await waitForEnabledState(testButton, false, STEP_TIMEOUT_MS);
+  });
+
+  await tracker.run('Settings: save mock provider with API key (key masked)', async () => {
+    await baseUrlInput.fill(llm.baseUrl());
+    await page.locator('.preset-note').waitFor({ state: 'hidden', timeout: STEP_TIMEOUT_MS });
+    await modelInput.fill(MOCK_MODEL);
+    await apiKeyInput.fill(MOCK_API_KEY);
+    await page.getByRole('button', { name: 'Save Settings' }).click();
+    await waitForVisibleText(statusNote, 'Settings saved.', STEP_TIMEOUT_MS);
+    await waitForVisibleText(keyBadge, 'Saved (ends in ••••9876)', STEP_TIMEOUT_MS);
+    assert.equal(await apiKeyInput.inputValue(), '', 'API key input must clear after saving');
+    assert.equal(await apiKeyInput.getAttribute('placeholder'), 'Leave blank to keep existing key');
+
+    const summaryResponse = await page.request.get(`${baseUrl}/api/settings/ai`);
+    const summaryText = await summaryResponse.text();
+    assert.ok(!summaryText.includes(MOCK_API_KEY), 'GET /api/settings/ai must never return the plaintext key');
+    const summary: { settings: { hasKey: boolean; keyLast4: string; baseUrl: string } } = JSON.parse(summaryText);
+    assert.equal(summary.settings.hasKey, true);
+    assert.equal(summary.settings.keyLast4, '9876');
+    assert.equal(summary.settings.baseUrl, llm.baseUrl());
+  });
+
+  await tracker.run('Settings: unsaved edits disable Test Connection', async () => {
+    await modelInput.fill('some-other-model');
+    await page.locator('.test-hint').waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    await waitForEnabledState(testButton, false, STEP_TIMEOUT_MS);
+    await modelInput.fill(MOCK_MODEL);
+    await page.locator('.test-hint').waitFor({ state: 'hidden', timeout: STEP_TIMEOUT_MS });
+    await waitForEnabledState(testButton, true, STEP_TIMEOUT_MS);
+  });
+
+  await tracker.run('Settings: Test Connection reaches mock with Bearer key', async () => {
+    llm.takeRequests();
+    await testButton.click();
+    await waitForTextMatch(statusNote, new RegExp(`^Connected to ${MOCK_MODEL} in \\d+ ms\\.$`), STEP_TIMEOUT_MS);
+    const requests = llm.takeRequests();
+    assert.equal(requests.length, 1, 'Test Connection must send exactly one LLM request');
+    assert.equal(requests[0].authorization, `Bearer ${MOCK_API_KEY}`);
+    assert.equal(requests[0].body.model, MOCK_MODEL);
+    assert.equal(requests[0].body.max_tokens, 16);
+  });
+
+  await tracker.run('Settings: Remove Key (confirm) then keyless Test Connection', async () => {
+    page.once('dialog', (dialog) => {
+      assert.ok(dialog.message().includes('Remove the stored API key'), `Unexpected dialog: ${dialog.message()}`);
+      void dialog.accept();
+    });
+    await page.getByRole('button', { name: 'Remove Key' }).click();
+    await waitForVisibleText(statusNote, 'API key removed.', STEP_TIMEOUT_MS);
+    await keyBadge.waitFor({ state: 'hidden', timeout: STEP_TIMEOUT_MS });
+
+    await waitForEnabledState(testButton, true, STEP_TIMEOUT_MS);
+    await testButton.click();
+    await waitForTextMatch(statusNote, new RegExp(`^Connected to ${MOCK_MODEL} in \\d+ ms\\.$`), STEP_TIMEOUT_MS);
+    const requests = llm.takeRequests();
+    assert.equal(requests.length, 1, 'Keyless Test Connection must send exactly one LLM request');
+    assert.equal(requests[0].authorization, null, 'Keyless requests must not send an Authorization header');
+  });
+
+  await tracker.run('Settings: re-save key for AI generation', async () => {
+    await apiKeyInput.fill(MOCK_API_KEY);
+    await page.getByRole('button', { name: 'Save Settings' }).click();
+    await waitForVisibleText(keyBadge, 'Saved (ends in ••••9876)', STEP_TIMEOUT_MS);
+    assert.equal(await apiKeyInput.inputValue(), '', 'API key input must clear after re-saving');
+  });
+}
+
+// Journey 5: multimodal AI generation through PromptPanel with a reference image.
+async function runAiJourney(
+  tracker: FailureTracker,
+  page: Page,
+  baseUrl: string,
+  llm: MockLlmServer,
+  projectId: number,
+): Promise<void> {
+  await tracker.run('AI: generate cylinder from prompt + reference image', async () => {
+    await openOwnProjectFromDashboard(page, baseUrl, projectId);
+    await waitForDimensions(page, expectedLithophaneDimensions());
+
+    const promptPanel = page.locator('.prompt-panel');
+    await promptPanel.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    await promptPanel.getByLabel(`Attachment role for ${UPLOAD_FILENAME}`, { exact: true }).selectOption('reference');
+    await waitForVisibleText(promptPanel.locator('.prompt-caps'), 'Reference 1/6 · Geometry 0/10', STEP_TIMEOUT_MS);
+    await page.locator('#prompt-textarea').fill(AI_PROMPT);
+    llm.takeRequests();
+    await promptPanel.getByRole('button', { name: 'Generate with AI' }).click();
+
+    await verifyVersionEntry(page, 5, 'AI', true);
+    await waitForVisibleText(versionItem(page, 5).locator('.version-prompt'), AI_PROMPT, STEP_TIMEOUT_MS);
+    await waitForDimensions(page, AI_DIMENSIONS);
+    await waitForVisibleText(page.locator('.cm-content'), 'cylinder(h = height, r = radius, $fn = 64);', STEP_TIMEOUT_MS);
+    assert.equal(await page.locator('#prompt-textarea').inputValue(), '', 'Prompt must clear after a successful generation');
+    await waitForEnabledState(page.getByRole('button', { name: 'Download STL' }), true, STEP_TIMEOUT_MS);
+    await verifyVersionThumbnail(page, baseUrl, 5);
+  });
+
+  await tracker.run('AI: mock received multimodal request with image_url data URL', async () => {
+    const requests = llm.takeRequests();
+    assert.equal(requests.length, 1, 'AI generation must send exactly one LLM request');
+    const request = requests[0];
+    assert.equal(request.authorization, `Bearer ${MOCK_API_KEY}`);
+    assert.equal(request.body.model, MOCK_MODEL);
+    assert.equal(request.body.messages.length, 2);
+    assert.equal(request.body.messages[0].role, 'system');
+    const userContent = request.body.messages[1].content;
+    assert.ok(Array.isArray(userContent), 'Reference images must produce multimodal content parts');
+    let promptText = '';
+    const imageUrls: string[] = [];
+    for (const part of userContent) {
+      if (part.type === 'text' && part.text !== undefined) {
+        promptText = part.text;
+      }
+      if (part.type === 'image_url' && part.image_url !== undefined) {
+        imageUrls.push(part.image_url.url);
+      }
+    }
+    assert.ok(promptText.includes(`User request:\n${AI_PROMPT}`), 'User text must carry the trimmed prompt');
+    assert.ok(promptText.includes('surface('), 'User text must carry the current (lithophane) OpenSCAD code');
+    assert.equal(imageUrls.length, 1, 'Exactly one reference image must be attached');
+    const dataUrlPrefix = 'data:image/png;base64,';
+    assert.ok(imageUrls[0].startsWith(dataUrlPrefix), `Unexpected reference image URL prefix: ${imageUrls[0].slice(0, 40)}`);
+    verifyPngBytes(Buffer.from(imageUrls[0].slice(dataUrlPrefix.length), 'base64'), 'Reference image data URL');
+  });
+}
+
+// Journey 6a: publish and find the project (thumbnail + owner) on Explore.
+async function runPublishJourney(tracker: FailureTracker, page: Page, baseUrl: string): Promise<void> {
+  await tracker.run('Publish: make public & find via Explore search', async () => {
+    await page.getByRole('button', { name: 'Make Public' }).click();
+    await page.getByRole('button', { name: 'Make Private' }).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    await waitForVisibleText(page.locator('.project-header-sub .visibility-badge'), 'public', STEP_TIMEOUT_MS);
+
+    await page.getByRole('link', { name: 'Explore', exact: true }).click();
+    await page.waitForURL(`${baseUrl}/explore`, { timeout: STEP_TIMEOUT_MS });
+    const searchInput = page.getByLabel('Search public projects');
+    await searchInput.fill('NoSuchProjectXyz');
+    await page.getByRole('button', { name: 'Search' }).click();
+    await page.getByText('No public projects found.').waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+
+    await searchInput.fill('Bracket');
+    await page.getByRole('button', { name: 'Search' }).click();
+    const exploreCard = page.locator('article.explore-card', { hasText: PROJECT_TITLE });
+    await exploreCard.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    await waitForVisibleText(exploreCard, 'by alice_e2e', STEP_TIMEOUT_MS);
+    await waitForVisibleText(exploreCard, 'v5', STEP_TIMEOUT_MS);
+    const thumb = exploreCard.locator('img.explore-card-thumb-image');
+    await waitForImageLoaded(thumb, 'Explore card thumbnail');
+    const src = await thumb.getAttribute('src');
+    assert.ok(src !== null, 'Explore thumbnail must have a src');
+    await fetchAndVerifyPng(page, baseUrl, src, 'Explore card thumbnail');
+  });
+}
+
+// Journey 6b: second user sees a read-only project, selects the lithophane
+// version and remixes it into their own project.
+async function runSecondUserJourney(
+  tracker: FailureTracker,
+  page: Page,
+  baseUrl: string,
+  aliceProjectId: number,
+): Promise<number> {
+  await tracker.run('Bob: sign up bob_e2e', async () => {
+    await signUpUser(page, baseUrl, 'bob_e2e');
+  });
+
+  await tracker.run('Bob: open public project read-only', async () => {
+    await page.getByRole('link', { name: 'Explore', exact: true }).click();
+    await page.waitForURL(`${baseUrl}/explore`, { timeout: STEP_TIMEOUT_MS });
+    const projectLink = page.locator('a.explore-card-link', { hasText: PROJECT_TITLE });
+    await projectLink.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    await projectLink.click();
+    await page.waitForURL(`${baseUrl}/projects/${aliceProjectId}`, { timeout: STEP_TIMEOUT_MS });
+    await page.getByRole('heading', { name: PROJECT_TITLE }).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    await waitForVisibleText(page.locator('.project-header-sub'), 'by alice_e2e', STEP_TIMEOUT_MS);
+    await waitForDimensions(page, AI_DIMENSIONS);
+    await page.locator('.code-panel-readonly').waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    await imageItem(page, UPLOAD_FILENAME).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+
+    await assertAbsent(page.getByRole('button', { name: 'Make Private' }), 'Non-owner must not see Make Private');
+    await assertAbsent(page.getByRole('button', { name: 'Make Public' }), 'Non-owner must not see Make Public');
+    await assertAbsent(page.getByRole('button', { name: 'Rename' }), 'Non-owner must not see Rename');
+    await assertAbsent(page.locator('.prompt-panel'), 'Non-owner must not see PromptPanel');
+    await assertAbsent(page.getByRole('button', { name: 'Save as version' }), 'Non-owner must not see Save as version');
+    await assertAbsent(page.locator('.image-panel-upload-btn'), 'Non-owner must not see Upload');
+    await assertAbsent(page.locator('.image-actions'), 'Non-owner must not see image actions');
+    await assertAbsent(page.locator('.version-restore'), 'Non-owner must not see Restore buttons');
+    await page.getByRole('button', { name: 'Remix' }).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+  });
+
+  const remixedProjectId = await tracker.run('Bob: remix the lithophane version', async () => {
+    await versionItem(page, 4).locator('.version-item-main').click();
+    await waitForDimensions(page, expectedLithophaneDimensions());
+    await page.getByRole('button', { name: 'Remix' }).click();
+    await page.waitForURL(
+      (url: URL) => {
+        const match = /^\/projects\/(\d+)$/.exec(url.pathname);
+        return match !== null && Number(match[1]) !== aliceProjectId;
+      },
+      { timeout: STEP_TIMEOUT_MS },
+    );
+    const newProjectId = extractProjectIdFromUrl(page.url());
+    await page.getByRole('heading', { name: `${PROJECT_TITLE} (Remix)` }).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    await waitForVisibleText(page.locator('.project-header-sub'), 'Your project', STEP_TIMEOUT_MS);
+    await waitForVisibleText(page.locator('.project-header-remix'), `Remixed from ${PROJECT_TITLE} by alice_e2e`, STEP_TIMEOUT_MS);
+    await verifyVersionEntry(page, 1, 'Remix', true);
+    await waitForDimensions(page, expectedLithophaneDimensions());
+    await downloadAndVerifyStl(page);
+    const copiedImage = page.locator('li.image-item').first();
+    await waitForImageLoaded(copiedImage.locator('img.image-thumb'), 'Remix-copied geometry image');
+    await page.getByRole('button', { name: 'Save as version' }).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    await page.locator('.prompt-panel').waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    await verifyVersionThumbnail(page, baseUrl, 1);
+    return newProjectId;
+  });
+
+  await tracker.run('Bob: Explore shows the remix count on the original', async () => {
+    await page.getByRole('link', { name: 'Explore', exact: true }).click();
+    await page.waitForURL(`${baseUrl}/explore`, { timeout: STEP_TIMEOUT_MS });
+    const card = page.locator('article.explore-card', { hasText: PROJECT_TITLE }).filter({ hasNotText: '(Remix)' });
+    await waitForVisibleText(card.locator('.remix-badge'), '1 remix', STEP_TIMEOUT_MS);
+    await assertAbsent(page.locator('article.explore-card', { hasText: '(Remix)' }), 'Private remix must not appear on Explore');
+  });
+
+  return remixedProjectId;
+}
+
+async function auditPageLayout(target: AuditTarget, viewportLabel: string): Promise<void> {
+  const report = await target.page.evaluate(async () => {
+    const brokenImages: string[] = [];
+    const images = Array.from(document.querySelectorAll('img'));
+    for (const image of images) {
+      image.loading = 'eager';
+      if (!image.complete) {
+        await new Promise((resolve) => {
+          image.addEventListener('load', resolve, { once: true });
+          image.addEventListener('error', resolve, { once: true });
+          setTimeout(resolve, 10000);
+        });
+      }
+      if (image.isConnected && image.naturalWidth === 0) {
+        brokenImages.push(String(image.getAttribute('src')));
+      }
+    }
+    const root = document.documentElement;
+    // Name the widest offenders so an overflow failure points at the CSS.
+    const overflowingElements: string[] = [];
+    for (const element of Array.from(document.body.querySelectorAll('*'))) {
+      const rect = element.getBoundingClientRect();
+      if (rect.right > root.clientWidth + 1 && overflowingElements.length < 6) {
+        overflowingElements.push(`${element.tagName.toLowerCase()}.${String(element.getAttribute('class'))} right=${Math.round(rect.right)}`);
+      }
+    }
+    return {
+      brokenImages,
+      horizontalOverflowPx: root.scrollWidth - root.clientWidth,
+      overflowingElements,
+    };
+  });
+  const where = `${target.label} @ ${viewportLabel}`;
+  assert.deepEqual(report.brokenImages, [], `Broken images on ${where}`);
+  assert.ok(
+    report.horizontalOverflowPx <= 1,
+    `${where} overflows horizontally by ${report.horizontalOverflowPx}px: ${report.overflowingElements.join(', ')}`,
+  );
+}
+
+// Journey 7: revisit every screen at desktop and phone widths; monitors stay
+// armed for pageerrors, console errors and >=500 responses throughout.
+async function runResponsiveAudit(tracker: FailureTracker, baseUrl: string, targets: AuditTarget[]): Promise<void> {
+  const viewports = [
+    { label: 'desktop 1280×800', size: DESKTOP_VIEWPORT },
+    { label: 'narrow 390×844', size: NARROW_VIEWPORT },
+  ];
+  for (const viewport of viewports) {
+    await tracker.run(`Audit: ${viewport.label}`, async () => {
+      for (const target of targets) {
+        await target.page.setViewportSize(viewport.size);
+        await target.page.goto(`${baseUrl}${target.path}`, { waitUntil: 'domcontentloaded' });
+        await target.waitUntilReady();
+        await auditPageLayout(target, viewport.label);
+      }
+    });
+  }
+}
+
+function buildAuditTargets(
+  alicePage: Page,
+  bobPage: Page,
+  aliceProjectId: number,
+  remixedProjectId: number,
+): AuditTarget[] {
+  return [
+    {
+      label: 'alice dashboard',
+      page: alicePage,
+      path: '/',
+      waitUntilReady: async () => {
+        await alicePage.locator('a.project-card-link', { hasText: PROJECT_TITLE }).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+      },
+    },
+    {
+      label: 'alice project',
+      page: alicePage,
+      path: `/projects/${aliceProjectId}`,
+      waitUntilReady: async () => {
+        await waitForDimensions(alicePage, AI_DIMENSIONS);
+        await versionItem(alicePage, 5).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+        const canvasBox = await alicePage.locator('.model-preview-viewport canvas').boundingBox();
+        assert.ok(canvasBox !== null && canvasBox.width > 0 && canvasBox.height > 0, '3D canvas must be visible');
+      },
+    },
+    {
+      label: 'alice explore',
+      page: alicePage,
+      path: '/explore',
+      waitUntilReady: async () => {
+        await alicePage.locator('article.explore-card', { hasText: PROJECT_TITLE }).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+      },
+    },
+    {
+      label: 'alice settings',
+      page: alicePage,
+      path: '/settings',
+      waitUntilReady: async () => {
+        await waitForVisibleText(alicePage.locator('.key-badge'), 'Saved (ends in ••••9876)', STEP_TIMEOUT_MS);
+      },
+    },
+    {
+      label: 'bob remixed project',
+      page: bobPage,
+      path: `/projects/${remixedProjectId}`,
+      waitUntilReady: async () => {
+        await waitForDimensions(bobPage, expectedLithophaneDimensions());
+        await versionItem(bobPage, 1).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+      },
+    },
+    {
+      label: 'bob viewing alice project',
+      page: bobPage,
+      path: `/projects/${aliceProjectId}`,
+      waitUntilReady: async () => {
+        await waitForDimensions(bobPage, AI_DIMENSIONS);
+        await bobPage.locator('.code-panel-readonly').waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+      },
+    },
+  ];
+}
+
+async function runE2eSuite(): Promise<void> {
   const pool = await setupTestDatabase();
+  const llm = new MockLlmServer();
+  let llmStarted = false;
   let expressServer: http.Server | null = null;
   let viteServer: ViteDevServer | null = null;
   let browser: Browser | null = null;
@@ -223,11 +1018,11 @@ async function runSmokeTest(): Promise<void> {
 
   try {
     await resetDatabase(pool);
-    const app = createTestApp(pool);
+    await llm.start();
+    llmStarted = true;
 
-    const api = await startExpressServer(app);
+    const api = await startExpressServer(createTestApp(pool));
     expressServer = api.server;
-
     const vite = await startViteServer(api.port);
     viteServer = vite.viteServer;
     const baseUrl = vite.baseUrl;
@@ -236,124 +1031,36 @@ async function runSmokeTest(): Promise<void> {
       headless: true,
       args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-webgl'],
     });
-
     const tracker = new FailureTracker();
 
-    // 1. Signup User 1 (alice_e2e)
-    aliceContext = await browser.newContext();
+    aliceContext = await browser.newContext({ viewport: DESKTOP_VIEWPORT, acceptDownloads: true });
     const alicePage = await aliceContext.newPage();
     attachPageMonitors(alicePage, tracker, 'alice_e2e');
 
-    await tracker.run('Signup alice_e2e', async () => {
-      await signUpUser(alicePage, baseUrl, 'alice_e2e', 'password123');
-    });
+    console.log('Journey 1: Auth & Dashboard');
+    await runAuthJourney(tracker, alicePage, baseUrl);
+    console.log('Journey 2: Project creation, manual edit & restore');
+    const aliceProjectId = await runVersionJourney(tracker, alicePage, baseUrl);
+    console.log('Journey 3: Images, canvas editor & lithophane');
+    await runImageJourney(tracker, alicePage, baseUrl);
+    console.log('Journey 4: AI Settings & Test Connection');
+    await runSettingsJourney(tracker, alicePage, baseUrl, llm);
+    console.log('Journey 5: Multimodal AI generation');
+    await runAiJourney(tracker, alicePage, baseUrl, llm, aliceProjectId);
+    console.log('Journey 6: Publish, Explore & second-user remix');
+    await runPublishJourney(tracker, alicePage, baseUrl);
 
-    // 2. Create project "E2E Demo Bracket"
-    const aliceProjectId = await tracker.run('Create project', async () => {
-      await alicePage.getByLabel('New project title').fill('E2E Demo Bracket');
-      await alicePage.getByRole('button', { name: 'New Project' }).click();
-      await alicePage.waitForURL(/\/projects\/\d+$/, { timeout: STEP_TIMEOUT_MS });
-      await alicePage.getByRole('heading', { name: 'E2E Demo Bracket' }).waitFor({
-        state: 'visible',
-        timeout: STEP_TIMEOUT_MS,
-      });
-      return extractProjectIdFromUrl(alicePage.url());
-    });
-
-    // 3. 3D render & automatic thumbnail upload
-    await tracker.run('3D render & thumbnail', async () => {
-      await verifyRenderedPreviewAndThumbnail(alicePage, baseUrl, true);
-    });
-
-    // 4. Publish & search Explore
-    await tracker.run('Publish & Explore', async () => {
-      await alicePage.getByRole('button', { name: 'Make Public' }).click();
-      await alicePage.getByRole('button', { name: 'Make Private' }).waitFor({
-        state: 'visible',
-        timeout: STEP_TIMEOUT_MS,
-      });
-
-      await alicePage.getByRole('link', { name: 'Explore', exact: true }).click();
-      await alicePage.waitForURL(`${baseUrl}/explore`, { timeout: STEP_TIMEOUT_MS });
-      await alicePage.getByLabel('Search public projects').fill('Bracket');
-      await alicePage.getByRole('button', { name: 'Search' }).click();
-
-      const exploreCard = alicePage.locator('article.explore-card', {
-        hasText: 'E2E Demo Bracket',
-      });
-      await exploreCard.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
-      await waitForVisibleText(exploreCard, 'by alice_e2e', STEP_TIMEOUT_MS);
-    });
-
-    // 5. Second user signup & remix (bob_e2e)
-    bobContext = await browser.newContext();
+    bobContext = await browser.newContext({ viewport: DESKTOP_VIEWPORT, acceptDownloads: true });
     const bobPage = await bobContext.newPage();
     attachPageMonitors(bobPage, tracker, 'bob_e2e');
+    const remixedProjectId = await runSecondUserJourney(tracker, bobPage, baseUrl, aliceProjectId);
 
-    await tracker.run('Signup bob_e2e', async () => {
-      await signUpUser(bobPage, baseUrl, 'bob_e2e', 'password123');
-    });
+    console.log('Journey 7: Responsive & console cleanliness audit');
+    await runResponsiveAudit(tracker, baseUrl, buildAuditTargets(alicePage, bobPage, aliceProjectId, remixedProjectId));
 
-    await tracker.run('Open public project & verify read-only', async () => {
-      await bobPage.getByRole('link', { name: 'Explore', exact: true }).click();
-      await bobPage.waitForURL(`${baseUrl}/explore`, { timeout: STEP_TIMEOUT_MS });
-
-      const projectLink = bobPage.locator('a.explore-card-link', {
-        hasText: 'E2E Demo Bracket',
-      });
-      await projectLink.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
-      await projectLink.click();
-
-      await bobPage.waitForURL(`${baseUrl}/projects/${aliceProjectId}`, {
-        timeout: STEP_TIMEOUT_MS,
-      });
-      await bobPage.getByRole('heading', { name: 'E2E Demo Bracket' }).waitFor({
-        state: 'visible',
-        timeout: STEP_TIMEOUT_MS,
-      });
-      await waitForVisibleText(bobPage.locator('.project-header-sub'), 'by alice_e2e', STEP_TIMEOUT_MS);
-
-      assert.equal(
-        await bobPage.getByRole('button', { name: 'Make Private' }).count(),
-        0,
-        'Non-owner should not see Make Private button',
-      );
-      assert.equal(
-        await bobPage.getByRole('button', { name: 'Make Public' }).count(),
-        0,
-        'Non-owner should not see Make Public button',
-      );
-      assert.equal(
-        await bobPage.locator('.prompt-panel').count(),
-        0,
-        'Non-owner should not see PromptPanel',
-      );
-    });
-
-    await tracker.run('Remix project & verify 3D preview', async () => {
-      await bobPage.getByRole('button', { name: 'Remix' }).click();
-      await bobPage.waitForURL(
-        (url: URL) => {
-          const match = /^\/projects\/(\d+)$/.exec(url.pathname);
-          return match !== null && Number(match[1]) !== aliceProjectId;
-        },
-        { timeout: STEP_TIMEOUT_MS },
-      );
-
-      const remixedProjectId = extractProjectIdFromUrl(bobPage.url());
-      assert.notEqual(remixedProjectId, aliceProjectId, 'Remix should navigate to a new project');
-
-      await waitForVisibleText(bobPage.locator('.project-header-sub'), 'Your project', STEP_TIMEOUT_MS);
-      await waitForVisibleText(
-        bobPage.locator('.project-header-remix'),
-        'Remixed from E2E Demo Bracket by alice_e2e',
-        STEP_TIMEOUT_MS,
-      );
-
-      await verifyRenderedPreviewAndThumbnail(bobPage, baseUrl, false);
-    });
-
-    console.log('Playwright browser E2E smoke test passed.');
+    assert.deepEqual(llm.takeRequests(), [], 'No unexpected LLM requests may be sent');
+    tracker.throwIfFailed();
+    console.log('Playwright full-workflow browser E2E suite passed (7 journeys).');
   } finally {
     if (bobContext !== null) {
       await bobContext.close();
@@ -370,11 +1077,14 @@ async function runSmokeTest(): Promise<void> {
     if (expressServer !== null) {
       await closeHttpServer(expressServer);
     }
+    if (llmStarted) {
+      await llm.stop();
+    }
     await pool.end();
   }
 }
 
-runSmokeTest().catch((error: unknown) => {
+runE2eSuite().catch((error: unknown) => {
   console.error(error);
   process.exit(1);
 });
