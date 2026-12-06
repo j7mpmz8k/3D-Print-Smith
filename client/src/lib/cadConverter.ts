@@ -1,0 +1,868 @@
+// Pure TypeScript client-side CAD converter and OpenSCAD template generator.
+// Normalizes B-Rep (.step/.stp/.iges/.igs/.brep) via lazy occtImportWorker and
+// 3D meshes (.stl/.obj/.ply/.3mf/.glb/.gltf/.amf/.dae) via Three.js loaders
+// into canonical binary STL, while validating native OpenSCAD formats
+// (.scad/.svg/.dxf/.off). Zero React imports.
+
+import * as THREE from 'three';
+import { STLExporter } from 'three/examples/jsm/exporters/STLExporter.js';
+import { ThreeMFLoader } from 'three/examples/jsm/loaders/3MFLoader.js';
+import { AMFLoader } from 'three/examples/jsm/loaders/AMFLoader.js';
+import { ColladaLoader } from 'three/examples/jsm/loaders/ColladaLoader.js';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
+import { PLYLoader } from 'three/examples/jsm/loaders/PLYLoader.js';
+import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
+import type { CadStoredFormat } from '../api/cadAssetsApi';
+import type {
+  OcctBrepFormat,
+  OcctPackedMesh,
+  OcctWorkerRequest,
+  OcctWorkerResponse,
+} from '../workers/occtImportWorker';
+
+interface BinaryStlMetrics {
+  triangleCount: number;
+  sizeX: number;
+  sizeY: number;
+  sizeZ: number;
+  bboxMin: [number, number, number];
+  bboxMax: [number, number, number];
+}
+
+interface ScadConversionResult {
+  kind: 'scad';
+  originalFilename: string;
+  sourceFormat: 'scad';
+  scadCode: string;
+}
+
+interface AssetConversionResult {
+  kind: 'asset';
+  originalFilename: string;
+  sourceFormat: string;
+  storedFormat: CadStoredFormat;
+  blob: Blob;
+  uploadFilename: string;
+  triangleCount: number;
+  sizeX: number;
+  sizeY: number;
+  sizeZ: number;
+  bboxMin: [number, number, number];
+  bboxMax: [number, number, number];
+  supportsTransform: boolean;
+  canDownloadStl: boolean;
+}
+
+interface PendingOcctRequest {
+  timeoutId: ReturnType<typeof setTimeout>;
+  resolve: (meshes: OcctPackedMesh[]) => void;
+  reject: (error: Error) => void;
+}
+
+interface CadScadAssetInput {
+  filename: string;
+  originalFilename: string;
+  storedFormat: CadStoredFormat;
+}
+
+interface CadScadOptions {
+  extrudeHeightMm: number;
+  svgDpi: number;
+  center2d: boolean;
+}
+
+const MAX_SCAD_BYTES = 1 * 1024 * 1024;
+const MAX_ASSET_BYTES = 25 * 1024 * 1024;
+const MAX_STL_TRIANGLES = 500000;
+const OCCT_TIMEOUT_MS = 90000;
+const ALLOWED_CAD_FILENAME_PATTERN = /^cad_[1-9]\d*\.(?:stl|svg|dxf|off)$/;
+
+const SUPPORTED_FORMATS = new Set<string>([
+  'scad',
+  'stl',
+  'obj',
+  'ply',
+  '3mf',
+  'glb',
+  'gltf',
+  'amf',
+  'dae',
+  'off',
+  'svg',
+  'dxf',
+  'step',
+  'stp',
+  'iges',
+  'igs',
+  'brep',
+]);
+
+const MESH_OR_BREP_FORMATS = new Set<string>([
+  'stl',
+  'obj',
+  'ply',
+  '3mf',
+  'glb',
+  'gltf',
+  'amf',
+  'dae',
+  'step',
+  'stp',
+  'iges',
+  'igs',
+  'brep',
+]);
+
+const CAD_2D_FORMATS = new Set<string>(['svg', 'dxf']);
+
+let occtWorker: Worker | null = null;
+let nextOcctRequestId = 0;
+const pendingOcctRequests = new Map<number, PendingOcctRequest>();
+
+function toExactArrayBuffer(view: ArrayBufferView): ArrayBuffer {
+  const copy = new Uint8Array(view.byteLength);
+  copy.set(new Uint8Array(view.buffer, view.byteOffset, view.byteLength));
+  return copy.buffer;
+}
+
+function replaceExtensionWithStl(filename: string): string {
+  const trimmed = filename.trim();
+  const lastDot = trimmed.lastIndexOf('.');
+  if (lastDot <= 0) {
+    return `${trimmed}.stl`;
+  }
+  return `${trimmed.slice(0, lastDot)}.stl`;
+}
+
+function formatScadNumber(value: number): string {
+  return Number(value.toFixed(4)).toString();
+}
+
+function sanitizeScadComment(text: string): string {
+  return text.replace(/[\r\n]+/g, ' ').trim();
+}
+
+async function readUtf8Text(file: File, maxBytes: number, label: string): Promise<string> {
+  if (file.size > maxBytes) {
+    const maxMb = Math.round(maxBytes / (1024 * 1024));
+    throw new Error(`${label} exceeds the ${maxMb} MB limit.`);
+  }
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  for (const byte of bytes) {
+    if (byte === 0) {
+      throw new Error(`${label} contains binary NUL bytes and cannot be read as text.`);
+    }
+  }
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    throw new Error(`${label} is not valid UTF-8 text.`);
+  }
+}
+
+function disposeObject3D(root: THREE.Object3D): void {
+  root.traverse((child) => {
+    if (child instanceof THREE.Mesh) {
+      if (child.geometry instanceof THREE.BufferGeometry) {
+        child.geometry.dispose();
+      }
+      if (Array.isArray(child.material)) {
+        for (const material of child.material) {
+          if (material instanceof THREE.Material) {
+            material.dispose();
+          }
+        }
+      } else if (child.material instanceof THREE.Material) {
+        child.material.dispose();
+      }
+    }
+  });
+}
+
+function inspectBinaryStl(buffer: ArrayBuffer): BinaryStlMetrics {
+  if (buffer.byteLength < 84) {
+    throw new Error('Converted STL is empty or truncated.');
+  }
+  if (buffer.byteLength > MAX_ASSET_BYTES) {
+    throw new Error(
+      'Converted binary STL exceeds the 25 MB upload limit. Try simplifying the mesh before importing.',
+    );
+  }
+
+  const view = new DataView(buffer);
+  const triangleCount = view.getUint32(80, true);
+  if (triangleCount < 1) {
+    throw new Error('Converted model contains no triangles.');
+  }
+  if (triangleCount > MAX_STL_TRIANGLES) {
+    throw new Error(
+      `Converted model has ${triangleCount.toLocaleString()} triangles, exceeding the ${MAX_STL_TRIANGLES.toLocaleString()} triangle limit.`,
+    );
+  }
+  const expectedBytes = 84 + triangleCount * 50;
+  if (expectedBytes !== buffer.byteLength) {
+    throw new Error('Converted binary STL header does not match its byte length.');
+  }
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let minZ = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let maxZ = -Infinity;
+
+  let offset = 84;
+  while (offset < buffer.byteLength) {
+    let vertexOffset = offset + 12;
+    const vertexEnd = offset + 48;
+    while (vertexOffset < vertexEnd) {
+      const vx = view.getFloat32(vertexOffset, true);
+      const vy = view.getFloat32(vertexOffset + 4, true);
+      const vz = view.getFloat32(vertexOffset + 8, true);
+      if (!Number.isFinite(vx) || !Number.isFinite(vy) || !Number.isFinite(vz)) {
+        throw new Error('Converted STL contains non-finite vertex coordinates.');
+      }
+      if (vx < minX) {
+        minX = vx;
+      }
+      if (vy < minY) {
+        minY = vy;
+      }
+      if (vz < minZ) {
+        minZ = vz;
+      }
+      if (vx > maxX) {
+        maxX = vx;
+      }
+      if (vy > maxY) {
+        maxY = vy;
+      }
+      if (vz > maxZ) {
+        maxZ = vz;
+      }
+      vertexOffset += 12;
+    }
+    offset += 50;
+  }
+
+  return {
+    triangleCount,
+    sizeX: maxX - minX,
+    sizeY: maxY - minY,
+    sizeZ: maxZ - minZ,
+    bboxMin: [minX, minY, minZ],
+    bboxMax: [maxX, maxY, maxZ],
+  };
+}
+
+function applyTransformAndExportStl(
+  sourceObject: THREE.Object3D,
+  transform: CadImportTransform,
+): { buffer: ArrayBuffer; metrics: BinaryStlMetrics } {
+  if (
+    !Number.isFinite(transform.scaleFactor) ||
+    transform.scaleFactor <= 0 ||
+    transform.scaleFactor > 1000000
+  ) {
+    throw new Error('Scale factor must be a positive finite number.');
+  }
+
+  const pivot = new THREE.Group();
+  pivot.add(sourceObject);
+
+  if (transform.rotateYUpToZUp) {
+    pivot.rotation.x = Math.PI / 2;
+  }
+  if (transform.scaleFactor !== 1) {
+    pivot.scale.setScalar(transform.scaleFactor);
+  }
+  pivot.updateMatrixWorld(true);
+
+  if (transform.centerOnBuildPlate) {
+    const box = new THREE.Box3().setFromObject(pivot);
+    if (!box.isEmpty()) {
+      const centerX = (box.min.x + box.max.x) / 2;
+      const centerY = (box.min.y + box.max.y) / 2;
+      const minZ = box.min.z;
+      pivot.position.set(-centerX, -centerY, -minZ);
+      pivot.updateMatrixWorld(true);
+    }
+  }
+
+  const exporter = new STLExporter();
+  const dataView = exporter.parse(pivot, { binary: true });
+  const buffer = toExactArrayBuffer(dataView);
+  const metrics = inspectBinaryStl(buffer);
+  return { buffer, metrics };
+}
+
+function terminateOcctWorker(errorMessage: string): void {
+  if (occtWorker !== null) {
+    occtWorker.terminate();
+    occtWorker = null;
+  }
+  for (const pending of pendingOcctRequests.values()) {
+    clearTimeout(pending.timeoutId);
+    pending.reject(new Error(errorMessage));
+  }
+  pendingOcctRequests.clear();
+}
+
+function ensureOcctWorker(): Worker {
+  if (occtWorker !== null) {
+    return occtWorker;
+  }
+
+  const worker = new Worker(new URL('../workers/occtImportWorker.ts', import.meta.url), {
+    type: 'module',
+  });
+
+  worker.onmessage = (event: MessageEvent<OcctWorkerResponse>) => {
+    const response = event.data;
+    const pending = pendingOcctRequests.get(response.id);
+    if (pending === undefined) {
+      return;
+    }
+    pendingOcctRequests.delete(response.id);
+    clearTimeout(pending.timeoutId);
+    if (response.ok) {
+      pending.resolve(response.meshes);
+    } else {
+      pending.reject(new Error(response.error));
+    }
+  };
+
+  worker.onerror = (event: ErrorEvent) => {
+    const message =
+      event.message.length > 0 ? event.message : 'CAD triangulation worker failed unexpectedly.';
+    terminateOcctWorker(message);
+  };
+
+  occtWorker = worker;
+  return worker;
+}
+
+function triangulateBrepInWorker(
+  format: OcctBrepFormat,
+  buffer: ArrayBuffer,
+): Promise<OcctPackedMesh[]> {
+  const worker = ensureOcctWorker();
+  nextOcctRequestId += 1;
+  const id = nextOcctRequestId;
+
+  return new Promise<OcctPackedMesh[]>((resolve, reject) => {
+    const timeoutId = setTimeout(() => {
+      terminateOcctWorker('CAD triangulation timed out after 90 seconds.');
+    }, OCCT_TIMEOUT_MS);
+
+    pendingOcctRequests.set(id, { timeoutId, resolve, reject });
+    const request: OcctWorkerRequest = { id, format, buffer };
+    worker.postMessage(request, [buffer]);
+  });
+}
+
+function buildGroupFromOcctMeshes(meshes: OcctPackedMesh[]): THREE.Group {
+  const group = new THREE.Group();
+  for (const meshData of meshes) {
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(meshData.positions, 3));
+    if (meshData.indices !== null) {
+      geometry.setIndex(new THREE.BufferAttribute(meshData.indices, 1));
+    }
+    group.add(new THREE.Mesh(geometry));
+  }
+  return group;
+}
+
+function mapBrepFormat(sourceFormat: string): OcctBrepFormat | null {
+  switch (sourceFormat) {
+    case 'step':
+    case 'stp':
+      return 'step';
+    case 'iges':
+    case 'igs':
+      return 'iges';
+    case 'brep':
+      return 'brep';
+    default:
+      return null;
+  }
+}
+
+function checkGltfExternalDependencies(gltfText: string): void {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(gltfText) as unknown;
+  } catch {
+    throw new Error('glTF file is not valid JSON.');
+  }
+  if (typeof parsed !== 'object' || parsed === null || !('buffers' in parsed)) {
+    return;
+  }
+  const buffers = (parsed as { buffers: unknown }).buffers;
+  if (!Array.isArray(buffers)) {
+    return;
+  }
+  for (const entry of buffers) {
+    if (typeof entry === 'object' && entry !== null && 'uri' in entry) {
+      const uri = (entry as { uri: unknown }).uri;
+      if (typeof uri === 'string' && !uri.startsWith('data:')) {
+        throw new Error(
+          'This .gltf file references an external binary buffer. Export as a single-file .glb or embedded .gltf instead.',
+        );
+      }
+    }
+  }
+}
+
+async function parseMeshObject(
+  file: File,
+  sourceFormat: string,
+  onProgress: (status: string) => void,
+): Promise<THREE.Object3D> {
+  switch (sourceFormat) {
+    case 'stl': {
+      onProgress('Parsing STL mesh...');
+      const buffer = toExactArrayBuffer(new Uint8Array(await file.arrayBuffer()));
+      const geometry = new STLLoader().parse(buffer);
+      const group = new THREE.Group();
+      group.add(new THREE.Mesh(geometry));
+      return group;
+    }
+    case 'obj': {
+      onProgress('Parsing OBJ mesh...');
+      const text = await readUtf8Text(file, MAX_ASSET_BYTES * 2, 'OBJ file');
+      return new OBJLoader().parse(text);
+    }
+    case 'ply': {
+      onProgress('Parsing PLY mesh...');
+      const buffer = toExactArrayBuffer(new Uint8Array(await file.arrayBuffer()));
+      const geometry = new PLYLoader().parse(buffer);
+      const group = new THREE.Group();
+      group.add(new THREE.Mesh(geometry));
+      return group;
+    }
+    case 'glb': {
+      onProgress('Parsing GLB model...');
+      const buffer = toExactArrayBuffer(new Uint8Array(await file.arrayBuffer()));
+      const gltf = await new GLTFLoader().parseAsync(buffer, '');
+      return gltf.scene;
+    }
+    case 'gltf': {
+      onProgress('Parsing glTF model...');
+      const text = await readUtf8Text(file, MAX_ASSET_BYTES * 2, 'glTF file');
+      checkGltfExternalDependencies(text);
+      const gltf = await new GLTFLoader().parseAsync(text, '');
+      return gltf.scene;
+    }
+    case '3mf': {
+      onProgress('Parsing 3MF model...');
+      const buffer = toExactArrayBuffer(new Uint8Array(await file.arrayBuffer()));
+      return new ThreeMFLoader().parse(buffer);
+    }
+    case 'amf': {
+      onProgress('Parsing AMF model...');
+      const buffer = toExactArrayBuffer(new Uint8Array(await file.arrayBuffer()));
+      return new AMFLoader().parse(buffer);
+    }
+    case 'dae': {
+      onProgress('Parsing Collada DAE model...');
+      const text = await readUtf8Text(file, MAX_ASSET_BYTES * 2, 'Collada file');
+      const collada = new ColladaLoader().parse(text, '');
+      return collada.scene;
+    }
+    default:
+      throw new Error(`Unsupported mesh format: .${sourceFormat}`);
+  }
+}
+
+function validateSvgText(svgText: string): void {
+  if (!/<svg[\s>]/i.test(svgText)) {
+    throw new Error('SVG file is missing a root <svg> element.');
+  }
+  if (
+    /<script\b/i.test(svgText) ||
+    /javascript:/i.test(svgText) ||
+    /<foreignObject\b/i.test(svgText) ||
+    /\bon[a-z]+\s*=/i.test(svgText)
+  ) {
+    throw new Error('SVG file contains disallowed script or embedded HTML content.');
+  }
+}
+
+function validateDxfText(dxfText: string): void {
+  const upper = dxfText.toUpperCase();
+  if (upper.trim().length === 0 || !upper.includes('SECTION') || !upper.includes('EOF')) {
+    throw new Error('DXF file is missing required SECTION/EOF markers.');
+  }
+}
+
+function buildStlAssetResult(
+  originalFilename: string,
+  sourceFormat: string,
+  buffer: ArrayBuffer,
+  metrics: BinaryStlMetrics,
+): AssetConversionResult {
+  return {
+    kind: 'asset',
+    originalFilename,
+    sourceFormat,
+    storedFormat: 'stl',
+    blob: new Blob([buffer], { type: 'model/stl' }),
+    uploadFilename: replaceExtensionWithStl(originalFilename),
+    triangleCount: metrics.triangleCount,
+    sizeX: metrics.sizeX,
+    sizeY: metrics.sizeY,
+    sizeZ: metrics.sizeZ,
+    bboxMin: metrics.bboxMin,
+    bboxMax: metrics.bboxMax,
+    supportsTransform: true,
+    canDownloadStl: true,
+  };
+}
+
+function validateAndInspectOffText(offText: string): BinaryStlMetrics {
+  const cleanLines: string[] = [];
+  for (const rawLine of offText.split(/\r?\n/)) {
+    const hashIndex = rawLine.indexOf('#');
+    const withoutComment = hashIndex >= 0 ? rawLine.slice(0, hashIndex) : rawLine;
+    const trimmed = withoutComment.trim();
+    if (trimmed.length > 0) {
+      cleanLines.push(trimmed);
+    }
+  }
+
+  if (cleanLines.length < 3) {
+    throw new Error('OFF file is incomplete or empty.');
+  }
+
+  let headerIndex = 0;
+  const firstLine = cleanLines[0];
+  let countTokens: string[];
+  if (firstLine === 'OFF' || firstLine === 'COFF' || firstLine === 'NOFF') {
+    headerIndex = 1;
+    countTokens = cleanLines[1].split(/\s+/);
+  } else if (/^(?:OFF|COFF|NOFF)\s+/.test(firstLine)) {
+    headerIndex = 0;
+    countTokens = firstLine.replace(/^(?:OFF|COFF|NOFF)\s+/, '').split(/\s+/);
+  } else {
+    throw new Error('OFF file must start with an OFF header.');
+  }
+
+  if (countTokens.length < 2) {
+    throw new Error('OFF header is missing vertex and face counts.');
+  }
+
+  const vertexCount = Number(countTokens[0]);
+  const faceCount = Number(countTokens[1]);
+  if (
+    !Number.isInteger(vertexCount) ||
+    vertexCount < 3 ||
+    !Number.isInteger(faceCount) ||
+    faceCount < 1
+  ) {
+    throw new Error('OFF header has invalid vertex or face counts.');
+  }
+  if (cleanLines.length < headerIndex + 1 + vertexCount + faceCount) {
+    throw new Error('OFF file ended before all vertices and faces were listed.');
+  }
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let minZ = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let maxZ = -Infinity;
+
+  let lineIndex = headerIndex + 1;
+  const vertexEndLine = lineIndex + vertexCount;
+  while (lineIndex < vertexEndLine) {
+    const parts = cleanLines[lineIndex].split(/\s+/);
+    if (parts.length < 3) {
+      throw new Error('OFF file contains a malformed vertex line.');
+    }
+    const vx = Number(parts[0]);
+    const vy = Number(parts[1]);
+    const vz = Number(parts[2]);
+    if (!Number.isFinite(vx) || !Number.isFinite(vy) || !Number.isFinite(vz)) {
+      throw new Error('OFF file contains non-finite vertex coordinates.');
+    }
+    if (vx < minX) {
+      minX = vx;
+    }
+    if (vy < minY) {
+      minY = vy;
+    }
+    if (vz < minZ) {
+      minZ = vz;
+    }
+    if (vx > maxX) {
+      maxX = vx;
+    }
+    if (vy > maxY) {
+      maxY = vy;
+    }
+    if (vz > maxZ) {
+      maxZ = vz;
+    }
+    lineIndex += 1;
+  }
+
+  let triangleCount = 0;
+  const faceEndLine = vertexEndLine + faceCount;
+  while (lineIndex < faceEndLine) {
+    const parts = cleanLines[lineIndex].split(/\s+/);
+    const faceVertexCount = Number(parts[0]);
+    if (
+      !Number.isInteger(faceVertexCount) ||
+      faceVertexCount < 3 ||
+      parts.length < faceVertexCount + 1
+    ) {
+      throw new Error('OFF file contains a malformed face line.');
+    }
+    let idxPos = 1;
+    while (idxPos <= faceVertexCount) {
+      const vertexIndex = Number(parts[idxPos]);
+      if (!Number.isInteger(vertexIndex) || vertexIndex < 0 || vertexIndex >= vertexCount) {
+        throw new Error('OFF file contains an out-of-range vertex index.');
+      }
+      idxPos += 1;
+    }
+    triangleCount += faceVertexCount - 2;
+    lineIndex += 1;
+  }
+
+  if (triangleCount < 1 || triangleCount > MAX_STL_TRIANGLES) {
+    throw new Error(`OFF file triangle count (${triangleCount}) is outside allowed bounds.`);
+  }
+
+  return {
+    triangleCount,
+    sizeX: maxX - minX,
+    sizeY: maxY - minY,
+    sizeZ: maxZ - minZ,
+    bboxMin: [minX, minY, minZ],
+    bboxMax: [maxX, maxY, maxZ],
+  };
+}
+
+export const CAD_FILE_ACCEPT =
+  '.scad,.stl,.obj,.ply,.3mf,.glb,.gltf,.amf,.dae,.off,.svg,.dxf,.step,.stp,.iges,.igs,.brep';
+
+export interface CadImportTransform {
+  scaleFactor: number;
+  rotateYUpToZUp: boolean;
+  centerOnBuildPlate: boolean;
+}
+
+export type CadConversionResult = ScadConversionResult | AssetConversionResult;
+
+/**
+ * Extracts and validates the lowercase CAD file extension from a filename.
+ */
+export function detectCadFormat(filename: string): string {
+  const trimmed = filename.trim();
+  const lastDot = trimmed.lastIndexOf('.');
+  if (lastDot <= 0 || lastDot === trimmed.length - 1) {
+    throw new Error('File must have a supported CAD extension (e.g. .stl, .step, .obj, .svg).');
+  }
+  const extension = trimmed.slice(lastDot + 1).toLowerCase();
+  if (!SUPPORTED_FORMATS.has(extension)) {
+    throw new Error(
+      `Unsupported CAD format ".${extension}". Supported formats: ${CAD_FILE_ACCEPT.replace(/,/g, ', ')}.`,
+    );
+  }
+  return extension;
+}
+
+export function isMeshOrBrepFormat(sourceFormat: string): boolean {
+  return MESH_OR_BREP_FORMATS.has(sourceFormat.trim().toLowerCase());
+}
+
+export function is2dCadFormat(sourceFormat: string): boolean {
+  return CAD_2D_FORMATS.has(sourceFormat.trim().toLowerCase());
+}
+
+/**
+ * Converts a user-selected CAD, 3D mesh, 2D vector, or OpenSCAD file in the
+ * browser. B-Rep and 3D mesh formats are transformed and normalized to binary
+ * STL; .scad is returned as UTF-8 source; .svg/.dxf/.off are validated as
+ * native OpenSCAD assets.
+ */
+export async function convertCadFile(
+  file: File,
+  transform: CadImportTransform,
+  onProgress: (status: string) => void,
+): Promise<CadConversionResult> {
+  const originalFilename = file.name.trim();
+  const sourceFormat = detectCadFormat(originalFilename);
+  if (file.size === 0) {
+    throw new Error('Selected CAD file is empty.');
+  }
+
+  if (sourceFormat === 'scad') {
+    onProgress('Reading OpenSCAD source...');
+    const scadCode = await readUtf8Text(file, MAX_SCAD_BYTES, 'OpenSCAD file');
+    if (scadCode.trim().length === 0) {
+      throw new Error('OpenSCAD file is empty.');
+    }
+    return {
+      kind: 'scad',
+      originalFilename,
+      sourceFormat: 'scad',
+      scadCode,
+    };
+  }
+
+  const brepFormat = mapBrepFormat(sourceFormat);
+  if (brepFormat !== null) {
+    onProgress(`Triangulating ${sourceFormat.toUpperCase()} geometry in browser...`);
+    const rawBuffer = toExactArrayBuffer(new Uint8Array(await file.arrayBuffer()));
+    const occtMeshes = await triangulateBrepInWorker(brepFormat, rawBuffer);
+    onProgress('Normalizing mesh to binary STL...');
+    const group = buildGroupFromOcctMeshes(occtMeshes);
+    try {
+      const { buffer, metrics } = applyTransformAndExportStl(group, transform);
+      return buildStlAssetResult(originalFilename, sourceFormat, buffer, metrics);
+    } finally {
+      disposeObject3D(group);
+    }
+  }
+
+  if (isMeshOrBrepFormat(sourceFormat)) {
+    const parsedObject = await parseMeshObject(file, sourceFormat, onProgress);
+    try {
+      onProgress('Normalizing mesh to binary STL...');
+      const { buffer, metrics } = applyTransformAndExportStl(parsedObject, transform);
+      return buildStlAssetResult(originalFilename, sourceFormat, buffer, metrics);
+    } finally {
+      disposeObject3D(parsedObject);
+    }
+  }
+
+  if (sourceFormat === 'svg') {
+    onProgress('Validating SVG vector...');
+    const svgText = await readUtf8Text(file, MAX_ASSET_BYTES, 'SVG file');
+    validateSvgText(svgText);
+    return {
+      kind: 'asset',
+      originalFilename,
+      sourceFormat: 'svg',
+      storedFormat: 'svg',
+      blob: new Blob([svgText], { type: 'image/svg+xml' }),
+      uploadFilename: originalFilename,
+      triangleCount: 0,
+      sizeX: 0,
+      sizeY: 0,
+      sizeZ: 0,
+      bboxMin: [0, 0, 0],
+      bboxMax: [0, 0, 0],
+      supportsTransform: false,
+      canDownloadStl: false,
+    };
+  }
+
+  if (sourceFormat === 'dxf') {
+    onProgress('Validating DXF drawing...');
+    const dxfText = await readUtf8Text(file, MAX_ASSET_BYTES, 'DXF file');
+    validateDxfText(dxfText);
+    return {
+      kind: 'asset',
+      originalFilename,
+      sourceFormat: 'dxf',
+      storedFormat: 'dxf',
+      blob: new Blob([dxfText], { type: 'application/dxf' }),
+      uploadFilename: originalFilename,
+      triangleCount: 0,
+      sizeX: 0,
+      sizeY: 0,
+      sizeZ: 0,
+      bboxMin: [0, 0, 0],
+      bboxMax: [0, 0, 0],
+      supportsTransform: false,
+      canDownloadStl: false,
+    };
+  }
+
+  onProgress('Validating OFF mesh...');
+  const offText = await readUtf8Text(file, MAX_ASSET_BYTES, 'OFF file');
+  const metrics = validateAndInspectOffText(offText);
+  return {
+    kind: 'asset',
+    originalFilename,
+    sourceFormat: 'off',
+    storedFormat: 'off',
+    blob: new Blob([offText], { type: 'text/plain' }),
+    uploadFilename: originalFilename,
+    triangleCount: metrics.triangleCount,
+    sizeX: metrics.sizeX,
+    sizeY: metrics.sizeY,
+    sizeZ: metrics.sizeZ,
+    bboxMin: metrics.bboxMin,
+    bboxMax: metrics.bboxMax,
+    supportsTransform: false,
+    canDownloadStl: false,
+  };
+}
+
+/**
+ * Generates clean, editable starter OpenSCAD code referencing an uploaded
+ * `cad_<id>.<ext>` asset.
+ */
+export function generateCadImportScad(
+  asset: CadScadAssetInput,
+  options: CadScadOptions,
+): string {
+  if (!ALLOWED_CAD_FILENAME_PATTERN.test(asset.filename)) {
+    throw new Error(`Invalid CAD asset filename: ${asset.filename}`);
+  }
+  const safeOriginalName = sanitizeScadComment(asset.originalFilename);
+  const label = safeOriginalName.length > 0 ? safeOriginalName : asset.filename;
+
+  switch (asset.storedFormat) {
+    case 'stl':
+    case 'off': {
+      const lines = [
+        `// Imported CAD model: ${label}`,
+        'scale_factor = 1.0;',
+        '',
+        'scale([scale_factor, scale_factor, scale_factor])',
+        `  import("${asset.filename}");`,
+      ];
+      return `${lines.join('\n')}\n`;
+    }
+    case 'svg': {
+      if (!Number.isFinite(options.extrudeHeightMm) || options.extrudeHeightMm <= 0) {
+        throw new Error('extrudeHeightMm must be a positive number.');
+      }
+      if (!Number.isFinite(options.svgDpi) || options.svgDpi <= 0) {
+        throw new Error('svgDpi must be a positive number.');
+      }
+      const centerLiteral = options.center2d ? 'true' : 'false';
+      const lines = [
+        `// Imported SVG vector: ${label}`,
+        `extrude_height = ${formatScadNumber(options.extrudeHeightMm)};`,
+        `svg_dpi = ${formatScadNumber(options.svgDpi)};`,
+        '',
+        'linear_extrude(height = extrude_height)',
+        `  import("${asset.filename}", dpi = svg_dpi, center = ${centerLiteral});`,
+      ];
+      return `${lines.join('\n')}\n`;
+    }
+    case 'dxf': {
+      if (!Number.isFinite(options.extrudeHeightMm) || options.extrudeHeightMm <= 0) {
+        throw new Error('extrudeHeightMm must be a positive number.');
+      }
+      const centerLiteral = options.center2d ? 'true' : 'false';
+      const lines = [
+        `// Imported DXF drawing: ${label}`,
+        `extrude_height = ${formatScadNumber(options.extrudeHeightMm)};`,
+        '',
+        'linear_extrude(height = extrude_height)',
+        `  import("${asset.filename}", center = ${centerLiteral});`,
+      ];
+      return `${lines.join('\n')}\n`;
+    }
+  }
+}

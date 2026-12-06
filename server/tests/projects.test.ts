@@ -18,6 +18,7 @@ interface LatestVersion {
   createdAt: string;
   scadCode: string;
   images: { imageId: number; role: string }[];
+  cadAssets: { cadAssetId: number; filename: string; storedFormat: string }[];
 }
 
 interface RemixOrigin {
@@ -183,6 +184,7 @@ describe('projects API', () => {
     assertIsoTimestamp(project.updatedAt, 'project updatedAt');
 
     assert.deepEqual(Object.keys(project.latestVersion).sort(), [
+      'cadAssets',
       'createdAt',
       'hasThumbnail',
       'images',
@@ -199,6 +201,7 @@ describe('projects API', () => {
     assert.equal(project.latestVersion.prompt, null);
     assert.equal(project.latestVersion.hasThumbnail, false);
     assert.deepEqual(project.latestVersion.images, []);
+    assert.deepEqual(project.latestVersion.cadAssets, []);
     assert.ok(
       project.latestVersion.scadCode.includes('cube(10);'),
       `starter code should render something, got: ${project.latestVersion.scadCode}`,

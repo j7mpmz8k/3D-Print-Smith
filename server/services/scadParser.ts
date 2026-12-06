@@ -1,5 +1,24 @@
+import type { CadStoredFormat } from './cadValidation';
+
 const IMAGE_REFERENCE_PATTERN = /(?<![a-zA-Z0-9_./-])img_([1-9]\d*)\.png(?![a-zA-Z0-9_.-])/g;
-const MAX_IMAGE_ID = 2147483647;
+const CAD_ASSET_REFERENCE_PATTERN =
+  /(?<![a-zA-Z0-9_./-])cad_([1-9]\d*)\.(stl|svg|dxf|off)(?![a-zA-Z0-9_.-])/g;
+const MAX_ASSET_ID = 2147483647;
+
+function parseMatchedCadExtension(raw: string): CadStoredFormat | null {
+  switch (raw) {
+    case 'stl':
+      return 'stl';
+    case 'svg':
+      return 'svg';
+    case 'dxf':
+      return 'dxf';
+    case 'off':
+      return 'off';
+    default:
+      return null;
+  }
+}
 
 // Anchored so only standalone `img_<id>.png` references match: path- or
 // dot-prefixed names (`subdir/img_3.png`, `../img_4.png`, `.img_5.png`), names
@@ -58,13 +77,18 @@ function maskComments(scadCode: string): string {
   return chars.join('');
 }
 
+export interface CadAssetReference {
+  cadAssetId: number;
+  extension: CadStoredFormat;
+}
+
 export class ScadParser {
   extractGeometryImageIds(scadCode: string): number[] {
     const masked = maskComments(scadCode);
     const imageIds: number[] = [];
     for (const match of masked.matchAll(IMAGE_REFERENCE_PATTERN)) {
       const imageId = Number(match[1]);
-      if (imageId > MAX_IMAGE_ID) {
+      if (imageId > MAX_ASSET_ID) {
         continue;
       }
       if (!imageIds.includes(imageId)) {
@@ -82,7 +106,7 @@ export class ScadParser {
     let copiedUpTo = 0;
     for (const match of masked.matchAll(IMAGE_REFERENCE_PATTERN)) {
       const imageId = Number(match[1]);
-      if (imageId > MAX_IMAGE_ID) {
+      if (imageId > MAX_ASSET_ID) {
         continue;
       }
       const replacement = idMap.get(imageId);
@@ -91,6 +115,52 @@ export class ScadParser {
       }
       rewritten += scadCode.slice(copiedUpTo, match.index);
       rewritten += `img_${replacement}.png`;
+      copiedUpTo = match.index + match[0].length;
+    }
+    rewritten += scadCode.slice(copiedUpTo);
+    return rewritten;
+  }
+
+  extractGeometryCadAssets(scadCode: string): CadAssetReference[] {
+    const masked = maskComments(scadCode);
+    const references: CadAssetReference[] = [];
+    const seenKeys = new Set<string>();
+    for (const match of masked.matchAll(CAD_ASSET_REFERENCE_PATTERN)) {
+      const cadAssetId = Number(match[1]);
+      if (cadAssetId > MAX_ASSET_ID) {
+        continue;
+      }
+      const extension = parseMatchedCadExtension(match[2]);
+      if (extension === null) {
+        continue;
+      }
+      // Deduplicate by (cadAssetId, extension) so referencing the same ID with
+      // two different extensions keeps both and lets VersionModel reject the
+      // mismatch cleanly.
+      const key = `${cadAssetId}.${extension}`;
+      if (!seenKeys.has(key)) {
+        seenKeys.add(key);
+        references.push({ cadAssetId, extension });
+      }
+    }
+    return references;
+  }
+
+  rewriteCadAssetIds(scadCode: string, idMap: Map<number, number>): string {
+    const masked = maskComments(scadCode);
+    let rewritten = '';
+    let copiedUpTo = 0;
+    for (const match of masked.matchAll(CAD_ASSET_REFERENCE_PATTERN)) {
+      const cadAssetId = Number(match[1]);
+      if (cadAssetId > MAX_ASSET_ID) {
+        continue;
+      }
+      const replacement = idMap.get(cadAssetId);
+      if (replacement === undefined) {
+        continue;
+      }
+      rewritten += scadCode.slice(copiedUpTo, match.index);
+      rewritten += `cad_${replacement}.${match[2]}`;
       copiedUpTo = match.index + match[0].length;
     }
     rewritten += scadCode.slice(copiedUpTo);

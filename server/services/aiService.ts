@@ -1,4 +1,5 @@
 import { GatewayTimeoutError, UpstreamError } from '../errors';
+import type { CadStoredFormat } from './cadValidation';
 import type { ImageMimeType } from './imageHeader';
 
 const SYSTEM_PROMPT_VERSION = 'v1';
@@ -12,9 +13,10 @@ const SYSTEM_PROMPT = [
   '4. Put tunable design parameters at the top of the file with short explanatory comments.',
   '5. Keep `$fn <= 96` everywhere so rendering remains fast and reliable.',
   '6. Only reference geometry images using the exact `img_<id>.png` filenames listed in the user message. Never invent or guess image filenames.',
-  '7. Preserve the existing geometry in the current OpenSCAD code unless the user explicitly asks to change or replace it.',
-  '8. Ensure the result forms valid, watertight, manifold 3D geometry suitable for slicing and 3D printing.',
-  '9. Keep your reasoning brief and output clean, concise OpenSCAD code.',
+  '7. Only reference CAD geometry files using the exact `cad_<id>.<ext>` filenames listed in the user message (`import("cad_<id>.stl")` or `import("cad_<id>.off")` for 3D meshes, and `linear_extrude(height = ...) import("cad_<id>.svg", dpi = 96)` or `linear_extrude(height = ...) import("cad_<id>.dxf")` for 2D vectors). Never invent or guess CAD filenames.',
+  '8. Preserve the existing geometry in the current OpenSCAD code unless the user explicitly asks to change or replace it.',
+  '9. Ensure the result forms valid, watertight, manifold 3D geometry suitable for slicing and 3D printing.',
+  '10. Keep your reasoning brief and output clean, concise OpenSCAD code.',
 ].join('\n');
 
 const MAX_ERROR_DETAIL_LENGTH = 240;
@@ -56,6 +58,7 @@ interface AiGenerateRequest {
   prompt: string;
   geometryImages: AiGeometryImage[];
   referenceImages: AiReferenceImage[];
+  cadAssets: AiCadAsset[];
   signal: AbortSignal | null;
 }
 
@@ -158,6 +161,11 @@ function isTruncatedChoice(parsedBody: unknown): boolean {
   return firstChoice !== undefined && firstChoice.finish_reason === 'length';
 }
 
+function formatMm(value: number): string {
+  const rounded = Number(value.toFixed(2));
+  return rounded === 0 ? '0' : String(rounded);
+}
+
 function buildUserText(request: AiGenerateRequest): string {
   const sections: string[] = [];
 
@@ -172,6 +180,20 @@ function buildUserText(request: AiGenerateRequest): string {
     sections.push(lines.join('\n'));
   } else {
     sections.push('Available geometry images: none');
+  }
+
+  if (request.cadAssets.length > 0) {
+    const lines = ['Available CAD geometry files (reference by exact filename only):'];
+    for (const asset of request.cadAssets) {
+      const sizeStr = `${formatMm(asset.sizeX)}x${formatMm(asset.sizeY)}x${formatMm(asset.sizeZ)} mm`;
+      const bboxStr = `[${formatMm(asset.bboxMinX)}..${formatMm(asset.bboxMaxX)}, ${formatMm(asset.bboxMinY)}..${formatMm(asset.bboxMaxY)}, ${formatMm(asset.bboxMinZ)}..${formatMm(asset.bboxMaxZ)}]`;
+      lines.push(
+        `- ${asset.filename} (${asset.sourceFormat}, ${sizeStr}, bbox ${bboxStr}, ${asset.triangleCount} tris)`,
+      );
+    }
+    sections.push(lines.join('\n'));
+  } else {
+    sections.push('Available CAD geometry files: none');
   }
 
   if (request.referenceImages.length > 0) {
@@ -388,6 +410,23 @@ export interface AiReferenceImage {
   imageId: number;
   mimeType: ImageMimeType;
   data: Buffer;
+}
+
+export interface AiCadAsset {
+  cadAssetId: number;
+  filename: string;
+  sourceFormat: string;
+  storedFormat: CadStoredFormat;
+  triangleCount: number;
+  sizeX: number;
+  sizeY: number;
+  sizeZ: number;
+  bboxMinX: number;
+  bboxMinY: number;
+  bboxMinZ: number;
+  bboxMaxX: number;
+  bboxMaxY: number;
+  bboxMaxZ: number;
 }
 
 export interface AiGenerateResult {

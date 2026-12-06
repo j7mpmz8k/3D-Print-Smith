@@ -6,10 +6,14 @@ interface WorkerScope {
 }
 
 const LOCALIZATION_NOISE = "Could not initialize localization (application path is '/').";
+const ALLOWED_ASSET_FILENAME_PATTERN =
+  /^(?:img_[1-9]\d*\.png|cad_[1-9]\d*\.(?:stl|svg|dxf|off))$/;
 
 function sanitizeFilename(filename: string): string {
-  const parts = filename.split('/');
-  return parts[parts.length - 1];
+  if (!ALLOWED_ASSET_FILENAME_PATTERN.test(filename)) {
+    throw new Error(`Invalid asset filename: ${filename}`);
+  }
+  return filename;
 }
 
 function formatErrorText(stderrLines: string[], thrownError: unknown): string {
@@ -55,9 +59,9 @@ async function compileScad(request: RenderWorkerRequest): Promise<RenderWorkerRe
       },
     });
 
-    for (const image of request.images) {
-      const safeName = sanitizeFilename(image.filename);
-      instance.FS.writeFile('/' + safeName, new Uint8Array(image.bytes));
+    for (const asset of request.assets) {
+      const safeName = sanitizeFilename(asset.filename);
+      instance.FS.writeFile('/' + safeName, new Uint8Array(asset.bytes));
     }
 
     instance.FS.writeFile('/input.scad', request.scadCode);
@@ -110,7 +114,7 @@ async function compileScad(request: RenderWorkerRequest): Promise<RenderWorkerRe
   }
 }
 
-export interface WorkerImageAsset {
+export interface WorkerAsset {
   filename: string;
   bytes: ArrayBuffer;
 }
@@ -118,7 +122,7 @@ export interface WorkerImageAsset {
 export interface RenderWorkerRequest {
   requestId: number;
   scadCode: string;
-  images: WorkerImageAsset[];
+  assets: WorkerAsset[];
 }
 
 export type RenderWorkerResponse =

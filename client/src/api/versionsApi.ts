@@ -1,8 +1,17 @@
+import type { CadStoredFormat } from './cadAssetsApi';
 import { requestJson } from './httpClient';
 
-type VersionSource = 'lithophane' | 'ai' | 'manual' | 'restore' | 'remix' | 'image_edit' | 'blank';
+type VersionSource =
+  | 'lithophane'
+  | 'ai'
+  | 'manual'
+  | 'restore'
+  | 'remix'
+  | 'image_edit'
+  | 'cad_import'
+  | 'blank';
 
-type VersionCreateSource = 'manual' | 'lithophane' | 'image_edit';
+type VersionCreateSource = 'manual' | 'lithophane' | 'image_edit' | 'cad_import';
 
 interface VersionImageLink {
   imageId: number;
@@ -29,6 +38,12 @@ interface ThumbnailUploadResponse {
   hasThumbnail: boolean;
 }
 
+export interface VersionCadAssetLink {
+  cadAssetId: number;
+  filename: string;
+  storedFormat: CadStoredFormat;
+}
+
 export interface VersionSummary {
   versionId: number;
   versionNumber: number;
@@ -42,6 +57,7 @@ export interface VersionSummary {
 export interface VersionDetail extends VersionSummary {
   scadCode: string;
   images: VersionImageLink[];
+  cadAssets: VersionCadAssetLink[];
 }
 
 export function getVersionThumbnailUrl(versionId: number): string {

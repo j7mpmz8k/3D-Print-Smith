@@ -4,6 +4,7 @@ import { BadRequestError, PayloadTooLargeError } from '../errors';
 
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 const MAX_THUMBNAIL_BYTES = 2 * 1024 * 1024;
+const MAX_CAD_ASSET_BYTES = 25 * 1024 * 1024;
 
 function createUploadLimits(fileSize: number): multer.Options {
   return {
@@ -44,6 +45,7 @@ function createSingleUploadMiddleware(
 
 const imageMulter = multer(createUploadLimits(MAX_UPLOAD_BYTES));
 const thumbnailMulter = multer(createUploadLimits(MAX_THUMBNAIL_BYTES));
+const cadAssetMulter = multer(createUploadLimits(MAX_CAD_ASSET_BYTES));
 
 export const uploadImage = createSingleUploadMiddleware(
   imageMulter.single('file'),
@@ -53,4 +55,9 @@ export const uploadImage = createSingleUploadMiddleware(
 export const thumbnailUpload = createSingleUploadMiddleware(
   thumbnailMulter.single('thumbnail'),
   'Thumbnail is too large (maximum 2 MB)',
+);
+
+export const cadAssetUpload = createSingleUploadMiddleware(
+  cadAssetMulter.single('file'),
+  'CAD file is too large (maximum 25 MB)',
 );

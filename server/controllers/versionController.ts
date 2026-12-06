@@ -5,9 +5,9 @@ import { VersionModel } from '../models/versionModel';
 import { inspectImageBuffer } from '../services/imageHeader';
 import { parsePositiveIntId, requireSessionUserId } from './requestHelpers';
 
-type NewVersionSource = 'manual' | 'lithophane' | 'image_edit';
+type NewVersionSource = 'manual' | 'lithophane' | 'image_edit' | 'cad_import';
 
-const NEW_VERSION_SOURCES = ['manual', 'lithophane', 'image_edit'];
+const NEW_VERSION_SOURCES = ['manual', 'lithophane', 'image_edit', 'cad_import'];
 const MAX_PROMPT_LENGTH = 4000;
 const MAX_THUMBNAIL_DIMENSION = 2048;
 
@@ -32,7 +32,7 @@ function parseVersionInput(req: Request): VersionInput {
     throw new BadRequestError('scadCode and source are required');
   }
   if (!isNewVersionSource(body.source)) {
-    throw new BadRequestError('source must be manual, lithophane, or image_edit');
+    throw new BadRequestError('source must be manual, lithophane, image_edit, or cad_import');
   }
 
   let prompt: string | null = null;

@@ -1,9 +1,11 @@
 import type {
   RenderWorkerRequest,
   RenderWorkerResponse,
-  WorkerImageAsset,
+  WorkerAsset,
 } from '../workers/openscadWorker';
+import { getCadAssetUrl } from '../api/cadAssetsApi';
 import { ApiError, fetchBytes } from '../api/httpClient';
+import { extractCadAssetReferences } from './scadCadRefs';
 import { extractImageReferences } from './scadImageRefs';
 
 interface RenderResult {
@@ -25,6 +27,12 @@ interface PendingTask {
 const RENDER_TIMEOUT_MS = 60000;
 const RENDER_TIMEOUT_MESSAGE = 'OpenSCAD render timed out after 60 seconds';
 
+function toTransferableArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return copy.buffer;
+}
+
 function toRenderError(err: unknown): RenderError {
   if (err instanceof RenderError) {
     return err;
@@ -32,7 +40,7 @@ function toRenderError(err: unknown): RenderError {
   if (err instanceof Error) {
     return new RenderError(err.message, '');
   }
-  return new RenderError('Failed to load images', '');
+  return new RenderError('Failed to load render assets', '');
 }
 
 export class RenderError extends Error {
@@ -53,7 +61,8 @@ export class RenderCancelledError extends Error {
 }
 
 /**
- * Coordinates Web Worker compilation of OpenSCAD code and referenced PNG assets.
+ * Coordinates Web Worker compilation of OpenSCAD code along with referenced
+ * PNG images (`img_<id>.png`) and CAD assets (`cad_<id>.(stl|svg|dxf|off)`).
  * Automatically supersedes older in-flight requests when a newer render arrives.
  */
 export class OpenScadRenderer {
@@ -222,11 +231,12 @@ export class OpenScadRenderer {
     void this.startTask(nextTask);
   }
 
-  private async fetchImages(scadCode: string, signal: AbortSignal): Promise<WorkerImageAsset[]> {
-    const refs = extractImageReferences(scadCode);
-    const assets: WorkerImageAsset[] = [];
+  private async fetchAssets(scadCode: string, signal: AbortSignal): Promise<WorkerAsset[]> {
+    const imageRefs = extractImageReferences(scadCode);
+    const cadRefs = extractCadAssetReferences(scadCode);
+    const assets: WorkerAsset[] = [];
 
-    for (const ref of refs) {
+    for (const ref of imageRefs) {
       let bytes: Uint8Array;
       try {
         bytes = await fetchBytes(`/api/images/${ref.imageId}`, signal);
@@ -236,9 +246,23 @@ export class OpenScadRenderer {
         }
         throw err;
       }
-      // fetchBytes always wraps a freshly allocated ArrayBuffer, so the view
-      // covers its whole buffer and that buffer is a transferable ArrayBuffer.
-      assets.push({ filename: ref.filename, bytes: bytes.buffer as ArrayBuffer });
+      assets.push({ filename: ref.filename, bytes: toTransferableArrayBuffer(bytes) });
+    }
+
+    for (const ref of cadRefs) {
+      let bytes: Uint8Array;
+      try {
+        bytes = await fetchBytes(getCadAssetUrl(ref.cadAssetId), signal);
+      } catch (err) {
+        if (err instanceof ApiError) {
+          throw new RenderError(
+            `Failed to load CAD asset ${ref.filename} (HTTP ${err.status})`,
+            '',
+          );
+        }
+        throw err;
+      }
+      assets.push({ filename: ref.filename, bytes: toTransferableArrayBuffer(bytes) });
     }
 
     return assets;
@@ -247,9 +271,9 @@ export class OpenScadRenderer {
   private async startTask(task: PendingTask): Promise<void> {
     this.activeTask = task;
 
-    let images: WorkerImageAsset[];
+    let assets: WorkerAsset[];
     try {
-      images = await this.fetchImages(task.scadCode, task.abortController.signal);
+      assets = await this.fetchAssets(task.scadCode, task.abortController.signal);
     } catch (err) {
       if (this.activeTask === task) {
         this.activeTask = null;
@@ -273,12 +297,12 @@ export class OpenScadRenderer {
     const request: RenderWorkerRequest = {
       requestId: task.requestId,
       scadCode: task.scadCode,
-      images,
+      assets,
     };
 
     const transfers: Transferable[] = [];
-    for (const image of images) {
-      transfers.push(image.bytes);
+    for (const asset of assets) {
+      transfers.push(asset.bytes);
     }
 
     task.inWorker = true;

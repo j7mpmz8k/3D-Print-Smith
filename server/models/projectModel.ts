@@ -1,5 +1,6 @@
 import type { Pool, PoolClient } from 'pg';
 import { BadRequestError, NotFoundError } from '../errors';
+import type { CadStoredFormat } from '../services/cadValidation';
 import { ScadParser } from '../services/scadParser';
 import { VersionModel, type VersionDetail } from './versionModel';
 
@@ -130,6 +131,25 @@ interface SourceImageRow {
 interface SourceVersionImageRow {
   image_id: number;
   role: 'geometry' | 'reference';
+}
+
+interface SourceCadAssetRow {
+  cad_asset_id: number;
+  original_filename: string;
+  source_format: string;
+  stored_format: CadStoredFormat;
+  mime_type: string;
+  triangle_count: number;
+  bbox_min_x: number;
+  bbox_min_y: number;
+  bbox_min_z: number;
+  bbox_max_x: number;
+  bbox_max_y: number;
+  bbox_max_z: number;
+  size_x: number;
+  size_y: number;
+  size_z: number;
+  data: Buffer;
 }
 
 const PROJECT_DETAIL_COLUMNS = `
@@ -429,6 +449,18 @@ export class ProjectModel {
          ORDER BY role ASC, image_id ASC`,
         [versionId],
       );
+      const cadAssetResult = await client.query<SourceCadAssetRow>(
+        `SELECT ca.cad_asset_id, ca.original_filename, ca.source_format, ca.stored_format,
+                ca.mime_type, ca.triangle_count,
+                ca.bbox_min_x, ca.bbox_min_y, ca.bbox_min_z,
+                ca.bbox_max_x, ca.bbox_max_y, ca.bbox_max_z,
+                ca.size_x, ca.size_y, ca.size_z, ca.data
+         FROM version_cad_assets vca
+         JOIN cad_assets ca ON ca.cad_asset_id = vca.cad_asset_id
+         WHERE vca.version_id = $1
+         ORDER BY ca.cad_asset_id ASC`,
+        [versionId],
+      );
 
       const newTitle = validateTitle(deriveRemixTitle(sourceProject.title));
       const insertedProject = await client.query<{ project_id: number }>(
@@ -462,7 +494,49 @@ export class ProjectModel {
         copiedNewImageIds.add(newImageId);
       }
 
-      const rewrittenScadCode = this.scadParser.rewriteImageIds(sourceVersion.scad_code, idMap);
+      const cadIdMap = new Map<number, number>();
+      const copiedNewCadAssets = new Map<number, CadStoredFormat>();
+      for (const cadRow of cadAssetResult.rows) {
+        const insertedCad = await client.query<{ cad_asset_id: number }>(
+          `INSERT INTO cad_assets (
+             project_id, original_filename, source_format, stored_format, mime_type,
+             triangle_count, bbox_min_x, bbox_min_y, bbox_min_z,
+             bbox_max_x, bbox_max_y, bbox_max_z, size_x, size_y, size_z, data
+           )
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+           RETURNING cad_asset_id`,
+          [
+            createdProjectId,
+            cadRow.original_filename,
+            cadRow.source_format,
+            cadRow.stored_format,
+            cadRow.mime_type,
+            cadRow.triangle_count,
+            cadRow.bbox_min_x,
+            cadRow.bbox_min_y,
+            cadRow.bbox_min_z,
+            cadRow.bbox_max_x,
+            cadRow.bbox_max_y,
+            cadRow.bbox_max_z,
+            cadRow.size_x,
+            cadRow.size_y,
+            cadRow.size_z,
+            cadRow.data,
+          ],
+        );
+        const newCadAssetId = Number(insertedCad.rows[0].cad_asset_id);
+        cadIdMap.set(Number(cadRow.cad_asset_id), newCadAssetId);
+        copiedNewCadAssets.set(newCadAssetId, cadRow.stored_format);
+      }
+
+      const imageRewrittenScadCode = this.scadParser.rewriteImageIds(
+        sourceVersion.scad_code,
+        idMap,
+      );
+      const rewrittenScadCode = this.scadParser.rewriteCadAssetIds(
+        imageRewrittenScadCode,
+        cadIdMap,
+      );
       const insertedVersion = await client.query<{ version_id: number }>(
         `INSERT INTO versions
            (project_id, parent_version_id, version_number, scad_code, source, prompt, thumbnail_png)
@@ -490,6 +564,19 @@ export class ProjectModel {
           await client.query(
             'INSERT INTO version_images (version_id, image_id, role) VALUES ($1, $2, $3)',
             [newVersionId, geometryImageId, 'geometry'],
+          );
+        }
+      }
+
+      const geometryCadAssets = this.scadParser.extractGeometryCadAssets(rewrittenScadCode);
+      const linkedCadAssetIds = new Set<number>();
+      for (const ref of geometryCadAssets) {
+        const copiedFormat = copiedNewCadAssets.get(ref.cadAssetId);
+        if (copiedFormat === ref.extension && !linkedCadAssetIds.has(ref.cadAssetId)) {
+          linkedCadAssetIds.add(ref.cadAssetId);
+          await client.query(
+            'INSERT INTO version_cad_assets (version_id, cad_asset_id) VALUES ($1, $2)',
+            [newVersionId, ref.cadAssetId],
           );
         }
       }

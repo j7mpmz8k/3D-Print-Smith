@@ -2,11 +2,13 @@ import type { NextFunction, Request, Response } from 'express';
 import { BadRequestError, UpstreamError } from '../errors';
 import { AiRequestModel } from '../models/aiRequestModel';
 import { AiSettingsModel } from '../models/aiSettingsModel';
+import { CadAssetModel } from '../models/cadAssetModel';
 import { ImageModel } from '../models/imageModel';
 import { ProjectModel } from '../models/projectModel';
 import { VersionModel, type VersionDetail } from '../models/versionModel';
 import {
   AiService,
+  type AiCadAsset,
   type AiGenerateResult,
   type AiGeometryImage,
   type AiReferenceImage,
@@ -16,15 +18,23 @@ import { parsePositiveIntId, requireSessionUserId } from './requestHelpers';
 const MAX_PROMPT_LENGTH = 4000;
 const MAX_REFERENCE_IMAGE_IDS = 6;
 const MAX_GEOMETRY_IMAGE_IDS = 10;
-const MAX_IMAGE_ID = 2147483647;
+const MAX_CAD_ASSET_IDS = 6;
+const MAX_ASSET_ID = 2147483647;
 
 interface AiGenerateInput {
   prompt: string;
   referenceImageIds: number[];
   geometryImageIds: number[];
+  cadAssetIds: number[];
 }
 
-function parseImageIdArray(raw: unknown, fieldName: string, maxCount: number): number[] {
+function parseIdArray(
+  raw: unknown,
+  fieldName: string,
+  maxCount: number,
+  pluralLabel: string,
+  singularLabel: string,
+): number[] {
   if (raw === undefined) {
     return [];
   }
@@ -32,16 +42,16 @@ function parseImageIdArray(raw: unknown, fieldName: string, maxCount: number): n
     throw new BadRequestError(`${fieldName} must be an array`);
   }
   if (raw.length > maxCount) {
-    throw new BadRequestError(`${fieldName} may contain at most ${maxCount} images`);
+    throw new BadRequestError(`${fieldName} may contain at most ${maxCount} ${pluralLabel}`);
   }
 
   const ids: number[] = [];
   for (const item of raw) {
-    if (typeof item !== 'number' || !Number.isInteger(item) || item < 1 || item > MAX_IMAGE_ID) {
-      throw new BadRequestError(`${fieldName} must contain positive integer image IDs`);
+    if (typeof item !== 'number' || !Number.isInteger(item) || item < 1 || item > MAX_ASSET_ID) {
+      throw new BadRequestError(`${fieldName} must contain positive integer ${singularLabel} IDs`);
     }
     if (ids.includes(item)) {
-      throw new BadRequestError(`${fieldName} must not contain duplicate image IDs`);
+      throw new BadRequestError(`${fieldName} must not contain duplicate ${singularLabel} IDs`);
     }
     ids.push(item);
   }
@@ -65,21 +75,33 @@ function parseGenerateInput(req: Request): AiGenerateInput {
     throw new BadRequestError(`prompt must be between 1 and ${MAX_PROMPT_LENGTH} characters`);
   }
 
-  const referenceImageIds = parseImageIdArray(
+  const referenceImageIds = parseIdArray(
     body.referenceImageIds,
     'referenceImageIds',
     MAX_REFERENCE_IMAGE_IDS,
+    'images',
+    'image',
   );
-  const geometryImageIds = parseImageIdArray(
+  const geometryImageIds = parseIdArray(
     body.geometryImageIds,
     'geometryImageIds',
     MAX_GEOMETRY_IMAGE_IDS,
+    'images',
+    'image',
+  );
+  const cadAssetIds = parseIdArray(
+    body.cadAssetIds,
+    'cadAssetIds',
+    MAX_CAD_ASSET_IDS,
+    'CAD assets',
+    'CAD asset',
   );
 
   return {
     prompt: trimmedPrompt,
     referenceImageIds,
     geometryImageIds,
+    cadAssetIds,
   };
 }
 
@@ -87,6 +109,7 @@ export class AiController {
   private projectModel: ProjectModel;
   private versionModel: VersionModel;
   private imageModel: ImageModel;
+  private cadAssetModel: CadAssetModel;
   private aiSettingsModel: AiSettingsModel;
   private aiRequestModel: AiRequestModel;
   private aiService: AiService;
@@ -95,6 +118,7 @@ export class AiController {
     projectModel: ProjectModel,
     versionModel: VersionModel,
     imageModel: ImageModel,
+    cadAssetModel: CadAssetModel,
     aiSettingsModel: AiSettingsModel,
     aiRequestModel: AiRequestModel,
     aiService: AiService,
@@ -102,6 +126,7 @@ export class AiController {
     this.projectModel = projectModel;
     this.versionModel = versionModel;
     this.imageModel = imageModel;
+    this.cadAssetModel = cadAssetModel;
     this.aiSettingsModel = aiSettingsModel;
     this.aiRequestModel = aiRequestModel;
     this.aiService = aiService;
@@ -127,6 +152,10 @@ export class AiController {
         projectId,
         input.geometryImageIds,
       );
+      const loadedCadAssets = await this.cadAssetModel.getForProjectByIds(
+        projectId,
+        input.cadAssetIds,
+      );
 
       const referenceImages: AiReferenceImage[] = [];
       for (const image of loadedReferences) {
@@ -143,6 +172,26 @@ export class AiController {
           imageId: image.imageId,
           width: image.width,
           height: image.height,
+        });
+      }
+
+      const cadAssets: AiCadAsset[] = [];
+      for (const asset of loadedCadAssets) {
+        cadAssets.push({
+          cadAssetId: asset.cadAssetId,
+          filename: asset.filename,
+          sourceFormat: asset.sourceFormat,
+          storedFormat: asset.storedFormat,
+          triangleCount: asset.triangleCount,
+          sizeX: asset.sizeX,
+          sizeY: asset.sizeY,
+          sizeZ: asset.sizeZ,
+          bboxMinX: asset.bboxMinX,
+          bboxMinY: asset.bboxMinY,
+          bboxMinZ: asset.bboxMinZ,
+          bboxMaxX: asset.bboxMaxX,
+          bboxMaxY: asset.bboxMaxY,
+          bboxMaxZ: asset.bboxMaxZ,
         });
       }
 
@@ -168,6 +217,7 @@ export class AiController {
           prompt: input.prompt,
           geometryImages,
           referenceImages,
+          cadAssets,
           signal: abortController.signal,
         });
 

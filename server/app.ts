@@ -4,6 +4,7 @@ import session from 'express-session';
 import type { Pool } from 'pg';
 import { AiController } from './controllers/aiController';
 import { AuthController } from './controllers/authController';
+import { CadAssetController } from './controllers/cadAssetController';
 import { ExploreController } from './controllers/exploreController';
 import { ImageController } from './controllers/imageController';
 import { ProjectController } from './controllers/projectController';
@@ -13,12 +14,14 @@ import { errorHandler } from './middleware/errorHandler';
 import { createRequireAuth } from './middleware/requireAuth';
 import { AiRequestModel } from './models/aiRequestModel';
 import { AiSettingsModel } from './models/aiSettingsModel';
+import { CadAssetModel } from './models/cadAssetModel';
 import { ImageModel } from './models/imageModel';
 import { ProjectModel } from './models/projectModel';
 import { VersionModel } from './models/versionModel';
 import { UserModel } from './models/userModel';
 import { createAiRouter } from './routes/aiRoutes';
 import { createAuthRouter } from './routes/authRoutes';
+import { createCadAssetRouter, createProjectCadAssetRouter } from './routes/cadAssetRoutes';
 import { createExploreRouter } from './routes/exploreRoutes';
 import { createImageAssetRouter, createProjectImageRouter } from './routes/imageRoutes';
 import { createProjectRouter } from './routes/projectRoutes';
@@ -91,6 +94,11 @@ export function createApp(options: AppOptions): Express {
   app.use('/api/projects', createProjectImageRouter(imageController, requireAuth));
   app.use('/api/images', createImageAssetRouter(imageController));
 
+  const cadAssetModel = new CadAssetModel(options.pool);
+  const cadAssetController = new CadAssetController(cadAssetModel, projectModel);
+  app.use('/api/projects', createProjectCadAssetRouter(cadAssetController, requireAuth));
+  app.use('/api/cad-assets', createCadAssetRouter(cadAssetController));
+
   const cryptoService = new CryptoService(options.encryptionKey);
   const aiSettingsModel = new AiSettingsModel(options.pool, cryptoService);
   const aiRequestModel = new AiRequestModel(options.pool);
@@ -100,6 +108,7 @@ export function createApp(options: AppOptions): Express {
     projectModel,
     versionModel,
     imageModel,
+    cadAssetModel,
     aiSettingsModel,
     aiRequestModel,
     aiService,

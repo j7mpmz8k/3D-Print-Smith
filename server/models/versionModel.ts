@@ -1,6 +1,7 @@
 import type { Pool, PoolClient } from 'pg';
 import { BadRequestError, NotFoundError } from '../errors';
-import { ScadParser } from '../services/scadParser';
+import type { CadStoredFormat } from '../services/cadValidation';
+import { ScadParser, type CadAssetReference } from '../services/scadParser';
 
 type VersionSource =
   | 'lithophane'
@@ -9,7 +10,8 @@ type VersionSource =
   | 'restore'
   | 'remix'
   | 'image_edit'
-  | 'blank';
+  | 'blank'
+  | 'cad_import';
 
 interface VersionSummary {
   versionId: number;
@@ -24,6 +26,12 @@ interface VersionSummary {
 interface VersionImageLink {
   imageId: number;
   role: 'geometry' | 'reference';
+}
+
+interface VersionCadAssetLink {
+  cadAssetId: number;
+  filename: string;
+  storedFormat: CadStoredFormat;
 }
 
 interface CreateVersionInput {
@@ -55,6 +63,11 @@ interface VersionDetailRow extends VersionSummaryRow {
 interface VersionImageRow {
   image_id: number;
   role: 'geometry' | 'reference';
+}
+
+interface VersionCadAssetRow {
+  cad_asset_id: number;
+  stored_format: CadStoredFormat;
 }
 
 const VERSION_SUMMARY_COLUMNS = `
@@ -97,6 +110,7 @@ interface ThumbnailRecord {
 export interface VersionDetail extends VersionSummary {
   scadCode: string;
   images: VersionImageLink[];
+  cadAssets: VersionCadAssetLink[];
 }
 
 export class VersionModel {
@@ -171,6 +185,7 @@ export class VersionModel {
   // another pool client could not see the uncommitted row mid-transaction.
   async createStarterVersion(db: PoolClient, projectId: number, scadCode: string): Promise<void> {
     const geometryImageIds = this.scadParser.extractGeometryImageIds(scadCode);
+    const geometryCadAssets = this.scadParser.extractGeometryCadAssets(scadCode);
     await this.insertVersionRows(
       db,
       {
@@ -182,6 +197,7 @@ export class VersionModel {
       },
       geometryImageIds,
       [],
+      geometryCadAssets,
     );
   }
 
@@ -241,7 +257,26 @@ export class VersionModel {
     for (const imageRow of imageResult.rows) {
       images.push({ imageId: Number(imageRow.image_id), role: imageRow.role });
     }
-    return { ...toVersionSummary(row), scadCode: row.scad_code, images };
+
+    const cadAssetResult = await this.pool.query<VersionCadAssetRow>(
+      `SELECT vca.cad_asset_id, ca.stored_format
+       FROM version_cad_assets vca
+       JOIN cad_assets ca ON ca.cad_asset_id = vca.cad_asset_id
+       WHERE vca.version_id = $1
+       ORDER BY vca.cad_asset_id`,
+      [row.version_id],
+    );
+    const cadAssets: VersionCadAssetLink[] = [];
+    for (const cadRow of cadAssetResult.rows) {
+      const cadAssetId = Number(cadRow.cad_asset_id);
+      cadAssets.push({
+        cadAssetId,
+        filename: `cad_${cadAssetId}.${cadRow.stored_format}`,
+        storedFormat: cadRow.stored_format,
+      });
+    }
+
+    return { ...toVersionSummary(row), scadCode: row.scad_code, images, cadAssets };
   }
 
   private async insertVersion(input: CreateVersionInput): Promise<VersionDetail> {
@@ -254,6 +289,7 @@ export class VersionModel {
 
     const geometryImageIds = this.scadParser.extractGeometryImageIds(input.scadCode);
     const referenceImageIds = dedupeReferenceImageIds(input.referenceImageIds);
+    const geometryCadAssets = this.scadParser.extractGeometryCadAssets(input.scadCode);
     const client = await this.pool.connect();
     let versionId: number;
     let releaseError: Error | undefined;
@@ -264,6 +300,7 @@ export class VersionModel {
         input,
         geometryImageIds,
         referenceImageIds,
+        geometryCadAssets,
       );
       await client.query('COMMIT');
     } catch (err) {
@@ -291,6 +328,7 @@ export class VersionModel {
     input: CreateVersionInput,
     geometryImageIds: number[],
     referenceImageIds: number[],
+    geometryCadAssets: CadAssetReference[],
   ): Promise<number> {
     const lockedProject = await db.query<{ project_id: number }>(
       'SELECT project_id FROM projects WHERE project_id = $1 FOR UPDATE',
@@ -312,6 +350,7 @@ export class VersionModel {
       }
     }
     await this.assertImagesBelongToProject(db, input.projectId, allImageIds);
+    await this.assertCadAssetsBelongToProject(db, input.projectId, geometryCadAssets);
 
     if (input.parentVersionId !== null) {
       await this.assertParentVersionBelongsToProject(db, input.projectId, input.parentVersionId);
@@ -362,6 +401,12 @@ export class VersionModel {
         [versionId, imageId, 'reference'],
       );
     }
+    for (const cadAsset of geometryCadAssets) {
+      await db.query(
+        'INSERT INTO version_cad_assets (version_id, cad_asset_id) VALUES ($1, $2)',
+        [versionId, cadAsset.cadAssetId],
+      );
+    }
 
     await db.query(
       'UPDATE projects SET updated_at = now() WHERE project_id = $1',
@@ -403,6 +448,32 @@ export class VersionModel {
     for (const imageId of imageIds) {
       if (!projectImageIds.has(imageId)) {
         throw new BadRequestError(`Image ${imageId} does not belong to this project`);
+      }
+    }
+  }
+
+  private async assertCadAssetsBelongToProject(
+    db: PoolClient,
+    projectId: number,
+    cadAssetRefs: CadAssetReference[],
+  ): Promise<void> {
+    if (cadAssetRefs.length === 0) {
+      return;
+    }
+    const result = await db.query<{ cad_asset_id: number; stored_format: CadStoredFormat }>(
+      'SELECT cad_asset_id, stored_format FROM cad_assets WHERE project_id = $1',
+      [projectId],
+    );
+    const projectCadAssets = new Map<number, CadStoredFormat>();
+    for (const row of result.rows) {
+      projectCadAssets.set(Number(row.cad_asset_id), row.stored_format);
+    }
+    for (const ref of cadAssetRefs) {
+      const storedFormat = projectCadAssets.get(ref.cadAssetId);
+      if (storedFormat === undefined || storedFormat !== ref.extension) {
+        throw new BadRequestError(
+          `CAD asset cad_${ref.cadAssetId}.${ref.extension} not found in this project`,
+        );
       }
     }
   }

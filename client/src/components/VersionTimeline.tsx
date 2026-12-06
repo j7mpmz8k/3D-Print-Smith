@@ -28,6 +28,8 @@ function sourceLabel(source: VersionSummary['source']): string {
       return 'Remix';
     case 'image_edit':
       return 'Image edit';
+    case 'cad_import':
+      return 'CAD Import';
     case 'blank':
       return 'Blank';
   }
