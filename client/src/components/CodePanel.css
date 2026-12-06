@@ -8,9 +8,18 @@
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
+  flex-wrap: wrap;
   margin-bottom: 0.75rem;
 }
 
+.code-panel-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.code-panel-copy,
 .code-panel-save {
   padding: 0.4rem 0.9rem;
   font-size: 0.88rem;
@@ -19,6 +28,12 @@
 .code-panel-readonly {
   font-size: 0.85rem;
   font-weight: 600;
+}
+
+.code-panel-copy-error {
+  margin-bottom: 0.65rem;
+  font-size: 0.84rem;
+  color: var(--danger);
 }
 
 .code-panel-editor {

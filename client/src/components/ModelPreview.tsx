@@ -1,10 +1,13 @@
 import { useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
+import { Link } from 'react-router-dom';
 import { Canvas, useThree } from '@react-three/fiber';
 import { Grid, OrbitControls } from '@react-three/drei';
 import * as THREE from 'three';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
+import { ApiError, getApiErrorMessage } from '../api/httpClient';
 import { useOpenScad } from '../hooks/useOpenScad';
 import { downloadStl } from '../lib/stlDownload';
+import ErrorBanner from './ErrorBanner';
 import './ModelPreview.css';
 
 interface ModelPreviewProps {
@@ -14,6 +17,8 @@ interface ModelPreviewProps {
   // wanted (non-owners, versions that already have one, exhausted attempts).
   thumbnailVersionId: number | null;
   onThumbnailCaptured: ((versionId: number, pngBlob: Blob) => void) | null;
+  onFixWithAi: ((compileError: string) => Promise<void>) | null;
+  aiGenerating: boolean;
 }
 
 interface DimensionsMm {
@@ -78,8 +83,27 @@ function formatMm(value: number): string {
   return value.toFixed(1);
 }
 
+function isAbortError(caught: unknown): boolean {
+  if (caught instanceof DOMException) {
+    return caught.name === 'AbortError';
+  }
+  return caught instanceof Error && caught.name === 'AbortError';
+}
+
+function needsAiSettingsLink(caught: unknown): boolean {
+  if (!(caught instanceof ApiError)) {
+    return false;
+  }
+  if (caught.status === 400 && caught.message.toLowerCase().includes('settings')) {
+    return true;
+  }
+  return caught.status === 502 && /status (401|403)\b/.test(caught.message);
+}
+
 interface SceneProps {
   model: ParsedModel | null;
+  wireframe: boolean;
+  resetViewTick: number;
   captureVersionId: number | null;
   onThumbnailCaptured: ((versionId: number, pngBlob: Blob) => void) | null;
 }
@@ -88,12 +112,14 @@ interface SceneProps {
 // stay tiny regardless of the preview viewport's resolution.
 const MAX_THUMBNAIL_WIDTH = 640;
 const MAX_THUMBNAIL_HEIGHT = 480;
+const BUILD_PLATE_MM = 220;
 
 function PreviewScene(props: SceneProps) {
   const controlsRef = useRef<ComponentRef<typeof OrbitControls> | null>(null);
   const camera = useThree().camera;
   const gl = useThree().gl;
   const model = props.model;
+  const resetViewTick = props.resetViewTick;
   const captureVersionId = props.captureVersionId;
   // Read at paint time through a ref so a parent-created handler changing
   // identity on every render never re-triggers the capture effect.
@@ -125,7 +151,7 @@ function PreviewScene(props: SceneProps) {
       controls.target.set(0, targetY, 0);
       controls.update();
     }
-  }, [model, camera]);
+  }, [model, camera, resetViewTick]);
 
   // After a new model is on screen, wait two painted frames (the camera effect
   // above frames the mesh first), then snapshot the preserved drawing buffer.
@@ -221,7 +247,12 @@ function PreviewScene(props: SceneProps) {
       />
       {model !== null ? (
         <mesh geometry={model.geometry} rotation={[-Math.PI / 2, 0, 0]}>
-          <meshStandardMaterial color="#c86414" roughness={0.45} metalness={0.08} />
+          <meshStandardMaterial
+            color="#c86414"
+            roughness={0.45}
+            metalness={0.08}
+            wireframe={props.wireframe}
+          />
         </mesh>
       ) : null}
       <OrbitControls ref={controlsRef} makeDefault enableDamping dampingFactor={0.08} />
@@ -232,6 +263,27 @@ function PreviewScene(props: SceneProps) {
 export default function ModelPreview(props: ModelPreviewProps) {
   const renderState = useOpenScad(props.scadCode);
   const [successfulRender, setSuccessfulRender] = useState<SuccessfulRender | null>(null);
+  const [wireframe, setWireframe] = useState(false);
+  const [resetViewTick, setResetViewTick] = useState(0);
+  const [fixing, setFixing] = useState(false);
+  const [fixError, setFixError] = useState('');
+  const [showFixSettingsLink, setShowFixSettingsLink] = useState(false);
+
+  const mountedRef = useRef(true);
+  const scadCodeRef = useRef(props.scadCode);
+  scadCodeRef.current = props.scadCode;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    setFixError('');
+    setShowFixSettingsLink(false);
+  }, [props.scadCode, renderState.error]);
 
   // Record the filename together with the STL only when a compile succeeds, so
   // the download button can never export a stale mesh under a newer version's
@@ -272,10 +324,57 @@ export default function ModelPreview(props: ModelPreviewProps) {
     downloadStl(successfulRender.stl, successfulRender.fileName);
   }
 
+  function handleResetView(): void {
+    if (parsedModel === null) {
+      return;
+    }
+    setResetViewTick((current) => current + 1);
+  }
+
+  function handleToggleWireframe(): void {
+    if (parsedModel === null) {
+      return;
+    }
+    setWireframe((current) => !current);
+  }
+
+  async function handleFixWithAi(): Promise<void> {
+    if (
+      fixing
+      || props.aiGenerating
+      || props.onFixWithAi === null
+      || renderState.error === null
+    ) {
+      return;
+    }
+
+    const targetCode = props.scadCode;
+    setFixing(true);
+    setFixError('');
+    setShowFixSettingsLink(false);
+
+    try {
+      await props.onFixWithAi(renderState.error);
+    } catch (caught) {
+      if (!mountedRef.current || scadCodeRef.current !== targetCode || isAbortError(caught)) {
+        return;
+      }
+      setShowFixSettingsLink(needsAiSettingsLink(caught));
+      setFixError(getApiErrorMessage(caught));
+    } finally {
+      if (mountedRef.current) {
+        setFixing(false);
+      }
+    }
+  }
+
   // While a new compile is rendering or has failed over a retained mesh, the
   // displayed geometry belongs to the previous version; say so instead of
   // silently presenting stale dimensions as the active model's.
   const showingPreviousMesh = renderState.status !== 'success' && parsedModel !== null;
+  const exceedsBuildPlate =
+    parsedModel !== null
+    && (parsedModel.dimensions.x > BUILD_PLATE_MM || parsedModel.dimensions.y > BUILD_PLATE_MM);
 
   // A thumbnail may only be captured while the mesh on screen provably IS the
   // render of the version the parent wants captured: the compile succeeded for
@@ -289,25 +388,53 @@ export default function ModelPreview(props: ModelPreviewProps) {
   return (
     <section className="model-preview" aria-label="3D model preview">
       <div className="model-preview-toolbar">
-        <div className="model-preview-dimensions">
-          {parsedModel !== null ? (
-            <span>
-              {formatMm(parsedModel.dimensions.x)} × {formatMm(parsedModel.dimensions.y)} ×{' '}
-              {formatMm(parsedModel.dimensions.z)} mm
-              {showingPreviousMesh ? ' (previous version)' : ''}
-            </span>
-          ) : (
-            <span className="muted">No model rendered</span>
-          )}
+        <div className="model-preview-meta">
+          <div className="model-preview-dimensions">
+            {parsedModel !== null ? (
+              <span>
+                {formatMm(parsedModel.dimensions.x)} × {formatMm(parsedModel.dimensions.y)} ×{' '}
+                {formatMm(parsedModel.dimensions.z)} mm
+                {showingPreviousMesh ? ' (previous version)' : ''}
+              </span>
+            ) : (
+              <span className="muted">No model rendered</span>
+            )}
+          </div>
+          {exceedsBuildPlate ? (
+            <span className="model-preview-plate-warning">Exceeds 220×220 mm plate</span>
+          ) : null}
         </div>
-        <button
-          type="button"
-          className="btn btn-primary model-preview-download"
-          disabled={renderState.status !== 'success' || successfulRender === null}
-          onClick={handleDownload}
-        >
-          Download STL
-        </button>
+        <div className="model-preview-actions">
+          <button
+            type="button"
+            className="btn btn-ghost model-preview-control"
+            disabled={parsedModel === null}
+            onClick={handleResetView}
+          >
+            Reset View
+          </button>
+          <button
+            type="button"
+            className={
+              wireframe
+                ? 'btn btn-ghost model-preview-control model-preview-control-active'
+                : 'btn btn-ghost model-preview-control'
+            }
+            aria-pressed={wireframe}
+            disabled={parsedModel === null}
+            onClick={handleToggleWireframe}
+          >
+            Wireframe
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary model-preview-download"
+            disabled={renderState.status !== 'success' || successfulRender === null}
+            onClick={handleDownload}
+          >
+            Download STL
+          </button>
+        </div>
       </div>
 
       <div className="model-preview-viewport">
@@ -317,6 +444,8 @@ export default function ModelPreview(props: ModelPreviewProps) {
         >
           <PreviewScene
             model={parsedModel}
+            wireframe={wireframe}
+            resetViewTick={resetViewTick}
             captureVersionId={canCaptureThumbnail ? props.thumbnailVersionId : null}
             onThumbnailCaptured={canCaptureThumbnail ? props.onThumbnailCaptured : null}
           />
@@ -338,8 +467,30 @@ export default function ModelPreview(props: ModelPreviewProps) {
 
       {renderState.status === 'error' && renderState.error !== null ? (
         <div className="model-preview-error" role="alert">
-          <div className="model-preview-error-title">OpenSCAD compile error</div>
+          <div className="model-preview-error-head">
+            <div className="model-preview-error-title">OpenSCAD compile error</div>
+            {props.onFixWithAi !== null ? (
+              <button
+                type="button"
+                className="btn btn-primary model-preview-fix-btn"
+                disabled={fixing || props.aiGenerating}
+                onClick={handleFixWithAi}
+              >
+                {fixing ? 'Fixing…' : 'Fix with AI'}
+              </button>
+            ) : null}
+          </div>
           <pre className="model-preview-stderr">{renderState.error}</pre>
+          {fixError.length > 0 ? (
+            <div className="model-preview-fix-feedback">
+              <ErrorBanner message={fixError} />
+              {showFixSettingsLink ? (
+                <Link to="/settings" className="btn btn-ghost model-preview-settings-link">
+                  Open AI Settings
+                </Link>
+              ) : null}
+            </div>
+          ) : null}
         </div>
       ) : null}
 

@@ -54,6 +54,16 @@
   white-space: nowrap;
 }
 
+.explore-card-desc {
+  font-size: 0.85rem;
+  line-height: 1.4;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
 .explore-card-meta {
   display: flex;
   align-items: center;

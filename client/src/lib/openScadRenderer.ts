@@ -15,10 +15,15 @@ interface PendingTask {
   requestId: number;
   scadCode: string;
   superseded: boolean;
+  inWorker: boolean;
+  timeoutId: ReturnType<typeof setTimeout> | null;
   abortController: AbortController;
   resolve: (result: RenderResult) => void;
   reject: (error: Error) => void;
 }
+
+const RENDER_TIMEOUT_MS = 60000;
+const RENDER_TIMEOUT_MESSAGE = 'OpenSCAD render timed out after 60 seconds';
 
 function toRenderError(err: unknown): RenderError {
   if (err instanceof RenderError) {
@@ -67,7 +72,12 @@ export class OpenScadRenderer {
     const requestId = this.nextRequestId;
 
     if (this.activeTask !== null) {
-      this.cancelTask(this.activeTask);
+      const previousTask = this.activeTask;
+      this.cancelTask(previousTask);
+      if (previousTask.inWorker) {
+        this.terminateWorker();
+        this.activeTask = null;
+      }
     }
 
     if (this.queuedTask !== null) {
@@ -80,6 +90,8 @@ export class OpenScadRenderer {
         requestId,
         scadCode,
         superseded: false,
+        inWorker: false,
+        timeoutId: null,
         abortController: new AbortController(),
         resolve,
         reject,
@@ -106,6 +118,17 @@ export class OpenScadRenderer {
       this.queuedTask = null;
     }
 
+    this.terminateWorker();
+  }
+
+  private clearTaskTimeout(task: PendingTask): void {
+    if (task.timeoutId !== null) {
+      clearTimeout(task.timeoutId);
+      task.timeoutId = null;
+    }
+  }
+
+  private terminateWorker(): void {
     if (this.worker !== null) {
       this.worker.terminate();
       this.worker = null;
@@ -113,11 +136,28 @@ export class OpenScadRenderer {
   }
 
   private cancelTask(task: PendingTask): void {
+    this.clearTaskTimeout(task);
     if (!task.superseded) {
       task.superseded = true;
       task.abortController.abort();
       task.reject(new RenderCancelledError());
     }
+  }
+
+  private handleTaskTimeout(task: PendingTask): void {
+    task.timeoutId = null;
+    if (this.activeTask !== task) {
+      return;
+    }
+
+    this.activeTask = null;
+    this.terminateWorker();
+
+    if (!this.disposed && !task.superseded) {
+      task.reject(new RenderError(RENDER_TIMEOUT_MESSAGE, ''));
+    }
+
+    this.flushQueue();
   }
 
   private ensureWorker(): Worker {
@@ -136,6 +176,7 @@ export class OpenScadRenderer {
         return;
       }
 
+      this.clearTaskTimeout(task);
       this.activeTask = null;
       if (!this.disposed && !task.superseded) {
         if (response.ok) {
@@ -150,6 +191,9 @@ export class OpenScadRenderer {
 
     worker.onerror = (event: ErrorEvent) => {
       const failed = this.activeTask;
+      if (failed !== null) {
+        this.clearTaskTimeout(failed);
+      }
       this.activeTask = null;
       worker.terminate();
       if (this.worker === worker) {
@@ -237,6 +281,10 @@ export class OpenScadRenderer {
       transfers.push(image.bytes);
     }
 
+    task.inWorker = true;
     worker.postMessage(request, transfers);
+    task.timeoutId = setTimeout(() => {
+      this.handleTaskTimeout(task);
+    }, RENDER_TIMEOUT_MS);
   }
 }

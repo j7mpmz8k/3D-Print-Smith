@@ -51,7 +51,56 @@
   font-size: 0.88rem;
 }
 
+.project-header-desc-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.4rem 0.65rem;
+  min-width: 0;
+  max-width: 100%;
+  margin-top: 0.15rem;
+}
+
+.project-header-desc {
+  font-size: 0.92rem;
+  line-height: 1.45;
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+
+.project-header-desc-btn {
+  padding: 0.25rem 0.7rem;
+  font-size: 0.82rem;
+  flex-shrink: 0;
+}
+
+.project-header-desc-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  width: 100%;
+  max-width: 600px;
+  margin-top: 0.25rem;
+}
+
+.project-header-desc-input {
+  width: 100%;
+  max-width: 100%;
+  resize: vertical;
+  line-height: 1.45;
+}
+
+.project-header-desc-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+
 .project-header .error-banner {
+  margin-top: 0.35rem;
   margin-bottom: 0;
 }
 

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import type { ProjectDetail, ProjectPatch, RemixOrigin } from '../api/projectsApi';
@@ -13,6 +13,8 @@ interface ProjectHeaderProps {
   selectedVersionId: number;
   onUpdate: (patch: ProjectPatch) => Promise<void>;
 }
+
+const MAX_DESCRIPTION_LENGTH = 2000;
 
 function RemixAttribution(props: { origin: RemixOrigin }) {
   if (props.origin.status === 'available') {
@@ -31,17 +33,37 @@ export default function ProjectHeader(props: ProjectHeaderProps) {
   const project = props.project;
   const [renaming, setRenaming] = useState(false);
   const [titleDraft, setTitleDraft] = useState('');
+  const [editingDescription, setEditingDescription] = useState(false);
+  const [descriptionDraft, setDescriptionDraft] = useState('');
   const [saving, setSaving] = useState(false);
-  // True while PublishToggle's visibility PATCH is in flight; Rename must not
-  // start (or submit) a concurrent title PATCH during that window.
+  // True while PublishToggle's visibility PATCH is in flight; Rename and
+  // description edits must not start or submit a concurrent PATCH then.
   const [publishing, setPublishing] = useState(false);
   const [error, setError] = useState('');
+  const projectIdRef = useRef(project.projectId);
+  projectIdRef.current = project.projectId;
   const headerBusy = saving || publishing;
+  const hasDescription = project.description.trim().length > 0;
+
+  useEffect(() => {
+    setRenaming(false);
+    setEditingDescription(false);
+    setSaving(false);
+    setError('');
+  }, [project.projectId]);
 
   function startRenaming(): void {
     setTitleDraft(project.title);
     setError('');
+    setEditingDescription(false);
     setRenaming(true);
+  }
+
+  function startEditingDescription(): void {
+    setDescriptionDraft(project.description);
+    setError('');
+    setRenaming(false);
+    setEditingDescription(true);
   }
 
   async function handleRenameSubmit(formEvent: FormEvent<HTMLFormElement>): Promise<void> {
@@ -54,15 +76,46 @@ export default function ProjectHeader(props: ProjectHeaderProps) {
       setError('Project title cannot be empty.');
       return;
     }
+    const targetProjectId = project.projectId;
     setError('');
     setSaving(true);
     try {
       await props.onUpdate({ title: trimmedTitle });
-      setRenaming(false);
+      if (projectIdRef.current === targetProjectId) {
+        setRenaming(false);
+      }
     } catch (caught) {
-      setError(getApiErrorMessage(caught));
+      if (projectIdRef.current === targetProjectId) {
+        setError(getApiErrorMessage(caught));
+      }
     } finally {
-      setSaving(false);
+      if (projectIdRef.current === targetProjectId) {
+        setSaving(false);
+      }
+    }
+  }
+
+  async function handleDescriptionSubmit(formEvent: FormEvent<HTMLFormElement>): Promise<void> {
+    formEvent.preventDefault();
+    if (headerBusy) {
+      return;
+    }
+    const targetProjectId = project.projectId;
+    setError('');
+    setSaving(true);
+    try {
+      await props.onUpdate({ description: descriptionDraft.trim() });
+      if (projectIdRef.current === targetProjectId) {
+        setEditingDescription(false);
+      }
+    } catch (caught) {
+      if (projectIdRef.current === targetProjectId) {
+        setError(getApiErrorMessage(caught));
+      }
+    } finally {
+      if (projectIdRef.current === targetProjectId) {
+        setSaving(false);
+      }
     }
   }
 
@@ -115,13 +168,56 @@ export default function ProjectHeader(props: ProjectHeaderProps) {
           {badge}
           {project.isOwner ? 'Your project' : `by ${project.ownerUsername}`}
         </p>
+        {editingDescription ? (
+          <form className="project-header-desc-form" onSubmit={handleDescriptionSubmit} noValidate>
+            <textarea
+              className="text-input project-header-desc-input"
+              aria-label="Project description"
+              placeholder="Describe your model, print settings, or usage notes…"
+              maxLength={MAX_DESCRIPTION_LENGTH}
+              rows={2}
+              autoFocus
+              value={descriptionDraft}
+              onChange={(inputEvent) => setDescriptionDraft(inputEvent.target.value)}
+            />
+            <div className="project-header-desc-actions">
+              <button type="submit" className="btn btn-primary" disabled={headerBusy}>
+                {saving ? 'Saving…' : 'Save'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={() => setEditingDescription(false)}
+                disabled={headerBusy}
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
+        ) : (
+          (hasDescription || project.isOwner) && (
+            <div className="project-header-desc-row">
+              {hasDescription && <p className="project-header-desc">{project.description}</p>}
+              {project.isOwner && (
+                <button
+                  type="button"
+                  className="btn btn-ghost project-header-desc-btn"
+                  onClick={startEditingDescription}
+                  disabled={headerBusy}
+                >
+                  {hasDescription ? 'Edit description' : 'Add description'}
+                </button>
+              )}
+            </div>
+          )
+        )}
         {project.remixedFrom !== null && (
           <p className="project-header-remix muted">
             <RemixAttribution origin={project.remixedFrom} />
           </p>
         )}
+        <ErrorBanner message={error} />
       </div>
-      <ErrorBanner message={error} />
       <div className="project-header-actions">
         {project.isOwner && (
           <PublishToggle

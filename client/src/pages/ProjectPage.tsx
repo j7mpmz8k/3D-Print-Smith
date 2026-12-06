@@ -1,27 +1,26 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { useParams } from 'react-router-dom';
 import CodePanel from '../components/CodePanel';
 import ErrorBanner from '../components/ErrorBanner';
 import ImagePanel from '../components/ImagePanel';
 import ModelPreview from '../components/ModelPreview';
 import ProjectHeader from '../components/ProjectHeader';
+import ProjectLoadingState from '../components/ProjectLoadingState';
 import ProjectNotFound from '../components/ProjectNotFound';
 import PromptPanel from '../components/PromptPanel';
 import VersionTimeline from '../components/VersionTimeline';
 import { useImages } from '../hooks/useImages';
 import { useProject } from '../hooks/useProject';
-import { buildDownloadFileName, parseProjectId } from '../lib/projectPageUtils';
+import { buildAiFixPrompt, buildDownloadFileName, parseProjectId } from '../lib/projectPageUtils';
 import './ProjectPage.css';
 
 export default function ProjectPage() {
   const projectId = parseProjectId(useParams().projectId);
   const workspace = useProject(projectId);
-  // One lifted images list: uploads/edits in ImagePanel are instantly attachable in PromptPanel.
   const images = useImages(projectId === 0 ? null : projectId);
   const [draftCode, setDraftCode] = useState('');
-  // Versions whose thumbnail upload was already attempted: a failed upload
-  // must never retry in a loop. Reset when navigating to another project.
   const attemptedThumbnailVersionIds = useRef<Set<number>>(new Set());
+  const fixAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     setDraftCode(workspace.selectedVersion === null ? '' : workspace.selectedVersion.scadCode);
@@ -29,19 +28,19 @@ export default function ProjectPage() {
 
   useEffect(() => {
     attemptedThumbnailVersionIds.current = new Set();
+    return () => {
+      if (fixAbortRef.current !== null) {
+        fixAbortRef.current.abort();
+        fixAbortRef.current = null;
+      }
+    };
   }, [projectId]);
 
   if (projectId === 0 || workspace.notFound) {
     return <ProjectNotFound />;
   }
   if (workspace.project === null) {
-    return (
-      <main className="page project-page">
-        {workspace.error.length > 0 ? (
-          <><ErrorBanner message={workspace.error} /><p><Link to="/">Back to Dashboard</Link></p></>
-        ) : <p className="muted">Loading project…</p>}
-      </main>
-    );
+    return <ProjectLoadingState error={workspace.error} />;
   }
 
   const project = workspace.project;
@@ -53,17 +52,16 @@ export default function ProjectPage() {
   const saveDisabled = !editingEnabled || workspace.selectedVersion === null || draftCode === workspace.selectedVersion.scadCode;
   const downloadName = buildDownloadFileName(project.title, previewVersion === null ? 0 : previewVersion.versionNumber);
 
-  // Owners auto-capture a thumbnail for the rendered version while it has none;
-  // each version is attempted at most once per project visit.
-  let thumbnailVersionId: number | null = null;
-  let onThumbnailCaptured: ((capturedVersionId: number, pngBlob: Blob) => void) | null = null;
-  if (project.isOwner && previewVersion !== null && !previewVersion.hasThumbnail
-    && !attemptedThumbnailVersionIds.current.has(previewVersion.versionId)) {
-    thumbnailVersionId = previewVersion.versionId;
-    onThumbnailCaptured = (capturedVersionId: number, pngBlob: Blob) => {
-      attemptedThumbnailVersionIds.current.add(capturedVersionId);
-      workspace.uploadThumbnail(capturedVersionId, pngBlob);
-    };
+  function handleFixWithAi(compileError: string): Promise<void> {
+    fixAbortRef.current = new AbortController();
+    return workspace.generateAiVersion(buildAiFixPrompt(compileError), [], [], fixAbortRef.current.signal);
+  }
+
+  const canCaptureThumb = project.isOwner && previewVersion !== null && !previewVersion.hasThumbnail
+    && !attemptedThumbnailVersionIds.current.has(previewVersion.versionId);
+  function handleThumbnailCaptured(capturedVersionId: number, pngBlob: Blob): void {
+    attemptedThumbnailVersionIds.current.add(capturedVersionId);
+    workspace.uploadThumbnail(capturedVersionId, pngBlob);
   }
 
   return (
@@ -78,7 +76,9 @@ export default function ProjectPage() {
           onUploadImage={images.uploadImage} onSaveVersion={workspace.saveVersion} />
         <section className="preview-pane card" aria-label="3D preview">
           <ModelPreview scadCode={previewCode} downloadFileName={downloadName}
-            thumbnailVersionId={thumbnailVersionId} onThumbnailCaptured={onThumbnailCaptured} />
+            thumbnailVersionId={canCaptureThumb ? previewVersion.versionId : null}
+            onThumbnailCaptured={canCaptureThumb ? handleThumbnailCaptured : null}
+            aiGenerating={workspace.aiGenerating} onFixWithAi={editingEnabled ? handleFixWithAi : null} />
         </section>
         <div className="project-right-column">
           {project.isOwner && (

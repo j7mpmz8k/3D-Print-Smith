@@ -47,6 +47,9 @@ export default function ExploreCard(props: ExploreCardProps) {
         </div>
         <div className="explore-card-body">
           <h2 className="explore-card-title">{project.title}</h2>
+          {project.description.trim().length > 0 && (
+            <p className="explore-card-desc muted">{project.description}</p>
+          )}
           <p className="explore-card-meta muted">by {project.ownerUsername}</p>
           <p className="explore-card-meta muted">
             <span>v{project.latestVersionNumber}</span>
