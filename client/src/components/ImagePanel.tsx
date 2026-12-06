@@ -3,7 +3,6 @@ import type { ChangeEvent } from 'react';
 import { ApiError, getApiErrorMessage } from '../api/httpClient';
 import type { ImageMeta } from '../api/imagesApi';
 import type { VersionDetail } from '../api/versionsApi';
-import { useImages } from '../hooks/useImages';
 import type { VersionSaveSource } from '../hooks/useProject';
 import { buildUploadFilename, downscaleImageFile } from '../lib/imageUtils';
 import { replaceGeometryImageId } from '../lib/scadImageRefs';
@@ -14,6 +13,16 @@ import './ImagePanel.css';
 
 interface ImagePanelProps {
   projectId: number;
+  // Shared, lifted image state owned by ProjectPage (single useImages call),
+  // so uploads and edits made here are immediately attachable in PromptPanel.
+  images: ImageMeta[];
+  loading: boolean;
+  error: string;
+  onUploadImage: (
+    file: Blob,
+    filename: string,
+    derivedFromImageId: number | null,
+  ) => Promise<ImageMeta>;
   isOwner: boolean;
   // True only when the owner is viewing the latest version: "Use in model"
   // and lithophane saves create versions, so they must not run against a
@@ -124,7 +133,6 @@ function confirmDiscardsUnsavedEdits(action: string): boolean {
 }
 
 export default function ImagePanel(props: ImagePanelProps) {
-  const imagesState = useImages(props.projectId);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   // Latest projectId; async handlers compare against it so a downscale that
   // outlives a project switch never uploads into the wrong project.
@@ -152,7 +160,7 @@ export default function ImagePanel(props: ImagePanelProps) {
   }
 
   const imageById = new Map<number, ImageMeta>();
-  for (const image of imagesState.images) {
+  for (const image of props.images) {
     imageById.set(image.imageId, image);
   }
 
@@ -179,7 +187,7 @@ export default function ImagePanel(props: ImagePanelProps) {
       if (projectIdRef.current !== targetProjectId) {
         return;
       }
-      await imagesState.uploadImage(scaledBlob, buildUploadFilename(file.name), null);
+      await props.onUploadImage(scaledBlob, buildUploadFilename(file.name), null);
     } catch (caught) {
       setActionError(formatActionError(caught, 'Unable to upload image.'));
     } finally {
@@ -194,7 +202,7 @@ export default function ImagePanel(props: ImagePanelProps) {
     filename: string,
     derivedFromImageId: number,
   ): Promise<void> {
-    await imagesState.uploadImage(blob, filename, derivedFromImageId);
+    await props.onUploadImage(blob, filename, derivedFromImageId);
   }
 
   function handleLithophaneClick(image: ImageMeta): void {
@@ -241,7 +249,7 @@ export default function ImagePanel(props: ImagePanelProps) {
     }
   }
 
-  const combinedError = actionError.length > 0 ? actionError : imagesState.error;
+  const combinedError = actionError.length > 0 ? actionError : props.error;
 
   return (
     <aside className="image-panel card" aria-label="Project images">
@@ -270,11 +278,11 @@ export default function ImagePanel(props: ImagePanelProps) {
 
       <ErrorBanner message={combinedError} />
 
-      {imagesState.loading && imagesState.images.length === 0 ? (
+      {props.loading && props.images.length === 0 ? (
         <p className="muted image-panel-empty">Loading images…</p>
       ) : null}
 
-      {!imagesState.loading && imagesState.images.length === 0 ? (
+      {!props.loading && props.images.length === 0 ? (
         <p className="muted image-panel-empty">
           {props.isOwner
             ? 'No images yet. Upload a photo or sketch to edit or turn into a lithophane.'
@@ -282,9 +290,9 @@ export default function ImagePanel(props: ImagePanelProps) {
         </p>
       ) : null}
 
-      {imagesState.images.length > 0 && (
+      {props.images.length > 0 && (
         <ul className="image-list">
-          {imagesState.images.map((image) => {
+          {props.images.map((image) => {
             const ancestorId = props.isOwner
               ? findGeometryAncestorId(image, imageById, geometryImageIds)
               : null;
@@ -370,7 +378,7 @@ export default function ImagePanel(props: ImagePanelProps) {
       {props.isOwner && props.editingEnabled && lithophaneImage !== null && (
         <LithophaneForm
           image={lithophaneImage}
-          onUploadImage={imagesState.uploadImage}
+          onUploadImage={props.onUploadImage}
           onSaveLithophaneVersion={async (scadCode, prompt) => {
             await props.onSaveVersion(scadCode, 'lithophane', prompt);
           }}

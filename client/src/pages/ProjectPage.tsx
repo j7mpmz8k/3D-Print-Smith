@@ -6,7 +6,9 @@ import ImagePanel from '../components/ImagePanel';
 import ModelPreview from '../components/ModelPreview';
 import ProjectHeader from '../components/ProjectHeader';
 import ProjectNotFound from '../components/ProjectNotFound';
+import PromptPanel from '../components/PromptPanel';
 import VersionTimeline from '../components/VersionTimeline';
+import { useImages } from '../hooks/useImages';
 import { useProject } from '../hooks/useProject';
 import './ProjectPage.css';
 
@@ -30,13 +32,13 @@ function buildDownloadFileName(title: string, versionNumber: number): string {
 export default function ProjectPage() {
   const projectId = parseProjectId(useParams().projectId);
   const workspace = useProject(projectId);
+  // One lifted images list: uploads/edits in ImagePanel are instantly attachable in PromptPanel.
+  const images = useImages(projectId === 0 ? null : projectId);
   const [draftCode, setDraftCode] = useState('');
-  const selectedVersion = workspace.selectedVersion;
-  const previewVersion = workspace.previewVersion;
 
   useEffect(() => {
-    setDraftCode(selectedVersion === null ? '' : selectedVersion.scadCode);
-  }, [selectedVersion]);
+    setDraftCode(workspace.selectedVersion === null ? '' : workspace.selectedVersion.scadCode);
+  }, [workspace.selectedVersion]);
 
   if (projectId === 0 || workspace.notFound) {
     return <ProjectNotFound />;
@@ -46,21 +48,17 @@ export default function ProjectPage() {
       <main className="page project-page">
         {workspace.error.length > 0 ? (
           <><ErrorBanner message={workspace.error} /><p><Link to="/">Back to Dashboard</Link></p></>
-        ) : (
-          <p className="muted">Loading project…</p>
-        )}
+        ) : <p className="muted">Loading project…</p>}
       </main>
     );
   }
 
   const project = workspace.project;
-  const latestVersionId = project.latestVersion.versionId;
-  const editingEnabled = project.isOwner && workspace.selectedVersionId === latestVersionId;
-  const selectedVersionCode = selectedVersion === null ? '' : selectedVersion.scadCode;
-  const hasUnsavedCode = draftCode !== selectedVersionCode;
-  const saveDisabled = !editingEnabled || selectedVersion === null || draftCode === selectedVersion.scadCode;
-  const previewCode = previewVersion === null ? '' : previewVersion.scadCode;
-  const downloadName = buildDownloadFileName(project.title, previewVersion === null ? 0 : previewVersion.versionNumber);
+  const editingEnabled = project.isOwner && workspace.selectedVersionId === project.latestVersion.versionId;
+  const hasUnsavedCode = draftCode !== (workspace.selectedVersion === null ? '' : workspace.selectedVersion.scadCode);
+  const previewCode = workspace.previewVersion === null ? '' : workspace.previewVersion.scadCode;
+  const saveDisabled = !editingEnabled || workspace.selectedVersion === null || draftCode === workspace.selectedVersion.scadCode;
+  const downloadName = buildDownloadFileName(project.title, workspace.previewVersion === null ? 0 : workspace.previewVersion.versionNumber);
 
   return (
     <main className="page project-page">
@@ -68,31 +66,34 @@ export default function ProjectPage() {
       {workspace.error.length > 0 && <ErrorBanner message={workspace.error} />}
       <div className="project-layout">
         <ImagePanel
-          projectId={project.projectId}
-          isOwner={project.isOwner}
-          editingEnabled={editingEnabled}
-          hasUnsavedCode={hasUnsavedCode}
-          currentVersion={project.latestVersion}
-          onSaveVersion={workspace.saveVersion}
+          projectId={project.projectId} images={images.images} loading={images.loading}
+          error={images.error} isOwner={project.isOwner} editingEnabled={editingEnabled}
+          hasUnsavedCode={hasUnsavedCode} currentVersion={project.latestVersion}
+          onUploadImage={images.uploadImage} onSaveVersion={workspace.saveVersion}
         />
         <section className="preview-pane card" aria-label="3D preview">
           <ModelPreview scadCode={previewCode} downloadFileName={downloadName} />
         </section>
-        <VersionTimeline
-          versions={workspace.versions} selectedVersionId={workspace.selectedVersionId}
-          latestVersionId={latestVersionId} isOwner={project.isOwner}
-          onSelect={workspace.selectVersion} onRestore={workspace.restoreVersion}
-        />
+        <div className="project-right-column">
+          {project.isOwner && (
+            <PromptPanel
+              projectId={project.projectId} images={images.images}
+              editingEnabled={editingEnabled} hasUnsavedCode={hasUnsavedCode}
+              onGenerate={workspace.generateAiVersion}
+            />
+          )}
+          <VersionTimeline
+            versions={workspace.versions} selectedVersionId={workspace.selectedVersionId}
+            latestVersionId={project.latestVersion.versionId} isOwner={project.isOwner}
+            onSelect={workspace.selectVersion} onRestore={workspace.restoreVersion}
+          />
+        </div>
       </div>
-      {selectedVersion !== null && (
-        <CodePanel
-          code={draftCode} readOnly={!editingEnabled} saveDisabled={saveDisabled}
-          onChange={setDraftCode} onSave={workspace.saveManualVersion}
-        />
+      {workspace.selectedVersion !== null && (
+        <CodePanel code={draftCode} readOnly={!editingEnabled} saveDisabled={saveDisabled}
+          onChange={setDraftCode} onSave={workspace.saveManualVersion} />
       )}
-      {selectedVersion === null && workspace.error.length === 0 && (
-        <p className="muted project-code-loading">Loading version code…</p>
-      )}
+      {workspace.selectedVersion === null && workspace.error.length === 0 && <p className="muted project-code-loading">Loading version code…</p>}
     </main>
   );
 }
