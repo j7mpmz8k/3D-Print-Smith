@@ -1,0 +1,123 @@
+.lithophane-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.25rem;
+  background: rgba(45, 40, 34, 0.56);
+  backdrop-filter: blur(2px);
+}
+
+.lithophane-modal {
+  width: 100%;
+  max-width: 520px;
+  max-height: 92vh;
+  padding: 1.35rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  overflow-y: auto;
+  box-shadow: var(--shadow-elevated);
+}
+
+.lithophane-modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.lithophane-modal-title {
+  font-size: 1.15rem;
+}
+
+.lithophane-modal-sub {
+  margin-top: 0.15rem;
+  font-size: 0.85rem;
+  word-break: break-word;
+}
+
+.lithophane-modal-close {
+  padding: 0.25rem 0.65rem;
+  font-size: 1.2rem;
+  line-height: 1;
+}
+
+.lithophane-source-preview {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  padding: 0.75rem;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.lithophane-source-thumb {
+  width: 56px;
+  height: 56px;
+  object-fit: contain;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: #ffffff;
+  flex-shrink: 0;
+}
+
+.lithophane-source-info {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.lithophane-estimate {
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--accent-hover);
+}
+
+.lithophane-form {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.lithophane-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.85rem;
+}
+
+.lithophane-checkbox {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.55rem;
+  font-size: 0.88rem;
+  cursor: pointer;
+}
+
+.lithophane-checkbox input[type='checkbox'] {
+  margin-top: 0.2rem;
+  width: 1rem;
+  height: 1rem;
+  accent-color: var(--accent);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.lithophane-modal-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.6rem;
+  padding-top: 0.6rem;
+  border-top: 1px solid var(--border);
+}
+
+@media (max-width: 520px) {
+  .lithophane-grid {
+    grid-template-columns: 1fr;
+  }
+}

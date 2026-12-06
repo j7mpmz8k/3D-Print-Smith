@@ -6,6 +6,8 @@ import { versionsApi } from '../api/versionsApi';
 import type { VersionDetail, VersionSummary } from '../api/versionsApi';
 import { useAuth } from '../contexts/AuthContext';
 
+export type VersionSaveSource = 'manual' | 'lithophane' | 'image_edit';
+
 interface UseProjectValue {
   project: ProjectDetail | null;
   versions: VersionSummary[];
@@ -16,6 +18,7 @@ interface UseProjectValue {
   error: string;
   notFound: boolean;
   selectVersion: (versionId: number) => void;
+  saveVersion: (scadCode: string, source: VersionSaveSource, prompt: string | null) => Promise<void>;
   saveManualVersion: (scadCode: string) => Promise<void>;
   restoreVersion: (versionId: number) => Promise<void>;
   updateProject: (patch: ProjectPatch) => Promise<void>;
@@ -153,30 +156,41 @@ export function useProject(projectId: number): UseProjectValue {
     setVersionLoadAttempt((current) => current + 1);
   }, []);
 
-  const saveManualVersion = useCallback(
-    async (scadCode: string): Promise<void> => {
+  const applyCreatedVersion = useCallback((created: VersionDetail): void => {
+    setVersions((current) => [created, ...current]);
+    setProject((current) => {
+      if (current === null) {
+        return current;
+      }
+      return { ...current, latestVersion: created };
+    });
+    loadedVersionIdRef.current = created.versionId;
+    setSelectedVersion(created);
+    setPreviewVersion(created);
+    setSelectedVersionId(created.versionId);
+    setError('');
+  }, []);
+
+  const saveVersion = useCallback(
+    async (scadCode: string, source: VersionSaveSource, prompt: string | null): Promise<void> => {
       const created = await versionsApi.createVersion(projectId, {
         scadCode,
-        source: 'manual',
-        prompt: null,
+        source,
+        prompt,
       });
       if (projectIdRef.current !== projectId) {
         return;
       }
-      setVersions((current) => [created, ...current]);
-      setProject((current) => {
-        if (current === null) {
-          return current;
-        }
-        return { ...current, latestVersion: created };
-      });
-      loadedVersionIdRef.current = created.versionId;
-      setSelectedVersion(created);
-      setPreviewVersion(created);
-      setSelectedVersionId(created.versionId);
-      setError('');
+      applyCreatedVersion(created);
     },
-    [projectId],
+    [projectId, applyCreatedVersion],
+  );
+
+  const saveManualVersion = useCallback(
+    async (scadCode: string): Promise<void> => {
+      await saveVersion(scadCode, 'manual', null);
+    },
+    [saveVersion],
   );
 
   const restoreVersion = useCallback(
@@ -185,20 +199,9 @@ export function useProject(projectId: number): UseProjectValue {
       if (projectIdRef.current !== projectId) {
         return;
       }
-      setVersions((current) => [created, ...current]);
-      setProject((current) => {
-        if (current === null) {
-          return current;
-        }
-        return { ...current, latestVersion: created };
-      });
-      loadedVersionIdRef.current = created.versionId;
-      setSelectedVersion(created);
-      setPreviewVersion(created);
-      setSelectedVersionId(created.versionId);
-      setError('');
+      applyCreatedVersion(created);
     },
-    [projectId],
+    [projectId, applyCreatedVersion],
   );
 
   const updateProject = useCallback(
@@ -223,6 +226,7 @@ export function useProject(projectId: number): UseProjectValue {
     error,
     notFound,
     selectVersion,
+    saveVersion,
     saveManualVersion,
     restoreVersion,
     updateProject,

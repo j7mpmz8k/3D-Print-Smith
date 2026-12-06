@@ -1,10 +1,10 @@
 .project-page.page {
-  max-width: 1240px;
+  max-width: 1400px;
 }
 
 .project-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 300px;
+  grid-template-columns: 270px minmax(0, 1fr) 280px;
   gap: 1.25rem;
   align-items: start;
 }
@@ -13,7 +13,7 @@
   padding: 1.1rem;
   display: flex;
   flex-direction: column;
-  min-height: 520px;
+  min-height: 540px;
 }
 
 .preview-pane .model-preview {
@@ -32,15 +32,24 @@
   margin-top: 1.25rem;
 }
 
-@media (max-width: 900px) {
+@media (max-width: 1120px) {
+  .project-layout {
+    grid-template-columns: 250px minmax(0, 1fr) 250px;
+    gap: 1rem;
+  }
+}
+
+@media (max-width: 960px) {
   .project-layout {
     grid-template-columns: 1fr;
   }
 
   .preview-pane {
+    order: -1;
     min-height: 420px;
   }
 
+  .image-panel,
   .version-timeline {
     max-height: none;
   }
