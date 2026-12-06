@@ -33,6 +33,7 @@ interface CreateVersionInput {
   source: VersionSource;
   prompt: string | null;
   referenceImageIds?: number[];
+  thumbnailPng?: Buffer | null;
 }
 
 const MAX_IMAGE_ID = 2147483647;
@@ -135,6 +136,16 @@ export class VersionModel {
     return this.toDetail(result.rows[0]);
   }
 
+  async existsInProject(projectId: number, versionId: number): Promise<void> {
+    const result = await this.pool.query(
+      'SELECT 1 FROM versions WHERE version_id = $1 AND project_id = $2',
+      [versionId, projectId],
+    );
+    if (result.rowCount === 0) {
+      throw new NotFoundError('Version not found');
+    }
+  }
+
   async getLatest(projectId: number): Promise<VersionDetail> {
     const result = await this.pool.query<VersionDetailRow>(
       `SELECT ${VERSION_SUMMARY_COLUMNS}, scad_code
@@ -175,13 +186,24 @@ export class VersionModel {
   }
 
   async restore(projectId: number, versionId: number): Promise<VersionDetail> {
-    const sourceVersion = await this.getById(projectId, versionId);
+    // Restoring must carry the source thumbnail over: the restored version has
+    // identical scadCode, so the client never re-captures a mesh for it and
+    // hasThumbnail would silently regress to false on Dashboard and Explore.
+    const sourceResult = await this.pool.query<{ scad_code: string; thumbnail_png: Buffer | null }>(
+      'SELECT scad_code, thumbnail_png FROM versions WHERE version_id = $1 AND project_id = $2',
+      [versionId, projectId],
+    );
+    if (sourceResult.rows.length === 0) {
+      throw new NotFoundError('Version not found');
+    }
+    const sourceVersion = sourceResult.rows[0];
     return this.insertVersion({
       projectId,
       parentVersionId: versionId,
-      scadCode: sourceVersion.scadCode,
+      scadCode: sourceVersion.scad_code,
       source: 'restore',
       prompt: null,
+      thumbnailPng: sourceVersion.thumbnail_png,
     });
   }
 
@@ -311,11 +333,20 @@ export class VersionModel {
     );
     const versionNumber = Number(maxResult.rows[0].max_version_number) + 1;
 
+    const thumbnailPng = input.thumbnailPng === undefined ? null : input.thumbnailPng;
     const inserted = await db.query<{ version_id: number }>(
-      `INSERT INTO versions (project_id, parent_version_id, version_number, scad_code, source, prompt)
-       VALUES ($1, $2, $3, $4, $5, $6)
+      `INSERT INTO versions (project_id, parent_version_id, version_number, scad_code, source, prompt, thumbnail_png)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
        RETURNING version_id`,
-      [input.projectId, parentVersionId, versionNumber, input.scadCode, input.source, input.prompt],
+      [
+        input.projectId,
+        parentVersionId,
+        versionNumber,
+        input.scadCode,
+        input.source,
+        input.prompt,
+        thumbnailPng,
+      ],
     );
     const versionId = Number(inserted.rows[0].version_id);
 

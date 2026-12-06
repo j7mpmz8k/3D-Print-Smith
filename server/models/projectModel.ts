@@ -168,11 +168,29 @@ function escapeLikePattern(value: string): string {
 }
 
 function containsForbiddenCharacter(value: string): boolean {
-  for (const char of value) {
-    const code = char.charCodeAt(0);
-    if (code <= 0x1f || code === 0x7f) {
+  for (const [index] of Array.from({ length: value.length }).entries()) {
+    const code = value.charCodeAt(index);
+    if (code <= 0x1f || code === 0x7f || (code >= 0x80 && code <= 0x9f)) {
       return true;
     }
+    if (isLoneSurrogateAt(value, index)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// UTF-16 surrogate halves never appear alone in valid text: a high surrogate
+// must be followed by a low surrogate, and a low surrogate must follow one.
+function isLoneSurrogateAt(value: string, index: number): boolean {
+  const code = value.charCodeAt(index);
+  if (code >= 0xd800 && code <= 0xdbff) {
+    const next = index + 1 < value.length ? value.charCodeAt(index + 1) : 0;
+    return next < 0xdc00 || next > 0xdfff;
+  }
+  if (code >= 0xdc00 && code <= 0xdfff) {
+    const prev = index > 0 ? value.charCodeAt(index - 1) : 0;
+    return prev < 0xd800 || prev > 0xdbff;
   }
   return false;
 }
@@ -190,20 +208,30 @@ function validateTitle(rawTitle: string): string {
   return trimmedTitle;
 }
 
+// Slicing UTF-16 code units can cut an astral character (emoji, etc.) in half,
+// leaving a lone high surrogate that Postgres serializes as U+FFFD mojibake.
+function dropTrailingHighSurrogate(sliced: string): string {
+  const lastCode = sliced.length > 0 ? sliced.charCodeAt(sliced.length - 1) : 0;
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    return sliced.slice(0, -1);
+  }
+  return sliced;
+}
+
 function deriveRemixTitle(sourceTitle: string): string {
   const trimmed = sourceTitle.trim();
   if (trimmed.endsWith(REMIX_SUFFIX)) {
-    return trimmed.slice(0, MAX_TITLE_LENGTH).trim();
+    return dropTrailingHighSurrogate(trimmed.slice(0, MAX_TITLE_LENGTH)).trim();
   }
   const maxBaseLength = MAX_TITLE_LENGTH - REMIX_SUFFIX.length;
-  const base = trimmed.slice(0, maxBaseLength).trimEnd();
+  const base = dropTrailingHighSurrogate(trimmed.slice(0, maxBaseLength)).trimEnd();
   if (base.length === 0) {
     return 'Remix';
   }
   return `${base}${REMIX_SUFFIX}`;
 }
 
-export type RemixOrigin =
+type RemixOrigin =
   | {
       status: 'available';
       projectId: number;
@@ -238,10 +266,11 @@ export class ProjectModel {
       `SELECT p.project_id, p.title, p.visibility, p.updated_at,
               latest.version_id AS latest_version_id,
               latest.version_number AS latest_version_number,
-              (latest.thumbnail_png IS NOT NULL) AS has_thumbnail
+              latest.has_thumbnail
        FROM projects p
        JOIN (
-         SELECT DISTINCT ON (project_id) project_id, version_id, version_number, thumbnail_png
+         SELECT DISTINCT ON (project_id) project_id, version_id, version_number,
+                (thumbnail_png IS NOT NULL) AS has_thumbnail
          FROM versions
          ORDER BY project_id, version_number DESC
        ) latest ON latest.project_id = p.project_id
@@ -283,12 +312,13 @@ export class ProjectModel {
               p.published_at, p.updated_at,
               latest.version_id AS latest_version_id,
               latest.version_number AS latest_version_number,
-              (latest.thumbnail_png IS NOT NULL) AS has_thumbnail,
+              latest.has_thumbnail,
               COALESCE(remixes.remix_count, 0) AS remix_count
        FROM projects p
        JOIN users u ON u.user_id = p.owner_user_id
        JOIN (
-         SELECT DISTINCT ON (project_id) project_id, version_id, version_number, thumbnail_png
+         SELECT DISTINCT ON (project_id) project_id, version_id, version_number,
+                (thumbnail_png IS NOT NULL) AS has_thumbnail
          FROM versions
          ORDER BY project_id, version_number DESC
        ) latest ON latest.project_id = p.project_id
@@ -337,7 +367,8 @@ export class ProjectModel {
       const projectResult = await client.query<SourceProjectRow>(
         `SELECT project_id, title, description
          FROM projects
-         WHERE project_id = $1 AND visibility = 'public'`,
+         WHERE project_id = $1 AND visibility = 'public'
+         FOR SHARE`,
         [sourceProjectId],
       );
       if (projectResult.rows.length === 0) {
@@ -564,8 +595,11 @@ export class ProjectModel {
       ownerUserId: Number(row.owner_user_id),
       ownerUsername: row.owner_username,
       isOwner,
+      // The origin id is only exposed when its origin is viewable: an
+      // unpublished or deleted original is masked as 'deleted', so leaking its
+      // version_id would prove the private project still exists.
       remixedFromVersionId:
-        row.remixed_from_version_id === null ? null : Number(row.remixed_from_version_id),
+        remixedFrom !== null && remixedFrom.status === 'available' ? remixedFrom.versionId : null,
       remixedFrom,
       publishedAt: row.published_at === null ? null : row.published_at.toISOString(),
       createdAt: row.created_at.toISOString(),

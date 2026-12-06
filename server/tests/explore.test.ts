@@ -393,7 +393,7 @@ describe('explore API', () => {
   it('paginates 20 per page with stable totals on and past the last page', async () => {
     const aliceAgent = await signUp(app, 'alice');
     const createdTitles: string[] = [];
-    for (let index = 1; index <= 25; index += 1) {
+    for (const index of Array.from({ length: 25 }, (_, offset) => offset + 1)) {
       const title = `Paginated Part ${String(index).padStart(2, '0')}`;
       const project = await createProject(aliceAgent, title);
       await publishProject(aliceAgent, project.projectId);

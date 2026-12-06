@@ -388,10 +388,10 @@ describe('thumbnails API', () => {
 
     const bobOnPrivate = await bobAgent.get(thumbnailPath);
     assertErrorJson(bobOnPrivate, 404);
-    assert.equal(bobOnPrivate.body.error, 'Project not found');
+    assert.equal(bobOnPrivate.body.error, 'Thumbnail not found');
     const anonymousOnPrivate = await request(app).get(thumbnailPath);
     assertErrorJson(anonymousOnPrivate, 404);
-    assert.equal(anonymousOnPrivate.body.error, 'Project not found');
+    assert.equal(anonymousOnPrivate.body.error, 'Thumbnail not found');
 
     const published = await aliceAgent
       .patch(`/api/projects/${project.projectId}`)
@@ -419,7 +419,7 @@ describe('thumbnails API', () => {
 
     const anonymousAfterUnpublish = await request(app).get(thumbnailPath);
     assertErrorJson(anonymousAfterUnpublish, 404);
-    assert.equal(anonymousAfterUnpublish.body.error, 'Project not found');
+    assert.equal(anonymousAfterUnpublish.body.error, 'Thumbnail not found');
     assertErrorJson(await bobAgent.get(thumbnailPath), 404);
   });
 });

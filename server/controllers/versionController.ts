@@ -114,8 +114,9 @@ export class VersionController {
     }
   };
 
-  // Runs before thumbnailUpload so invalid route IDs and non-owners get a
-  // uniform 404 without buffering the multipart body in memory first.
+  // Runs before thumbnailUpload so invalid route IDs, non-owners, and missing
+  // or cross-project versionIds get a uniform 404 without buffering the
+  // multipart body in memory first.
   verifyThumbnailTarget = async (
     req: Request,
     _res: Response,
@@ -124,8 +125,9 @@ export class VersionController {
     try {
       const userId = requireSessionUserId(req);
       const projectId = parsePositiveIntId(req.params.projectId, 'Project');
-      parsePositiveIntId(req.params.versionId, 'Version');
+      const versionId = parsePositiveIntId(req.params.versionId, 'Version');
       await this.projectModel.getOwned(projectId, userId);
+      await this.versionModel.existsInProject(projectId, versionId);
       next();
     } catch (err) {
       next(err);
@@ -134,10 +136,8 @@ export class VersionController {
 
   uploadThumbnail = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
-      const userId = requireSessionUserId(req);
       const projectId = parsePositiveIntId(req.params.projectId, 'Project');
       const versionId = parsePositiveIntId(req.params.versionId, 'Version');
-      await this.projectModel.getOwned(projectId, userId);
 
       const file = req.file;
       if (file === undefined) {
@@ -167,7 +167,16 @@ export class VersionController {
       if (record === null) {
         throw new NotFoundError('Thumbnail not found');
       }
-      await this.projectModel.getViewable(record.projectId, req.session.userId);
+      try {
+        await this.projectModel.getViewable(record.projectId, req.session.userId);
+      } catch (err) {
+        // A private project must be indistinguishable from a missing one:
+        // distinct 404 messages would act as a version existence oracle.
+        if (err instanceof NotFoundError) {
+          throw new NotFoundError('Thumbnail not found');
+        }
+        throw err;
+      }
       if (record.thumbnailPng === null) {
         throw new NotFoundError('Thumbnail not found');
       }

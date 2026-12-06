@@ -545,7 +545,11 @@ describe('remix API', () => {
     const after = await bobAgent.get(`/api/projects/${remix.projectId}`);
     assert.equal(after.status, 200);
     const hiddenView = projectOf(after);
-    assert.equal(hiddenView.remixedFromVersionId, sourceVersionId);
+    assert.equal(
+      hiddenView.remixedFromVersionId,
+      null,
+      'unpublished originals must not leak their versionId to non-owners',
+    );
     assert.deepEqual(
       hiddenView.remixedFrom,
       { status: 'deleted' },
