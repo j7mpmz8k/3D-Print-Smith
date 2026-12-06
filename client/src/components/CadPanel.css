@@ -1,0 +1,208 @@
+.cad-panel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  overflow-y: auto;
+}
+
+.cad-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.cad-panel-head .panel-title {
+  margin-bottom: 0;
+}
+
+.cad-file-input {
+  display: none;
+}
+
+.cad-dropzone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.8rem 0.65rem;
+  border: 1.5px dashed var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface-elevated);
+  text-align: center;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.cad-dropzone-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.cad-upload-btn {
+  padding: 0.35rem 0.85rem;
+  font-size: 0.84rem;
+}
+
+.cad-dropzone-copy {
+  font-size: 0.78rem;
+  line-height: 1.35;
+}
+
+.cad-formats-hint {
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  line-height: 1.4;
+}
+
+.cad-progress {
+  padding: 0.5rem 0.65rem;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  color: var(--accent-hover);
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.cad-staged-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  padding: 0.7rem;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  background: var(--surface-elevated);
+}
+
+.cad-staged-head,
+.cad-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem;
+  min-width: 0;
+}
+
+.cad-filename {
+  min-width: 0;
+  flex: 1;
+  font-size: 0.84rem;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cad-format-badge {
+  flex-shrink: 0;
+  display: inline-block;
+  padding: 0.08rem 0.42rem;
+  border-radius: 999px;
+  background: var(--version-badge-bg);
+  color: var(--version-badge-text);
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.cad-metrics,
+.cad-item-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 0.12rem;
+  font-family: var(--font-mono);
+  font-size: 0.73rem;
+  line-height: 1.35;
+}
+
+.cad-options {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  padding-top: 0.25rem;
+  border-top: 1px solid var(--border);
+}
+
+.cad-option-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.cad-option-label {
+  font-size: 0.76rem;
+  font-weight: 600;
+}
+
+.cad-option-select,
+.cad-option-input {
+  width: 100%;
+  padding: 0.28rem 0.45rem;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  font-size: 0.8rem;
+}
+
+.cad-option-select:focus,
+.cad-option-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-ring);
+}
+
+.cad-checkbox-label {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
+.cad-staged-actions,
+.cad-item-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.cad-action-btn {
+  padding: 0.28rem 0.6rem;
+  font-size: 0.78rem;
+}
+
+.cad-action-full {
+  flex: 1 1 100%;
+}
+
+.cad-download-link:hover {
+  text-decoration: none;
+}
+
+.cad-panel-empty {
+  font-size: 0.86rem;
+  line-height: 1.45;
+}
+
+.cad-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.cad-item {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  padding: 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-elevated);
+}

@@ -26,13 +26,14 @@ interface UseProjectValue {
     prompt: string,
     referenceImageIds: number[],
     geometryImageIds: number[],
+    cadAssetIds: number[],
     signal: AbortSignal,
   ) => Promise<void>;
   updateProject: (patch: ProjectPatch) => Promise<void>;
   uploadThumbnail: (versionId: number, pngBlob: Blob) => Promise<void>;
 }
 
-export type VersionSaveSource = 'manual' | 'lithophane' | 'image_edit';
+export type VersionSaveSource = 'manual' | 'lithophane' | 'image_edit' | 'cad_import';
 
 export function useProject(projectId: number): UseProjectValue {
   // Latest route projectId; async callbacks compare against it so responses that
@@ -246,10 +247,16 @@ export function useProject(projectId: number): UseProjectValue {
       prompt: string,
       referenceImageIds: number[],
       geometryImageIds: number[],
+      cadAssetIds: number[],
       signal: AbortSignal,
     ): Promise<void> => {
       const targetProjectId = projectId;
-      const input: AiGenerateInput = { prompt, referenceImageIds, geometryImageIds };
+      const input: AiGenerateInput = {
+        prompt,
+        referenceImageIds,
+        geometryImageIds,
+        cadAssetIds,
+      };
       setAiGenerating(true);
       try {
         const created = await aiApi.generateScad(projectId, input, signal);

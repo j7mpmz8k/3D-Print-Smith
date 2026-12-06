@@ -405,7 +405,7 @@ interface ThumbnailUploadResult { // PUT /api/projects/:projectId/versions/:vers
 
 ### Database Migration (`server/migrations/003_cad_assets.sql`)
 - `cad_assets`: `cad_asset_id serial PRIMARY KEY`, `project_id integer NOT NULL REFERENCES projects(project_id) ON DELETE CASCADE`, `original_filename text NOT NULL`, `source_format text NOT NULL`, `stored_format text NOT NULL CHECK (stored_format IN ('stl', 'svg', 'dxf', 'off'))`, `mime_type text NOT NULL`, `triangle_count integer NOT NULL`, `bbox_min_x/y/z`, `bbox_max_x/y/z`, `size_x/y/z` `double precision NOT NULL`, `data bytea NOT NULL`, `created_at timestamptz NOT NULL DEFAULT now()`.
-- `version_cad_assets`: `(version_id integer NOT NULL REFERENCES versions(version_id) ON DELETE CASCADE, cad_asset_id integer NOT NULL REFERENCES cad_assets(cad_asset_id), PRIMARY KEY (version_id, cad_asset_id))` (`NO ACTION` default on `cad_asset_id`, mirroring `version_images`).
+- `version_cad_assets`: `(version_id integer NOT NULL REFERENCES versions(version_id) ON DELETE CASCADE, cad_asset_id integer NOT NULL REFERENCES cad_assets(cad_asset_id), PRIMARY KEY (version_id, cad_asset_id))`. Migration `004_defer_asset_fks.sql` alters both `version_cad_assets_cad_asset_id_fkey` and `version_images_image_id_fkey` to `DEFERRABLE INITIALLY DEFERRED` so cascading `DELETE FROM projects` succeeds regardless of PostgreSQL RI trigger lexicographical OID ordering while still blocking standalone deletion of referenced assets.
 - Indexes: `idx_cad_assets_project ON cad_assets (project_id)`, `idx_version_cad_assets_asset ON version_cad_assets (cad_asset_id)`.
 - Extend `versions.source` CHECK constraint to include `'cad_import'`.
 

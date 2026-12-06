@@ -264,7 +264,7 @@ export default function ImagePanel(props: ImagePanelProps) {
   const combinedError = actionError.length > 0 ? actionError : props.error;
 
   return (
-    <aside className="image-panel card" aria-label="Project images">
+    <div className="image-panel">
       <div className="image-panel-head">
         <h2 className="panel-title">Images</h2>
         {props.isOwner && (
@@ -397,6 +397,6 @@ export default function ImagePanel(props: ImagePanelProps) {
           onClose={() => setLithophaneImage(null)}
         />
       )}
-    </aside>
+    </div>
   );
 }

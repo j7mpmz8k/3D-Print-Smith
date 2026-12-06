@@ -9,7 +9,7 @@ export interface AiGenerateInput {
   prompt: string;
   referenceImageIds: number[];
   geometryImageIds: number[];
-  cadAssetIds?: number[];
+  cadAssetIds: number[];
 }
 
 export const aiApi = {
@@ -18,7 +18,6 @@ export const aiApi = {
     input: AiGenerateInput,
     signal: AbortSignal,
   ): Promise<VersionDetail> {
-    const cadAssetIds = input.cadAssetIds === undefined ? [] : input.cadAssetIds;
     const response = await requestJson<AiGenerateResponse>(`/api/projects/${projectId}/ai`, {
       method: 'POST',
       signal,
@@ -26,7 +25,7 @@ export const aiApi = {
         prompt: input.prompt.trim(),
         referenceImageIds: input.referenceImageIds,
         geometryImageIds: input.geometryImageIds,
-        cadAssetIds,
+        cadAssetIds: input.cadAssetIds,
       }),
     });
     return response.version;

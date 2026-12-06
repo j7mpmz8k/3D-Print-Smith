@@ -1,0 +1,58 @@
+.assets-panel {
+  padding: 1rem;
+  max-height: 680px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.assets-panel-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.3rem;
+  padding: 0.25rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+}
+
+.assets-panel-tab {
+  padding: 0.38rem 0.45rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 0.8rem;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.assets-panel-tab:hover {
+  color: var(--text);
+}
+
+.assets-panel-tab-active {
+  background: var(--surface);
+  border-color: var(--border-strong);
+  color: var(--accent);
+  box-shadow: var(--shadow);
+}
+
+.assets-panel-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+@media (max-width: 960px) {
+  .assets-panel {
+    max-height: none;
+  }
+}

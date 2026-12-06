@@ -113,4 +113,105 @@ surface(file = "img_7.png");
     const rewritten = scadParser.rewriteImageIds(originalCode, idMap);
     assert.deepEqual(scadParser.extractGeometryImageIds(rewritten), [21, 22]);
   });
+
+  it('extracts unique CAD asset references across stl, svg, dxf, and off in order', () => {
+    const scadCode = `
+difference() {
+  import("cad_7.stl");
+  translate([10, 10, -1]) linear_extrude(height = 5) import("cad_3.svg", dpi = 96);
+}
+linear_extrude(height = 2) import("cad_12.dxf");
+import("cad_19.off");
+import("cad_7.stl");
+`;
+
+    assert.deepEqual(scadParser.extractGeometryCadAssets(scadCode), [
+      { cadAssetId: 7, extension: 'stl' },
+      { cadAssetId: 3, extension: 'svg' },
+      { cadAssetId: 12, extension: 'dxf' },
+      { cadAssetId: 19, extension: 'off' },
+    ]);
+  });
+
+  it('ignores CAD asset names inside line/block comments and bare or invalid identifiers', () => {
+    const hugeDigits = '9'.repeat(400);
+    const scadCode = [
+      '// import("cad_1.stl");',
+      '/* import("cad_2.svg");',
+      '   import("cad_3.dxf"); */',
+      'cad_4 = 10;',
+      'import("my_cad_5.stl");',
+      'import("cad_6.stl_backup");',
+      'import("cad_7.step");',
+      'import("CAD_8.STL");',
+      'import("../cad_9.stl");',
+      'import("/tmp/cad_10.stl");',
+      'import("subdir/cad_11.svg");',
+      'import(".cad_12.dxf");',
+      'import("cad_0.stl");',
+      'import("cad_2147483648.stl");',
+      `import("cad_${hugeDigits}.off");`,
+    ].join('\n');
+
+    assert.deepEqual(scadParser.extractGeometryCadAssets(scadCode), []);
+  });
+
+  it('preserves distinct (cadAssetId, extension) pairs and deduplicates identical pairs', () => {
+    const scadCode = [
+      'import("cad_5.stl");',
+      'import("cad_5.svg");',
+      'import("cad_5.stl");',
+      'import("cad_8.dxf");',
+      'import("cad_5.svg");',
+    ].join('\n');
+
+    assert.deepEqual(scadParser.extractGeometryCadAssets(scadCode), [
+      { cadAssetId: 5, extension: 'stl' },
+      { cadAssetId: 5, extension: 'svg' },
+      { cadAssetId: 8, extension: 'dxf' },
+    ]);
+  });
+
+  it('rewrites mapped CAD asset IDs across formats while leaving comments, unmapped IDs, and images untouched', () => {
+    const scadCode = [
+      '// Keep comment reference cad_1.stl and img_1.png untouched',
+      '/* Block comment cad_2.svg stays as-is */',
+      'import("cad_1.stl");',
+      'linear_extrude(height = 4) import("cad_2.svg", dpi = 96);',
+      'linear_extrude(height = 2) import("cad_3.dxf");',
+      'import("cad_4.off");',
+      'import("cad_99.stl");',
+      'import("../cad_1.stl");',
+      'surface(file = "img_1.png");',
+    ].join('\n');
+    const idMap = new Map<number, number>([
+      [1, 2],
+      [2, 1],
+      [3, 30],
+      [4, 40],
+    ]);
+
+    const rewritten = scadParser.rewriteCadAssetIds(scadCode, idMap);
+    assert.equal(
+      rewritten,
+      [
+        '// Keep comment reference cad_1.stl and img_1.png untouched',
+        '/* Block comment cad_2.svg stays as-is */',
+        'import("cad_2.stl");',
+        'linear_extrude(height = 4) import("cad_1.svg", dpi = 96);',
+        'linear_extrude(height = 2) import("cad_30.dxf");',
+        'import("cad_40.off");',
+        'import("cad_99.stl");',
+        'import("../cad_1.stl");',
+        'surface(file = "img_1.png");',
+      ].join('\n'),
+    );
+    assert.deepEqual(scadParser.extractGeometryCadAssets(rewritten), [
+      { cadAssetId: 2, extension: 'stl' },
+      { cadAssetId: 1, extension: 'svg' },
+      { cadAssetId: 30, extension: 'dxf' },
+      { cadAssetId: 40, extension: 'off' },
+      { cadAssetId: 99, extension: 'stl' },
+    ]);
+  });
 });

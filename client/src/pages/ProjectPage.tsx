@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
+import AssetsPanel from '../components/AssetsPanel';
 import CodePanel from '../components/CodePanel';
 import ErrorBanner from '../components/ErrorBanner';
-import ImagePanel from '../components/ImagePanel';
 import ModelPreview from '../components/ModelPreview';
 import ProjectHeader from '../components/ProjectHeader';
 import ProjectLoadingState from '../components/ProjectLoadingState';
 import ProjectNotFound from '../components/ProjectNotFound';
 import PromptPanel from '../components/PromptPanel';
 import VersionTimeline from '../components/VersionTimeline';
+import { useCadAssets } from '../hooks/useCadAssets';
 import { useImages } from '../hooks/useImages';
 import { useProject } from '../hooks/useProject';
 import { buildAiFixPrompt, buildDownloadFileName, parseProjectId } from '../lib/projectPageUtils';
@@ -18,6 +19,7 @@ export default function ProjectPage() {
   const projectId = parseProjectId(useParams().projectId);
   const workspace = useProject(projectId);
   const images = useImages(projectId === 0 ? null : projectId);
+  const cadAssets = useCadAssets(projectId === 0 ? null : projectId);
   const [draftCode, setDraftCode] = useState('');
   const attemptedThumbnailVersionIds = useRef<Set<number>>(new Set());
   const fixAbortRef = useRef<AbortController | null>(null);
@@ -25,7 +27,6 @@ export default function ProjectPage() {
   useEffect(() => {
     setDraftCode(workspace.selectedVersion === null ? '' : workspace.selectedVersion.scadCode);
   }, [workspace.selectedVersion]);
-
   useEffect(() => {
     attemptedThumbnailVersionIds.current = new Set();
     return () => {
@@ -51,14 +52,13 @@ export default function ProjectPage() {
   const previewCode = previewVersion === null ? '' : previewVersion.scadCode;
   const saveDisabled = !editingEnabled || workspace.selectedVersion === null || draftCode === workspace.selectedVersion.scadCode;
   const downloadName = buildDownloadFileName(project.title, previewVersion === null ? 0 : previewVersion.versionNumber);
+  const canCaptureThumb = project.isOwner && previewVersion !== null && !previewVersion.hasThumbnail
+    && !attemptedThumbnailVersionIds.current.has(previewVersion.versionId);
 
   function handleFixWithAi(compileError: string): Promise<void> {
     fixAbortRef.current = new AbortController();
-    return workspace.generateAiVersion(buildAiFixPrompt(compileError), [], [], fixAbortRef.current.signal);
+    return workspace.generateAiVersion(buildAiFixPrompt(compileError), [], [], [], fixAbortRef.current.signal);
   }
-
-  const canCaptureThumb = project.isOwner && previewVersion !== null && !previewVersion.hasThumbnail
-    && !attemptedThumbnailVersionIds.current.has(previewVersion.versionId);
   function handleThumbnailCaptured(capturedVersionId: number, pngBlob: Blob): void {
     attemptedThumbnailVersionIds.current.add(capturedVersionId);
     workspace.uploadThumbnail(capturedVersionId, pngBlob);
@@ -70,10 +70,10 @@ export default function ProjectPage() {
         selectedVersionId={workspace.selectedVersionId === null ? project.latestVersion.versionId : workspace.selectedVersionId} />
       {workspace.error.length > 0 && <ErrorBanner message={workspace.error} />}
       <div className="project-layout">
-        <ImagePanel projectId={project.projectId} images={images.images} loading={images.loading}
-          error={images.error} isOwner={project.isOwner} editingEnabled={editingEnabled}
-          hasUnsavedCode={hasUnsavedCode} currentVersion={project.latestVersion}
-          onUploadImage={images.uploadImage} onSaveVersion={workspace.saveVersion} />
+        <AssetsPanel projectId={project.projectId} isOwner={project.isOwner} editingEnabled={editingEnabled}
+          hasUnsavedCode={hasUnsavedCode} currentVersion={project.latestVersion} onSaveVersion={workspace.saveVersion}
+          images={images.images} imagesLoading={images.loading} imagesError={images.error} onUploadImage={images.uploadImage}
+          cadAssets={cadAssets.cadAssets} cadLoading={cadAssets.loading} cadError={cadAssets.error} onUploadCadAsset={cadAssets.uploadCadAsset} />
         <section className="preview-pane card" aria-label="3D preview">
           <ModelPreview scadCode={previewCode} downloadFileName={downloadName}
             thumbnailVersionId={canCaptureThumb ? previewVersion.versionId : null}
@@ -82,8 +82,8 @@ export default function ProjectPage() {
         </section>
         <div className="project-right-column">
           {project.isOwner && (
-            <PromptPanel projectId={project.projectId} images={images.images} editingEnabled={isViewingLatest}
-              hasUnsavedCode={hasUnsavedCode} onGenerate={workspace.generateAiVersion} />
+            <PromptPanel projectId={project.projectId} images={images.images} cadAssets={cadAssets.cadAssets}
+              editingEnabled={isViewingLatest} hasUnsavedCode={hasUnsavedCode} onGenerate={workspace.generateAiVersion} />
           )}
           <VersionTimeline versions={workspace.versions} selectedVersionId={workspace.selectedVersionId}
             latestVersionId={project.latestVersion.versionId} isOwner={project.isOwner && !workspace.aiGenerating}

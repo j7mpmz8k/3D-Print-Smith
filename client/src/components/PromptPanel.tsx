@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
 import { Link } from 'react-router-dom';
+import type { CadAssetMeta } from '../api/cadAssetsApi';
 import { ApiError, getApiErrorMessage } from '../api/httpClient';
 import type { ImageMeta } from '../api/imagesApi';
 import ErrorBanner from './ErrorBanner';
@@ -11,6 +12,7 @@ type AttachmentRole = 'none' | 'reference' | 'geometry' | 'both';
 interface PromptPanelProps {
   projectId: number;
   images: ImageMeta[];
+  cadAssets: CadAssetMeta[];
   // False while viewing a historical version: AI output creates versions, so
   // generation must not run against anything but the latest one.
   editingEnabled: boolean;
@@ -21,6 +23,7 @@ interface PromptPanelProps {
     prompt: string,
     referenceImageIds: number[],
     geometryImageIds: number[],
+    cadAssetIds: number[],
     signal: AbortSignal,
   ) => Promise<void>;
 }
@@ -28,8 +31,20 @@ interface PromptPanelProps {
 const MAX_PROMPT_LENGTH = 4000;
 const MAX_REFERENCE_IMAGES = 6;
 const MAX_GEOMETRY_IMAGES = 10;
+const MAX_CAD_ASSETS = 6;
 const PROMPT_PLACEHOLDER =
   'Describe a 3D part or edit, e.g. phone stand 80 mm wide with 15 degree tilt...';
+
+function formatDimension(mm: number): string {
+  if (Math.abs(mm) < 1 && mm !== 0) {
+    return Number(mm.toFixed(2)).toString();
+  }
+  return Number(mm.toFixed(1)).toString();
+}
+
+function hasDimensions(asset: CadAssetMeta): boolean {
+  return asset.sizeX > 0 || asset.sizeY > 0 || asset.sizeZ > 0;
+}
 
 function parseRole(rawRole: string): AttachmentRole {
   switch (rawRole) {
@@ -73,6 +88,7 @@ function isRejectedApiKeyError(caught: ApiError): boolean {
 export default function PromptPanel(props: PromptPanelProps) {
   const [prompt, setPrompt] = useState('');
   const [roles, setRoles] = useState<Record<number, AttachmentRole>>({});
+  const [selectedCadIds, setSelectedCadIds] = useState<number[]>([]);
   const [generating, setGenerating] = useState(false);
   const [error, setError] = useState('');
   const [showSettingsLink, setShowSettingsLink] = useState(false);
@@ -89,6 +105,7 @@ export default function PromptPanel(props: PromptPanelProps) {
   useEffect(() => {
     setPrompt('');
     setRoles({});
+    setSelectedCadIds([]);
     setGenerating(false);
     setError('');
     setShowSettingsLink(false);
@@ -165,6 +182,31 @@ export default function PromptPanel(props: PromptPanelProps) {
     });
   }
 
+  const activeCadIdSet = new Set<number>(selectedCadIds);
+  const activeSelectedCadIds: number[] = [];
+  for (const asset of props.cadAssets) {
+    if (activeCadIdSet.has(asset.cadAssetId)) {
+      activeSelectedCadIds.push(asset.cadAssetId);
+    }
+  }
+
+  function handleCadToggle(cadAssetId: number): void {
+    if (generating) {
+      return;
+    }
+    if (activeCadIdSet.has(cadAssetId)) {
+      setNotice('');
+      setSelectedCadIds((current) => current.filter((id) => id !== cadAssetId));
+      return;
+    }
+    if (activeSelectedCadIds.length >= MAX_CAD_ASSETS) {
+      setNotice(`At most ${MAX_CAD_ASSETS} CAD files can be attached to a prompt.`);
+      return;
+    }
+    setNotice('');
+    setSelectedCadIds((current) => [...current, cadAssetId]);
+  }
+
   function handlePromptChange(event: ChangeEvent<HTMLTextAreaElement>): void {
     setPrompt(event.target.value);
   }
@@ -215,7 +257,13 @@ export default function PromptPanel(props: PromptPanelProps) {
     setGenerating(true);
 
     try {
-      await props.onGenerate(trimmedPrompt, referenceImageIds, geometryImageIds, controller.signal);
+      await props.onGenerate(
+        trimmedPrompt,
+        referenceImageIds,
+        geometryImageIds,
+        activeSelectedCadIds,
+        controller.signal,
+      );
       if (projectIdRef.current !== targetProjectId) {
         return;
       }
@@ -223,6 +271,7 @@ export default function PromptPanel(props: PromptPanelProps) {
       // panel is ready for the next idea.
       setPrompt('');
       setRoles({});
+      setSelectedCadIds([]);
       setError('');
       setShowSettingsLink(false);
       setNotice('');
@@ -332,6 +381,52 @@ export default function PromptPanel(props: PromptPanelProps) {
           <p className="prompt-attachment-hint muted">
             {`Reference images show the AI a sketch or photo of the goal; geometry images are
             exposed to the model code as img_<id>.png heightmaps for surface().`}
+          </p>
+        </div>
+      )}
+
+      {props.cadAssets.length > 0 && (
+        <div className="prompt-attachments">
+          <div className="prompt-attachments-head">
+            <span className="field-label">CAD Files</span>
+            <span className="prompt-caps muted">
+              {`CAD ${activeSelectedCadIds.length}/${MAX_CAD_ASSETS}`}
+            </span>
+          </div>
+          <ul className="prompt-attachment-list">
+            {props.cadAssets.map((asset) => {
+              const isSelected = activeCadIdSet.has(asset.cadAssetId);
+              return (
+                <li key={asset.cadAssetId} className="prompt-cad-attachment">
+                  <label className="prompt-cad-label">
+                    <input
+                      type="checkbox"
+                      checked={isSelected}
+                      onChange={() => handleCadToggle(asset.cadAssetId)}
+                      disabled={generating}
+                      aria-label={`Attach CAD file ${asset.originalFilename}`}
+                    />
+                    <span className="prompt-attachment-meta">
+                      <span className="prompt-attachment-name" title={asset.originalFilename}>
+                        {asset.originalFilename}
+                      </span>
+                      <span className="prompt-cad-sub muted">
+                        <span>{asset.filename}</span>
+                        {hasDimensions(asset) && (
+                          <span>
+                            {`${formatDimension(asset.sizeX)} × ${formatDimension(asset.sizeY)} × ${formatDimension(asset.sizeZ)} mm`}
+                          </span>
+                        )}
+                      </span>
+                    </span>
+                  </label>
+                </li>
+              );
+            })}
+          </ul>
+          <p className="prompt-attachment-hint muted">
+            {`Attached CAD files are shared with the AI alongside their dimensions so it can call
+            import("cad_<id>.<ext>") for CSG edits.`}
           </p>
         </div>
       )}
