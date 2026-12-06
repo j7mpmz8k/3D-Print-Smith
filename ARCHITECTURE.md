@@ -217,3 +217,60 @@ interface ProjectDetail {         // GET /api/projects/:projectId → { project:
 | `POST /api/projects/:projectId/versions/:versionId/restore` | owner | — | `201 { version }` (`source: 'restore'`, `parent_version_id` = restored version, same code) |
 
 Non-numeric or non-positive `:projectId` / `:versionId` → `404`. Unauthenticated writes → `401`. Non-owner writes on a public project → `404` (same as not found).
+
+---
+
+## 9. API & Client Contracts — Images & Lithophanes (Milestone 3)
+
+Established M1+M2 updates: `requireAuth` is constructed via `createRequireAuth(userModel)` in `server/app.ts`; `VersionModel` exposes `createStarterVersion(db, projectId, scadCode)` for atomic project creation; `ScadParser` and `OpenScadRenderer` share the same comment-aware, path-anchored, 32-bit-bounded `img_<id>.png` extractor.
+
+### Image REST API (`server/routes/imageRoutes.ts`, `server/controllers/imageController.ts`, `server/models/imageModel.ts`, `server/middleware/upload.ts`)
+
+```ts
+interface ImageMeta {
+  imageId: number;
+  projectId: number;
+  derivedFromImageId: number | null;
+  originalFilename: string;
+  mimeType: 'image/png' | 'image/jpeg' | 'image/webp';
+  width: number;
+  height: number;
+  url: string;          // "/api/images/<imageId>"
+  createdAt: string;
+}
+```
+
+| Method & Path | Auth | Request | Response |
+|---|---|---|---|
+| `GET /api/projects/:projectId/images` | viewer (owner or public) | — | `200 { images: ImageMeta[] }` (newest first; private + non-owner → `404`) |
+| `POST /api/projects/:projectId/images` | owner (`requireAuth` + `projectModel.getOwned`) | `multipart/form-data`: `file` (PNG/JPEG/WebP, ≤ 10 MB via `multer` memory storage), optional `derivedFromImageId` (positive 32-bit int belonging to same project), `width` & `height` (validated positive ints, OR read from PNG/JPEG/WebP binary header on server — **server MUST validate magic bytes and extract true pixel width/height from the image binary header so spoofed MIME/dimensions are impossible!**) | `201 { image: ImageMeta }` (always JSON!) |
+| `GET /api/images/:imageId` | viewer of its project | — | `200` raw binary bytes with `Content-Type: <mime_type>` and `Cache-Control: private, max-age=3600` (private + non-owner or invalid ID → `404` JSON `{ error }`) |
+
+**Validation & Security Rules:**
+- `multer` memory storage with `limits: { fileSize: 10 * 1024 * 1024 }`; map `MulterError('LIMIT_FILE_SIZE')` → `413 PayloadTooLargeError`.
+- Inspect the uploaded buffer's **magic bytes** to verify true format (`image/png`, `image/jpeg`, or `image/webp`) and parse actual `(width, height)` directly from the image header (reject corrupted/non-image files with `400 BadRequestError` and zero/oversized dimensions `> 16384` with `400`).
+- Reject NUL bytes / control characters in `originalFilename` (sanitize/trim to 1–255 chars).
+- If `derivedFromImageId` is provided, verify it is a valid positive 32-bit int and exists in `images` for the **same `projectId`** (else `400 BadRequestError`).
+- `GET /api/images/:imageId` checks `projectModel.getViewable(image.projectId, viewerUserId)` (returns `404` JSON if image missing or project private to non-owner).
+
+### Client Deep Module Contracts (Slice 3B → consumed by Slice 3C)
+
+- `client/src/api/imagesApi.ts` (ZERO React imports):
+  - Exports `ImageMeta` and `imagesApi` with `list(projectId: number): Promise<ImageMeta[]>`, `upload(projectId: number, file: Blob, filename: string, derivedFromImageId: number | null): Promise<ImageMeta>`.
+- `client/src/lib/imageUtils.ts` (ZERO React imports):
+  - Exports `downscaleImageFile(file: File, maxLongSide: number): Promise<Blob>` (caps uploads to ≤ 1024 px for general/reference uploads while preserving aspect ratio; outputs PNG/JPEG).
+  - Exports `prepareLithophaneImage(imageSource: Blob | HTMLImageElement | HTMLCanvasElement, maxLongSide: number): Promise<{ pngBlob: Blob; width: number; height: number }>` (flattens transparency onto solid white `#ffffff`, converts to grayscale, downscales long side to ≤ `maxLongSide` (default 300), returns PNG `Blob` + pixel dimensions).
+- `client/src/lib/imageCanvasSession.ts` (ZERO React imports):
+  - Exports `ImageAdjustments` (`brightness: number`, `contrast: number`, `invert: boolean`, `grayscale: boolean`), `CropRect` (`x: number`, `y: number`, `width: number`, `height: number`), and `ImageCanvasSession` class:
+    - Constructed from an `HTMLImageElement` or `ImageBitmap`.
+    - Supports `beginEraseStroke(x, y, brushRadius)`, `continueEraseStroke(x, y, brushRadius)`, `endEraseStroke()`, `undo(): boolean`, `canUndo(): boolean`, `setAdjustments(adj: ImageAdjustments)`, `applyCrop(rect: CropRect)`, `reset()`, `renderToCanvas(target: HTMLCanvasElement): void`, `exportPngBlob(): Promise<Blob>`, `getDimensions(): { width: number; height: number }`.
+    - Erased pixels draw transparent on the working mask and flatten to solid white (`#ffffff`) on export/display over a checkerboard or white preview so lithophanes treat erased areas as thinnest (D-10).
+- `client/src/lib/lithophaneGenerator.ts` (ZERO React imports):
+  - Exports `LithophaneParams` (`widthMm: number`, `minThicknessMm: number`, `maxThicknessMm: number`, `invert: boolean`, `borderWidthMm: number`) and `generateLithophaneScad(imageId: number, pixelWidth: number, pixelHeight: number, params: LithophaneParams): string`.
+  - MUST use the verified Milestone 2 spike formula from `AGENTS.md` Pitfall #5:
+    - For `invert = true`: `translate([0, 0, min_t]) scale([width / (img_w - 1), depth / (img_h - 1), (max_t - min_t) / 100]) translate([0, 0, 100 - 100 / 255]) surface(file = "img_<id>.png", invert = true);` unioned with `cube([width, depth, min_t]);`
+    - For `invert = false`: `translate([0, 0, min_t]) scale([width / (img_w - 1), depth / (img_h - 1), (max_t - min_t) / 100]) surface(file = "img_<id>.png", invert = false);` unioned with `cube([width, depth, min_t]);` (note: in OpenSCAD `surface(invert = false)` spans `[-1, 100]`, so clipping or offsetting z by `+0` keeps relief `>= min_t` and `<= max_t` cleanly when base cube covers `[0..min_t]`).
+    - When `borderWidthMm > 0`, adds a solid outer border frame of thickness `max_t` around the plate (`difference() { cube([width + 2*border, depth + 2*border, max_t]); translate([border, border, -0.1]) cube([width, depth, max_t + 0.2]); }` with the relief translated by `[border, border, 0]`).
+    - Validates inputs (`pixelWidth >= 2`, `pixelHeight >= 2`, `widthMm > 0`, `minThicknessMm > 0`, `maxThicknessMm > minThicknessMm`, `borderWidthMm >= 0`).
+- `client/src/hooks/useImages.ts`:
+  - Exports `useImages(projectId: number | null)` returning `{ images, loading, error, uploadImage, refresh }` (resets on `projectId` change, race-guarded, functional `setState`).
