@@ -3,8 +3,6 @@ import type { ReactNode } from 'react';
 import { authApi } from '../api/authApi';
 import type { User } from '../api/authApi';
 
-export type { User };
-
 interface AuthContextValue {
   user: User | null;
   loading: boolean;

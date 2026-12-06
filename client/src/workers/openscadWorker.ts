@@ -1,30 +1,5 @@
 import OpenSCAD from '@lofcz/openscad-wasm';
 
-export interface WorkerImageAsset {
-  filename: string;
-  bytes: ArrayBuffer;
-}
-
-export interface RenderWorkerRequest {
-  requestId: number;
-  scadCode: string;
-  images: WorkerImageAsset[];
-}
-
-export type RenderWorkerResponse =
-  | {
-      requestId: number;
-      ok: true;
-      stl: ArrayBuffer;
-      log: string;
-    }
-  | {
-      requestId: number;
-      ok: false;
-      error: string;
-      log: string;
-    };
-
 interface WorkerScope {
   onmessage: ((event: MessageEvent<RenderWorkerRequest>) => void) | null;
   postMessage: (message: RenderWorkerResponse, transfer: Transferable[]) => void;
@@ -134,6 +109,31 @@ async function compileScad(request: RenderWorkerRequest): Promise<RenderWorkerRe
     };
   }
 }
+
+export interface WorkerImageAsset {
+  filename: string;
+  bytes: ArrayBuffer;
+}
+
+export interface RenderWorkerRequest {
+  requestId: number;
+  scadCode: string;
+  images: WorkerImageAsset[];
+}
+
+export type RenderWorkerResponse =
+  | {
+      requestId: number;
+      ok: true;
+      stl: ArrayBuffer;
+      log: string;
+    }
+  | {
+      requestId: number;
+      ok: false;
+      error: string;
+      log: string;
+    };
 
 const workerScope = self as unknown as WorkerScope;
 

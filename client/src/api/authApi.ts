@@ -1,17 +1,17 @@
 import { requestJson } from './httpClient';
 
-export interface User {
-  userId: number;
-  username: string;
-  createdAt: string;
-}
-
 interface AuthResponse {
   user: User;
 }
 
 interface MeResponse {
   user: User | null;
+}
+
+export interface User {
+  userId: number;
+  username: string;
+  createdAt: string;
 }
 
 export const authApi = {
