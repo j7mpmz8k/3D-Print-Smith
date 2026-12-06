@@ -189,6 +189,9 @@ export default function ImagePanel(props: ImagePanelProps) {
       }
       await props.onUploadImage(scaledBlob, buildUploadFilename(file.name), null);
     } catch (caught) {
+      if (projectIdRef.current !== targetProjectId) {
+        return;
+      }
       setActionError(formatActionError(caught, 'Unable to upload image.'));
     } finally {
       if (projectIdRef.current === targetProjectId) {
@@ -222,6 +225,7 @@ export default function ImagePanel(props: ImagePanelProps) {
     if (props.hasUnsavedCode && !confirmDiscardsUnsavedEdits('Updating the model image')) {
       return;
     }
+    const targetProjectId = props.projectId;
     const rewritten = replaceGeometryImageId(
       props.currentVersion.scadCode,
       ancestorId,
@@ -243,9 +247,17 @@ export default function ImagePanel(props: ImagePanelProps) {
         `Updated image to ${image.originalFilename}`,
       );
     } catch (caught) {
+      if (projectIdRef.current !== targetProjectId) {
+        return;
+      }
       setActionError(getApiErrorMessage(caught));
     } finally {
-      setApplyingImageId(null);
+      // Guarded (no bare return) so an exception raised mid-try is never
+      // swallowed by the finally block; the projectId-reset effect already
+      // cleared this panel's state after a navigation anyway.
+      if (projectIdRef.current === targetProjectId) {
+        setApplyingImageId(null);
+      }
     }
   }
 

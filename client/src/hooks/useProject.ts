@@ -15,6 +15,7 @@ interface UseProjectValue {
   selectedVersion: VersionDetail | null;
   previewVersion: VersionDetail | null;
   loading: boolean;
+  aiGenerating: boolean;
   error: string;
   notFound: boolean;
   selectVersion: (versionId: number) => void;
@@ -54,6 +55,7 @@ export function useProject(projectId: number): UseProjectValue {
   // switches so the 3D preview (WebGL canvas + worker) never remounts or blanks.
   const [previewVersion, setPreviewVersion] = useState<VersionDetail | null>(null);
   const [loading, setLoading] = useState(true);
+  const [aiGenerating, setAiGenerating] = useState(false);
   const [error, setError] = useState('');
   const [notFound, setNotFound] = useState(false);
   // Bumped on every version selection so re-clicking the currently selected
@@ -73,6 +75,7 @@ export function useProject(projectId: number): UseProjectValue {
     setError('');
     setNotFound(false);
     setVersionLoadAttempt(0);
+    setAiGenerating(false);
     setLoading(true);
 
     // Wait for the initial session probe so viewability is judged with the
@@ -165,9 +168,34 @@ export function useProject(projectId: number): UseProjectValue {
   }, []);
 
   const applyCreatedVersion = useCallback((created: VersionDetail): void => {
-    setVersions((current) => [created, ...current]);
+    // Keep the timeline sorted by versionNumber descending and never list the
+    // same versionId twice: a slow response for an older save can arrive after
+    // a newer one already created a higher-numbered version.
+    setVersions((current) => {
+      const next: VersionSummary[] = [];
+      let inserted = false;
+      for (const version of current) {
+        if (version.versionId === created.versionId) {
+          continue;
+        }
+        if (!inserted && version.versionNumber < created.versionNumber) {
+          next.push(created);
+          inserted = true;
+        }
+        next.push(version);
+      }
+      if (!inserted) {
+        next.push(created);
+      }
+      return next;
+    });
+    // latestVersion only moves forward: an out-of-order response for an older
+    // version must not demote the project's real latest version.
     setProject((current) => {
       if (current === null) {
+        return current;
+      }
+      if (created.versionNumber < current.latestVersion.versionNumber) {
         return current;
       }
       return { ...current, latestVersion: created };
@@ -219,12 +247,20 @@ export function useProject(projectId: number): UseProjectValue {
       geometryImageIds: number[],
       signal: AbortSignal,
     ): Promise<void> => {
+      const targetProjectId = projectId;
       const input: AiGenerateInput = { prompt, referenceImageIds, geometryImageIds };
-      const created = await aiApi.generateScad(projectId, input, signal);
-      if (projectIdRef.current !== projectId) {
-        return;
+      setAiGenerating(true);
+      try {
+        const created = await aiApi.generateScad(projectId, input, signal);
+        if (projectIdRef.current !== targetProjectId) {
+          return;
+        }
+        applyCreatedVersion(created);
+      } finally {
+        if (targetProjectId === projectIdRef.current) {
+          setAiGenerating(false);
+        }
       }
-      applyCreatedVersion(created);
     },
     [projectId, applyCreatedVersion],
   );
@@ -248,6 +284,7 @@ export function useProject(projectId: number): UseProjectValue {
     selectedVersion,
     previewVersion,
     loading,
+    aiGenerating,
     error,
     notFound,
     selectVersion,

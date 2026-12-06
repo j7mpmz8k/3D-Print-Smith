@@ -1,14 +1,14 @@
 import { requestJson } from './httpClient';
 import type { VersionDetail } from './versionsApi';
 
+interface AiGenerateResponse {
+  version: VersionDetail;
+}
+
 export interface AiGenerateInput {
   prompt: string;
   referenceImageIds: number[];
   geometryImageIds: number[];
-}
-
-interface AiGenerateResponse {
-  version: VersionDetail;
 }
 
 export const aiApi = {

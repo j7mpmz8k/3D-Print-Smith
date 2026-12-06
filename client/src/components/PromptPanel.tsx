@@ -59,9 +59,15 @@ function isAbortError(caught: unknown): boolean {
 }
 
 // The AI route answers 400 both for unconfigured AI settings and for invalid
-// input; only the settings case gets the direct link to /settings.
+// input; only the settings case gets the direct link to /settings. A 502 whose
+// upstream body reports an LLM 401/403 means the stored API key was rejected
+// or is missing — that also points straight at AI Settings.
 function mentionsAiSettings(message: string): boolean {
   return message.toLowerCase().includes('settings');
+}
+
+function isRejectedApiKeyError(caught: ApiError): boolean {
+  return caught.status === 502 && /status (401|403)\b/.test(caught.message);
 }
 
 export default function PromptPanel(props: PromptPanelProps) {
@@ -228,7 +234,11 @@ export default function PromptPanel(props: PromptPanelProps) {
         setNotice('Generation cancelled.');
         return;
       }
-      if (caught instanceof ApiError && caught.status === 400 && mentionsAiSettings(caught.message)) {
+      if (
+        caught instanceof ApiError &&
+        ((caught.status === 400 && mentionsAiSettings(caught.message)) ||
+          isRejectedApiKeyError(caught))
+      ) {
         setShowSettingsLink(true);
         setError(getApiErrorMessage(caught));
         return;

@@ -54,7 +54,8 @@ export default function ProjectPage() {
   }
 
   const project = workspace.project;
-  const editingEnabled = project.isOwner && workspace.selectedVersionId === project.latestVersion.versionId;
+  const isViewingLatest = project.isOwner && workspace.selectedVersionId === project.latestVersion.versionId;
+  const editingEnabled = isViewingLatest && !workspace.aiGenerating;
   const hasUnsavedCode = draftCode !== (workspace.selectedVersion === null ? '' : workspace.selectedVersion.scadCode);
   const previewCode = workspace.previewVersion === null ? '' : workspace.previewVersion.scadCode;
   const saveDisabled = !editingEnabled || workspace.selectedVersion === null || draftCode === workspace.selectedVersion.scadCode;
@@ -78,13 +79,13 @@ export default function ProjectPage() {
           {project.isOwner && (
             <PromptPanel
               projectId={project.projectId} images={images.images}
-              editingEnabled={editingEnabled} hasUnsavedCode={hasUnsavedCode}
+              editingEnabled={isViewingLatest} hasUnsavedCode={hasUnsavedCode}
               onGenerate={workspace.generateAiVersion}
             />
           )}
           <VersionTimeline
             versions={workspace.versions} selectedVersionId={workspace.selectedVersionId}
-            latestVersionId={project.latestVersion.versionId} isOwner={project.isOwner}
+            latestVersionId={project.latestVersion.versionId} isOwner={project.isOwner && !workspace.aiGenerating}
             onSelect={workspace.selectVersion} onRestore={workspace.restoreVersion}
           />
         </div>
