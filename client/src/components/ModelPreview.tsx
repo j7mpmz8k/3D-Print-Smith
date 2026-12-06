@@ -10,7 +10,10 @@ import './ModelPreview.css';
 interface ModelPreviewProps {
   scadCode: string;
   downloadFileName: string;
-  onThumbnailCaptured: ((pngBlob: Blob) => void) | null;
+  // Version whose thumbnail may be captured, or null when no capture is
+  // wanted (non-owners, versions that already have one, exhausted attempts).
+  thumbnailVersionId: number | null;
+  onThumbnailCaptured: ((versionId: number, pngBlob: Blob) => void) | null;
 }
 
 interface DimensionsMm {
@@ -77,7 +80,8 @@ function formatMm(value: number): string {
 
 interface SceneProps {
   model: ParsedModel | null;
-  onThumbnailCaptured: ((pngBlob: Blob) => void) | null;
+  captureVersionId: number | null;
+  onThumbnailCaptured: ((versionId: number, pngBlob: Blob) => void) | null;
 }
 
 // Thumbnail snapshots are downscaled onto an offscreen 2D canvas so uploads
@@ -90,13 +94,17 @@ function PreviewScene(props: SceneProps) {
   const camera = useThree().camera;
   const gl = useThree().gl;
   const model = props.model;
+  const captureVersionId = props.captureVersionId;
   // Read at paint time through a ref so a parent-created handler changing
   // identity on every render never re-triggers the capture effect.
   const thumbnailCallbackRef = useRef(props.onThumbnailCaptured);
   thumbnailCallbackRef.current = props.onThumbnailCaptured;
-  // The model whose snapshot has actually been taken; guards the at-most-once
-  // rule if the same model is ever scheduled twice.
+  // The (mesh, version) pair whose snapshot has actually been taken. Deduping
+  // on the pair — not the mesh alone — is what lets an identical-code restore
+  // (same STL bytes, new version id) still capture its own thumbnail, while
+  // blocking double uploads of the very same render.
   const capturedModelRef = useRef<ParsedModel | null>(null);
+  const capturedVersionIdRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (model === null) {
@@ -121,20 +129,35 @@ function PreviewScene(props: SceneProps) {
 
   // After a new model is on screen, wait two painted frames (the camera effect
   // above frames the mesh first), then snapshot the preserved drawing buffer.
-  // Fires at most once per rendered model and never surfaces failures.
+  // The effect is keyed on the capture version too: a mesh may only be snapped
+  // for the exact version the parent authorized, and any authorization change
+  // (including revocation to null) cancels the pending snapshot — so Version
+  // A's mesh can never be uploaded for Version B. Fires at most once per
+  // (model, version) pair and never surfaces failures.
   useEffect(() => {
-    if (model === null) {
+    if (model === null || captureVersionId === null) {
       return;
     }
+    // Narrowed snapshot of the authorized version for this effect run; every
+    // capture decision and the upload callback below use this closure value,
+    // never a mutable ref that could already point at a newer version.
+    const targetVersionId = captureVersionId;
 
     let cancelled = false;
     let innerFrameId = 0;
 
     function captureThumbnail(): void {
-      if (cancelled || capturedModelRef.current === model) {
+      if (cancelled) {
+        return;
+      }
+      if (
+        capturedModelRef.current === model
+        && capturedVersionIdRef.current === targetVersionId
+      ) {
         return;
       }
       capturedModelRef.current = model;
+      capturedVersionIdRef.current = targetVersionId;
       const callback = thumbnailCallbackRef.current;
       if (callback === null) {
         return;
@@ -158,7 +181,7 @@ function PreviewScene(props: SceneProps) {
         context.drawImage(source, 0, 0, thumbnailWidth, thumbnailHeight);
         offscreen.toBlob((blob) => {
           if (!cancelled && blob !== null) {
-            callback(blob);
+            callback(targetVersionId, blob);
           }
         }, 'image/png');
       } catch {
@@ -176,7 +199,7 @@ function PreviewScene(props: SceneProps) {
       cancelAnimationFrame(outerFrameId);
       cancelAnimationFrame(innerFrameId);
     };
-  }, [model, gl]);
+  }, [model, gl, captureVersionId]);
 
   return (
     <>
@@ -254,6 +277,15 @@ export default function ModelPreview(props: ModelPreviewProps) {
   // silently presenting stale dimensions as the active model's.
   const showingPreviousMesh = renderState.status !== 'success' && parsedModel !== null;
 
+  // A thumbnail may only be captured while the mesh on screen provably IS the
+  // render of the version the parent wants captured: the compile succeeded for
+  // exactly the current code, and both a target version and a handler exist.
+  const canCaptureThumbnail =
+    renderState.status === 'success'
+    && renderState.renderedCode === props.scadCode
+    && props.thumbnailVersionId !== null
+    && props.onThumbnailCaptured !== null;
+
   return (
     <section className="model-preview" aria-label="3D model preview">
       <div className="model-preview-toolbar">
@@ -283,7 +315,11 @@ export default function ModelPreview(props: ModelPreviewProps) {
           gl={{ preserveDrawingBuffer: true, antialias: true }}
           camera={{ position: [90, 70, 90], fov: 45, near: 0.1, far: 5000 }}
         >
-          <PreviewScene model={parsedModel} onThumbnailCaptured={props.onThumbnailCaptured} />
+          <PreviewScene
+            model={parsedModel}
+            captureVersionId={canCaptureThumbnail ? props.thumbnailVersionId : null}
+            onThumbnailCaptured={canCaptureThumbnail ? props.onThumbnailCaptured : null}
+          />
         </Canvas>
 
         {renderState.status === 'rendering' ? (

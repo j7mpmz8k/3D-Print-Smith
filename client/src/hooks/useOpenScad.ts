@@ -10,6 +10,10 @@ type OpenScadRenderStatus = 'idle' | 'rendering' | 'success' | 'error';
 interface OpenScadState {
   status: OpenScadRenderStatus;
   stl: ArrayBuffer | null;
+  // The exact code the displayed STL was compiled from, or null when nothing
+  // has been rendered yet. Consumers compare it against the current code to
+  // prove the mesh on screen belongs to the code they are looking at.
+  renderedCode: string | null;
   error: string | null;
   log: string;
 }
@@ -17,13 +21,15 @@ interface OpenScadState {
 const INITIAL_STATE: OpenScadState = {
   status: 'idle',
   stl: null,
+  renderedCode: null,
   error: null,
   log: '',
 };
 
 /**
  * Compiles OpenSCAD code in a background Web Worker whenever `scadCode` changes,
- * preserving the last successful STL across re-renders and errors.
+ * preserving the last successful STL and the code that produced it across
+ * re-renders and errors.
  */
 export function useOpenScad(scadCode: string): OpenScadState {
   const [state, setState] = useState<OpenScadState>(INITIAL_STATE);
@@ -53,6 +59,7 @@ export function useOpenScad(scadCode: string): OpenScadState {
     setState((current) => ({
       status: 'rendering',
       stl: current.stl,
+      renderedCode: current.renderedCode,
       error: null,
       log: current.log,
     }));
@@ -66,6 +73,7 @@ export function useOpenScad(scadCode: string): OpenScadState {
         setState({
           status: 'success',
           stl: result.stl,
+          renderedCode: scadCode,
           error: null,
           log: result.log,
         });
@@ -79,6 +87,7 @@ export function useOpenScad(scadCode: string): OpenScadState {
         setState((current) => ({
           status: 'error',
           stl: current.stl,
+          renderedCode: current.renderedCode,
           error: message,
           log,
         }));

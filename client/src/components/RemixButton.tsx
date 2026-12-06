@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { projectsApi } from '../api/projectsApi';
 import { getApiErrorMessage } from '../api/httpClient';
@@ -21,6 +21,15 @@ export default function RemixButton(props: RemixButtonProps) {
   const navigate = useNavigate();
   const [remixing, setRemixing] = useState(false);
   const [error, setError] = useState('');
+  // The remix request may outlive this component (viewer signed out or left
+  // the project page); never touch state or the router afterwards.
+  const isMountedRef = useRef(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   if (auth.user === null || props.visibility !== 'public') {
     return null;
@@ -34,11 +43,17 @@ export default function RemixButton(props: RemixButtonProps) {
     setRemixing(true);
     try {
       const remixed = await projectsApi.remixProject(props.projectId, props.versionId);
-      navigate(`/projects/${remixed.projectId}`);
+      if (isMountedRef.current) {
+        navigate(`/projects/${remixed.projectId}`);
+      }
     } catch (caught) {
-      setError(getApiErrorMessage(caught));
+      if (isMountedRef.current) {
+        setError(getApiErrorMessage(caught));
+      }
     } finally {
-      setRemixing(false);
+      if (isMountedRef.current) {
+        setRemixing(false);
+      }
     }
   }
 

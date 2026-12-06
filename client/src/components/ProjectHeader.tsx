@@ -32,7 +32,11 @@ export default function ProjectHeader(props: ProjectHeaderProps) {
   const [renaming, setRenaming] = useState(false);
   const [titleDraft, setTitleDraft] = useState('');
   const [saving, setSaving] = useState(false);
+  // True while PublishToggle's visibility PATCH is in flight; Rename must not
+  // start (or submit) a concurrent title PATCH during that window.
+  const [publishing, setPublishing] = useState(false);
   const [error, setError] = useState('');
+  const headerBusy = saving || publishing;
 
   function startRenaming(): void {
     setTitleDraft(project.title);
@@ -42,7 +46,7 @@ export default function ProjectHeader(props: ProjectHeaderProps) {
 
   async function handleRenameSubmit(formEvent: FormEvent<HTMLFormElement>): Promise<void> {
     formEvent.preventDefault();
-    if (saving) {
+    if (headerBusy) {
       return;
     }
     const trimmedTitle = titleDraft.trim();
@@ -80,14 +84,14 @@ export default function ProjectHeader(props: ProjectHeaderProps) {
               value={titleDraft}
               onChange={(inputEvent) => setTitleDraft(inputEvent.target.value)}
             />
-            <button type="submit" className="btn btn-primary" disabled={saving}>
+            <button type="submit" className="btn btn-primary" disabled={headerBusy}>
               {saving ? 'Saving…' : 'Save'}
             </button>
             <button
               type="button"
               className="btn btn-ghost"
               onClick={() => setRenaming(false)}
-              disabled={saving}
+              disabled={headerBusy}
             >
               Cancel
             </button>
@@ -100,7 +104,7 @@ export default function ProjectHeader(props: ProjectHeaderProps) {
                 type="button"
                 className="btn btn-ghost project-header-rename-btn"
                 onClick={startRenaming}
-                disabled={saving}
+                disabled={headerBusy}
               >
                 Rename
               </button>
@@ -122,10 +126,14 @@ export default function ProjectHeader(props: ProjectHeaderProps) {
         {project.isOwner && (
           <PublishToggle
             visibility={project.visibility}
+            disabled={saving}
             onToggle={(nextVisibility) => props.onUpdate({ visibility: nextVisibility })}
+            onBusyChange={setPublishing}
           />
         )}
-        {project.visibility === 'public' && (
+        {/* Owners never remix their own project, and private projects cannot
+            be remixed at all. */}
+        {!project.isOwner && project.visibility === 'public' && (
           <RemixButton
             projectId={project.projectId}
             versionId={props.selectedVersionId}
