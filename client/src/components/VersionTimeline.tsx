@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { VersionSummary } from '../api/versionsApi';
+import { getVersionThumbnailUrl } from '../api/versionsApi';
 import { getApiErrorMessage } from '../api/httpClient';
 import ErrorBanner from './ErrorBanner';
 import './VersionTimeline.css';
@@ -124,7 +125,7 @@ export default function VersionTimeline(props: VersionTimelineProps) {
                   {showVersionThumb ? (
                     <img
                       className="timeline-thumb-img"
-                      src={`/api/versions/${version.versionId}/thumbnail`}
+                      src={getVersionThumbnailUrl(version.versionId)}
                       alt={`Version ${version.versionNumber} preview`}
                       onError={() => {
                         setFailedThumbIds((currentIds) => {

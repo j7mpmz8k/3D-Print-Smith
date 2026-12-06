@@ -1,6 +1,6 @@
 import { requestJson } from './httpClient';
 
-interface ExploreResponse {
+interface ExplorePageResult {
   projects: ExploreProjectSummary[];
   page: number;
   pageSize: number;
@@ -31,17 +31,9 @@ export interface ExploreProjectSummary {
   updatedAt: string;
 }
 
-export interface ExplorePageResult {
-  projects: ExploreProjectSummary[];
-  page: number;
-  pageSize: number;
-  totalCount: number;
-  totalPages: number;
-}
-
 export const exploreApi = {
   async list(search: string, page: number): Promise<ExplorePageResult> {
-    const response = await requestJson<ExploreResponse>(buildExplorePath(search, page), {});
+    const response = await requestJson<ExplorePageResult>(buildExplorePath(search, page), {});
     return {
       projects: response.projects,
       page: response.page,

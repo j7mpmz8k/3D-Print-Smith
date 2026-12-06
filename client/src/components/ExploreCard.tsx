@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import type { ExploreProjectSummary } from '../api/exploreApi';
+import { getVersionThumbnailUrl } from '../api/versionsApi';
 import './ExploreCard.css';
 
 interface ExploreCardProps {
@@ -26,8 +27,8 @@ function ThumbnailPlaceholder() {
 
 export default function ExploreCard(props: ExploreCardProps) {
   const project = props.project;
-  const [thumbnailErrored, setThumbnailErrored] = useState(false);
-  const showThumbnail = project.hasThumbnail && !thumbnailErrored;
+  const [failedThumbVersionId, setFailedThumbVersionId] = useState<number | null>(null);
+  const showThumbnail = project.hasThumbnail && failedThumbVersionId !== project.latestVersionId;
 
   return (
     <article className="card explore-card">
@@ -36,9 +37,9 @@ export default function ExploreCard(props: ExploreCardProps) {
           {showThumbnail ? (
             <img
               className="explore-card-thumb-image"
-              src={'/api/versions/' + project.latestVersionId + '/thumbnail'}
+              src={getVersionThumbnailUrl(project.latestVersionId)}
               alt={project.title}
-              onError={() => setThumbnailErrored(true)}
+              onError={() => setFailedThumbVersionId(project.latestVersionId)}
             />
           ) : (
             <ThumbnailPlaceholder />

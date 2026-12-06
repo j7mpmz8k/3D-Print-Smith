@@ -17,9 +17,10 @@ export default function ExplorePage() {
   }
 
   const searchActive = explore.search.length > 0;
-  const showEmptyState = !explore.loading && explore.error.length === 0 && explore.projects.length === 0;
-  const showGrid = !explore.loading && explore.projects.length > 0;
-  const showPagination = !explore.loading && explore.totalPages > 0;
+  const hasError = explore.error.length > 0;
+  const showEmptyState = !explore.loading && !hasError && explore.projects.length === 0;
+  const showGrid = !explore.loading && !hasError && explore.projects.length > 0;
+  const showPagination = !explore.loading && !hasError && explore.totalPages > 0;
 
   return (
     <main className="page explore-page">
@@ -43,6 +44,9 @@ export default function ExplorePage() {
         )}
       </form>
       <ErrorBanner message={explore.error} />
+      {hasError && (
+        <button type="button" className="btn btn-ghost" onClick={explore.refresh}>Retry</button>
+      )}
       {explore.loading && <p className="muted">Loading public projects…</p>}
       {showEmptyState && (
         <section className="card explore-empty">
