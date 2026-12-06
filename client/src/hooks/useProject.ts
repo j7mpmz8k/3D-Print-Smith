@@ -6,8 +6,6 @@ import { versionsApi } from '../api/versionsApi';
 import type { VersionDetail, VersionSummary } from '../api/versionsApi';
 import { useAuth } from '../contexts/AuthContext';
 
-export type VersionSaveSource = 'manual' | 'lithophane' | 'image_edit';
-
 interface UseProjectValue {
   project: ProjectDetail | null;
   versions: VersionSummary[];
@@ -23,6 +21,8 @@ interface UseProjectValue {
   restoreVersion: (versionId: number) => Promise<void>;
   updateProject: (patch: ProjectPatch) => Promise<void>;
 }
+
+export type VersionSaveSource = 'manual' | 'lithophane' | 'image_edit';
 
 export function useProject(projectId: number): UseProjectValue {
   // Latest route projectId; async callbacks compare against it so responses that

@@ -1,6 +1,7 @@
 // Shared canvas image pipeline: caps upload sizes for general/reference
-// uploads and pre-bakes lithophane heightmaps (white-flattened, grayscale,
-// ≤ 300 px long side). Pure browser DOM/canvas code — zero React imports.
+// uploads, pre-bakes lithophane heightmaps (white-flattened, grayscale,
+// contrast-stretched, ≤ 300 px long side), and builds server-safe derived
+// filenames. Pure browser DOM/canvas code — zero React imports.
 
 interface TargetDimensions {
   width: number;
@@ -13,6 +14,10 @@ interface DecodedSource {
   height: number;
   ownedBitmap: ImageBitmap | null;
 }
+
+// Matches server/controllers/imageController.ts validateFilename, which
+// rejects any trimmed filename over 255 UTF-16 code units.
+const MAX_FILENAME_LENGTH = 255;
 
 function assertMaxLongSide(maxLongSide: number): void {
   if (!Number.isInteger(maxLongSide) || maxLongSide < 1) {
@@ -101,6 +106,51 @@ function computeTargetDimensions(width: number, height: number, maxLongSide: num
   };
 }
 
+// Removes every trailing repetition of a suffix ("-edited-edited" → "") so
+// repeated edit generations never grow the stem unbounded.
+function stripRepeatedSuffix(stem: string, suffix: string): string {
+  let result = stem;
+  while (result.endsWith(suffix) && result.length > suffix.length) {
+    result = result.slice(0, result.length - suffix.length);
+  }
+  return result.length > 0 ? result : stem;
+}
+
+/**
+ * Builds the filename for a derived image (`suffix` + ".png", e.g.
+ * "-edited.png") that never exceeds the server's 255-character limit.
+ */
+export function buildDerivedFilename(originalFilename: string, suffix: string): string {
+  const trimmed = originalFilename.trim();
+  const dotIndex = trimmed.lastIndexOf('.');
+  const stem = dotIndex > 0 ? trimmed.slice(0, dotIndex) : trimmed;
+  const safeStem = stem.length > 0 ? stem : 'image';
+  const strippedStem = stripRepeatedSuffix(safeStem, suffix);
+  const maxStemLength = MAX_FILENAME_LENGTH - suffix.length - '.png'.length;
+  return `${strippedStem.slice(0, maxStemLength)}${suffix}.png`;
+}
+
+/**
+ * Normalizes an uploaded file's name for the multipart request: trimmed,
+ * non-empty, and capped at the server's 255-character filename limit (keeping
+ * a trailing extension intact when the stem has to shrink).
+ */
+export function buildUploadFilename(rawFilename: string): string {
+  const trimmed = rawFilename.trim();
+  const filename = trimmed.length > 0 ? trimmed : 'upload.png';
+  if (filename.length <= MAX_FILENAME_LENGTH) {
+    return filename;
+  }
+  const dotIndex = filename.lastIndexOf('.');
+  if (dotIndex > 0) {
+    const extension = filename.slice(dotIndex);
+    if (extension.length < MAX_FILENAME_LENGTH) {
+      return filename.slice(0, MAX_FILENAME_LENGTH - extension.length) + extension;
+    }
+  }
+  return filename.slice(0, MAX_FILENAME_LENGTH);
+}
+
 /**
  * Downscales an uploaded file so its longest side is at most `maxLongSide`
  * (1024 px for general/reference uploads) while preserving aspect ratio.
@@ -138,8 +188,11 @@ export async function downscaleImageFile(file: File, maxLongSide: number): Promi
 
 /**
  * Prepares a lithophane heightmap: flattens transparency onto solid white,
- * converts to grayscale, downscales the long side to `maxLongSide` (300 px),
- * and returns an opaque PNG Blob plus its pixel dimensions.
+ * converts to grayscale, stretches the luminance range across the full
+ * 0..255 spectrum, downscales the long side to `maxLongSide` (300 px) with
+ * both dimensions clamped to at least 2 px, and returns an opaque PNG Blob
+ * plus its pixel dimensions. Uniform (zero-contrast) images are rejected so
+ * the failure happens before any upload.
  */
 export async function prepareLithophaneImage(
   imageSource: Blob | HTMLImageElement | HTMLCanvasElement,
@@ -155,22 +208,29 @@ export async function prepareLithophaneImage(
   }
 
   try {
-    const target = computeTargetDimensions(decoded.width, decoded.height, maxLongSide);
-    const canvas = createCanvas(target.width, target.height);
+    const scaled = computeTargetDimensions(decoded.width, decoded.height, maxLongSide);
+    // generateLithophaneScad requires integer dimensions of at least 2 px per
+    // axis (surface() divides by pixels - 1), so banner or 1 px images are
+    // clamped here instead of failing later.
+    const width = Math.max(2, scaled.width);
+    const height = Math.max(2, scaled.height);
+    const canvas = createCanvas(width, height);
     const context = require2dContext(canvas);
 
     // D-10: erased/transparent areas flatten to white so lithophanes treat
     // them as thinnest rather than holes.
     context.fillStyle = '#ffffff';
-    context.fillRect(0, 0, target.width, target.height);
+    context.fillRect(0, 0, width, height);
     context.imageSmoothingEnabled = true;
     context.imageSmoothingQuality = 'high';
-    context.drawImage(decoded.drawable, 0, 0, target.width, target.height);
+    context.drawImage(decoded.drawable, 0, 0, width, height);
 
-    const imageData = context.getImageData(0, 0, target.width, target.height);
+    const imageData = context.getImageData(0, 0, width, height);
     const pixels = imageData.data;
-    // Iterating byte indices (rather than a C-style counter) keeps the loop a
-    // plain for...of; offsets that are not a channel start are skipped.
+    // Pass 1 — grayscale luminance per pixel plus the image's luminance range.
+    const luminances: number[] = [];
+    let minLum = 255;
+    let maxLum = 0;
     for (const offset of pixels.keys()) {
       if (offset % 4 !== 0) {
         continue;
@@ -178,15 +238,37 @@ export async function prepareLithophaneImage(
       const luminance = Math.round(
         0.299 * pixels[offset] + 0.587 * pixels[offset + 1] + 0.114 * pixels[offset + 2],
       );
-      pixels[offset] = luminance;
-      pixels[offset + 1] = luminance;
-      pixels[offset + 2] = luminance;
+      luminances.push(luminance);
+      if (luminance < minLum) {
+        minLum = luminance;
+      }
+      if (luminance > maxLum) {
+        maxLum = luminance;
+      }
+    }
+    if (maxLum === minLum) {
+      throw new Error(
+        'Image has no contrast — choose an image with light and dark areas to create a lithophane',
+      );
+    }
+
+    // Pass 2 — linearly stretch [minLum..maxLum] onto [0..255] so the darkest
+    // and lightest pixels are always present. OpenSCAD's surface() only grounds
+    // the relief on the base cube when the heightmap spans the full range;
+    // a missing 0 or 255 would leave the mesh floating mid-air (Genus -1).
+    const lumRange = maxLum - minLum;
+    for (const pixelIndex of luminances.keys()) {
+      const stretched = Math.round(((luminances[pixelIndex] - minLum) * 255) / lumRange);
+      const offset = pixelIndex * 4;
+      pixels[offset] = stretched;
+      pixels[offset + 1] = stretched;
+      pixels[offset + 2] = stretched;
       pixels[offset + 3] = 255;
     }
     context.putImageData(imageData, 0, 0);
 
     const pngBlob = await canvasToBlob(canvas, 'image/png', 1);
-    return { pngBlob: pngBlob, width: target.width, height: target.height };
+    return { pngBlob: pngBlob, width: width, height: height };
   } finally {
     release(decoded);
   }

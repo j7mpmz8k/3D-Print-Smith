@@ -74,14 +74,17 @@ export function useImages(projectId: number | null): UseImagesValue {
     };
   }, [projectId, authLoading, viewerUserId]);
 
+  // Bound to THIS hook's projectId (not the live ref) so a call that starts
+  // on project 1 can never post to project 2 after the user navigates; the
+  // ref check only guards the local state update afterwards.
   const uploadImage = useCallback(
     async (file: Blob, filename: string, derivedFromImageId: number | null): Promise<ImageMeta> => {
-      const activeProjectId = projectIdRef.current;
-      if (activeProjectId === null) {
+      if (projectId === null) {
         throw new Error('Images can only be uploaded inside a project');
       }
-      const created = await imagesApi.upload(activeProjectId, file, filename.trim(), derivedFromImageId);
-      if (projectIdRef.current !== activeProjectId) {
+      const targetProjectId = projectId;
+      const created = await imagesApi.upload(targetProjectId, file, filename.trim(), derivedFromImageId);
+      if (projectIdRef.current !== targetProjectId) {
         return created;
       }
       // The API lists newest first, so a fresh upload goes to the front.
@@ -89,7 +92,7 @@ export function useImages(projectId: number | null): UseImagesValue {
       setError('');
       return created;
     },
-    [],
+    [projectId],
   );
 
   const refresh = useCallback(async (): Promise<void> => {

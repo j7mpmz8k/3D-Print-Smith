@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import type { ImageMeta } from '../api/imagesApi';
 import { ApiError, fetchBytes, getApiErrorMessage } from '../api/httpClient';
-import { prepareLithophaneImage } from '../lib/imageUtils';
+import { buildDerivedFilename, prepareLithophaneImage } from '../lib/imageUtils';
 import { generateLithophaneScad } from '../lib/lithophaneGenerator';
 import type { LithophaneParams } from '../lib/lithophaneGenerator';
 import ErrorBanner from './ErrorBanner';
@@ -19,16 +19,30 @@ interface LithophaneFormProps {
   onClose: () => void;
 }
 
-function buildLithophaneFilename(originalFilename: string): string {
-  const trimmed = originalFilename.trim();
-  const dotIndex = trimmed.lastIndexOf('.');
-  const stem = dotIndex > 0 ? trimmed.slice(0, dotIndex) : trimmed;
-  const safeStem = stem.length > 0 ? stem : 'image';
-  return `${safeStem}-lithophane.png`;
-}
+// Practical millimetre bounds matching lithophaneGenerator's assertions and
+// real 3D-print constraints.
+const MIN_WIDTH_MM = 1;
+const MAX_WIDTH_MM = 10000;
+const MIN_THICKNESS_MM = 0.05;
+const MIN_THICKNESS_RANGE_MM = 0.05;
+const MIN_BORDER_MM = 0.05;
 
 function formatDimension(value: number): string {
   return Number(value.toFixed(1)).toString();
+}
+
+// Blank or whitespace-only input is a user mistake, not a silent zero: every
+// numeric field must carry a finite value before Number() is trusted.
+function parseMmInput(rawInput: string, label: string): number {
+  const trimmed = rawInput.trim();
+  if (trimmed.length === 0) {
+    throw new Error(`${label} is required.`);
+  }
+  const value = Number(trimmed);
+  if (!Number.isFinite(value)) {
+    throw new Error(`${label} must be a number.`);
+  }
+  return value;
 }
 
 function parseLithophaneParams(
@@ -38,22 +52,24 @@ function parseLithophaneParams(
   invert: boolean,
   borderInput: string,
 ): LithophaneParams {
-  const widthMm = Number(widthInput);
-  const minThicknessMm = Number(minInput);
-  const maxThicknessMm = Number(maxInput);
-  const borderWidthMm = Number(borderInput);
+  const widthMm = parseMmInput(widthInput, 'Width');
+  const minThicknessMm = parseMmInput(minInput, 'Minimum thickness');
+  const maxThicknessMm = parseMmInput(maxInput, 'Maximum thickness');
+  const borderWidthMm = parseMmInput(borderInput, 'Border width');
 
-  if (!Number.isFinite(widthMm) || widthMm <= 0) {
-    throw new Error('Width must be greater than 0 mm.');
+  if (widthMm < MIN_WIDTH_MM || widthMm > MAX_WIDTH_MM) {
+    throw new Error(`Width must be between ${MIN_WIDTH_MM} and ${MAX_WIDTH_MM} mm.`);
   }
-  if (!Number.isFinite(minThicknessMm) || minThicknessMm <= 0) {
-    throw new Error('Minimum thickness must be greater than 0 mm.');
+  if (minThicknessMm < MIN_THICKNESS_MM) {
+    throw new Error(`Minimum thickness must be at least ${MIN_THICKNESS_MM} mm.`);
   }
-  if (!Number.isFinite(maxThicknessMm) || maxThicknessMm <= minThicknessMm) {
-    throw new Error('Maximum thickness must be greater than minimum thickness.');
+  if (maxThicknessMm - minThicknessMm < MIN_THICKNESS_RANGE_MM) {
+    throw new Error(
+      `Maximum thickness must be at least ${MIN_THICKNESS_RANGE_MM} mm thicker than minimum thickness.`,
+    );
   }
-  if (!Number.isFinite(borderWidthMm) || borderWidthMm < 0) {
-    throw new Error('Border width must be 0 mm or greater.');
+  if (borderWidthMm !== 0 && borderWidthMm < MIN_BORDER_MM) {
+    throw new Error(`Border width must be 0 mm or at least ${MIN_BORDER_MM} mm.`);
   }
 
   return {
@@ -148,12 +164,17 @@ export default function LithophaneForm(props: LithophaneFormProps) {
     try {
       const bytes = await fetchBytes(props.image.url, controller.signal);
       const sourceBlob = new Blob([bytes.slice()], { type: props.image.mimeType });
+      // Prepare (and reject zero-contrast or degenerate images) BEFORE any
+      // upload, so a bad image never strands an orphan derived image row in
+      // Postgres. prepareLithophaneImage also clamps both dimensions to at
+      // least 2 px and stretches luminance across the full 0..255 range, so
+      // generateLithophaneScad cannot fail after the upload below.
       const prepared = await prepareLithophaneImage(sourceBlob, 300);
       if (controller.signal.aborted) {
         return;
       }
 
-      const filename = buildLithophaneFilename(props.image.originalFilename);
+      const filename = buildDerivedFilename(props.image.originalFilename, '-lithophane');
       const uploaded = await props.onUploadImage(
         prepared.pngBlob,
         filename,
