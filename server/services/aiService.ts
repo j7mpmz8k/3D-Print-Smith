@@ -1,4 +1,4 @@
-import { GatewayTimeoutError, UpstreamError } from '../errors';
+import { BadRequestError, GatewayTimeoutError, UpstreamError } from '../errors';
 import type { CadStoredFormat } from './cadValidation';
 import type { ImageMimeType } from './imageHeader';
 
@@ -56,15 +56,24 @@ interface AiGenerateRequest {
   apiKey: string | null;
   currentScadCode: string;
   prompt: string;
+  recentPrompts: string[];
   geometryImages: AiGeometryImage[];
   referenceImages: AiReferenceImage[];
   cadAssets: AiCadAsset[];
+  viewportSnapshot: AiViewportSnapshot | null;
+  laserHighlights: AiLaserHighlight[];
   signal: AbortSignal | null;
 }
 
 interface AiConnectionConfig {
   baseUrl: string;
   model: string;
+  apiKey: string | null;
+  signal: AbortSignal | null;
+}
+
+interface AiListModelsConfig {
+  baseUrl: string;
   apiKey: string | null;
   signal: AbortSignal | null;
 }
@@ -81,6 +90,58 @@ function stripTrailingSlashes(url: string): string {
     cleaned = cleaned.slice(0, -1);
   }
   return cleaned;
+}
+
+function isForbiddenMetadataHost(rawHostname: string): boolean {
+  let hostname = rawHostname.toLowerCase();
+  while (hostname.endsWith('.')) {
+    hostname = hostname.slice(0, -1);
+  }
+  if (
+    hostname === 'metadata.google.internal' ||
+    hostname.endsWith('.metadata.google.internal')
+  ) {
+    return true;
+  }
+  if (hostname.startsWith('169.254.')) {
+    return true;
+  }
+  if (hostname.startsWith('[') && hostname.endsWith(']')) {
+    const ipv6 = hostname.slice(1, -1);
+    if (ipv6 === 'fd00:ec2::254') {
+      return true;
+    }
+    if (ipv6.startsWith('::ffff:a9fe:') || ipv6.startsWith('::ffff:169.254.')) {
+      return true;
+    }
+    const firstSegment = ipv6.split(':')[0];
+    if (firstSegment.length > 0) {
+      const firstGroup = Number.parseInt(firstSegment, 16);
+      if (!Number.isNaN(firstGroup) && (firstGroup & 0xffc0) === 0xfe80) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function assertSafeEndpointUrl(endpoint: string): URL {
+  let parsed: URL;
+  try {
+    parsed = new URL(endpoint);
+  } catch {
+    throw new BadRequestError('baseUrl must be a valid http:// or https:// URL');
+  }
+  if (
+    (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+    parsed.hostname.length === 0
+  ) {
+    throw new BadRequestError('baseUrl must be a valid http:// or https:// URL');
+  }
+  if (isForbiddenMetadataHost(parsed.hostname)) {
+    throw new BadRequestError('baseUrl must not target link-local or cloud metadata addresses');
+  }
+  return parsed;
 }
 
 function redactSecret(text: string, apiKey: string | null): string {
@@ -166,6 +227,19 @@ function formatMm(value: number): string {
   return rounded === 0 ? '0' : String(rounded);
 }
 
+function formatLaserColorLabel(color: AiLaserColor): string {
+  switch (color) {
+    case 'red':
+      return 'Red';
+    case 'green':
+      return 'Green';
+    case 'blue':
+      return 'Blue';
+    case 'yellow':
+      return 'Yellow';
+  }
+}
+
 function buildUserText(request: AiGenerateRequest): string {
   const sections: string[] = [];
 
@@ -202,6 +276,32 @@ function buildUserText(request: AiGenerateRequest): string {
     );
   }
 
+  if (request.recentPrompts.length > 0) {
+    const lines = ['Recent edit history on this branch (oldest to newest):'];
+    for (const [index, pastPrompt] of request.recentPrompts.entries()) {
+      lines.push(`${index + 1}. ${pastPrompt}`);
+    }
+    sections.push(lines.join('\n'));
+  }
+
+  if (request.laserHighlights.length > 0) {
+    const lines = [
+      '3D Laser Pointer highlights on the current model (mm, centered on X/Y with bottom at Z=0):',
+    ];
+    for (const highlight of request.laserHighlights) {
+      const colorLabel = formatLaserColorLabel(highlight.color);
+      const boundsStr = `[${formatMm(highlight.minX)}..${formatMm(highlight.maxX)}, ${formatMm(highlight.minY)}..${formatMm(highlight.maxY)}, ${formatMm(highlight.minZ)}..${formatMm(highlight.maxZ)}]`;
+      const centerStr = `[${formatMm(highlight.centerX)}, ${formatMm(highlight.centerY)}, ${formatMm(highlight.centerZ)}]`;
+      lines.push(
+        `- ${colorLabel} region: bounds ${boundsStr} mm, center ${centerStr} mm (${highlight.pointCount} points)`,
+      );
+    }
+    lines.push(
+      'Use these color-labeled regions and millimeter coordinates when interpreting the user request.',
+    );
+    sections.push(lines.join('\n'));
+  }
+
   sections.push('User request:\n' + request.prompt);
 
   return sections.join('\n\n');
@@ -209,7 +309,7 @@ function buildUserText(request: AiGenerateRequest): string {
 
 function buildUserContent(request: AiGenerateRequest): string | ChatMessagePart[] {
   const text = buildUserText(request);
-  if (request.referenceImages.length === 0) {
+  if (request.referenceImages.length === 0 && request.viewportSnapshot === null) {
     return text;
   }
 
@@ -220,6 +320,19 @@ function buildUserContent(request: AiGenerateRequest): string | ChatMessagePart[
       type: 'image_url',
       image_url: {
         url: `data:${image.mimeType};base64,${base64Data}`,
+      },
+    });
+  }
+  if (request.viewportSnapshot !== null) {
+    const caption =
+      request.laserHighlights.length > 0
+        ? 'Annotated 3D viewport snapshot with colored laser highlights'
+        : 'Current 3D viewport snapshot of the model';
+    parts.push({ type: 'text', text: caption });
+    parts.push({
+      type: 'image_url',
+      image_url: {
+        url: `data:${request.viewportSnapshot.mimeType};base64,${request.viewportSnapshot.base64Data}`,
       },
     });
   }
@@ -398,7 +511,145 @@ function extractAssistantText(parsedBody: unknown): string {
   throw new UpstreamError('AI provider returned empty completion content');
 }
 
+function parseTokenCount(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+    return null;
+  }
+  return value;
+}
+
+function extractTokenUsage(parsedBody: unknown): {
+  promptTokens: number | null;
+  completionTokens: number | null;
+} {
+  if (typeof parsedBody !== 'object' || parsedBody === null || !('usage' in parsedBody)) {
+    return { promptTokens: null, completionTokens: null };
+  }
+  const usage = parsedBody.usage;
+  if (typeof usage !== 'object' || usage === null) {
+    return { promptTokens: null, completionTokens: null };
+  }
+  const usageRecord = usage as Record<string, unknown>;
+  return {
+    promptTokens: parseTokenCount(usageRecord.prompt_tokens),
+    completionTokens: parseTokenCount(usageRecord.completion_tokens),
+  };
+}
+
+function extractModelLabel(record: Record<string, unknown>, id: string): string {
+  if (typeof record.model_spec === 'object' && record.model_spec !== null) {
+    const modelSpec = record.model_spec as Record<string, unknown>;
+    if (typeof modelSpec.name === 'string') {
+      const trimmed = modelSpec.name.trim();
+      if (trimmed.length > 0) {
+        return trimmed;
+      }
+    }
+  }
+  if (typeof record.displayName === 'string') {
+    const trimmed = record.displayName.trim();
+    if (trimmed.length > 0) {
+      return trimmed;
+    }
+  }
+  return id;
+}
+
+function extractSupportsVision(
+  record: Record<string, unknown>,
+  id: string,
+  isGoogleHost: boolean,
+): boolean | null {
+  if (typeof record.model_spec === 'object' && record.model_spec !== null) {
+    const modelSpec = record.model_spec as Record<string, unknown>;
+    if (typeof modelSpec.capabilities === 'object' && modelSpec.capabilities !== null) {
+      const capabilities = modelSpec.capabilities as Record<string, unknown>;
+      if (typeof capabilities.supportsVision === 'boolean') {
+        return capabilities.supportsVision;
+      }
+    }
+  }
+  if (isGoogleHost && /^gemini-/i.test(id) && !/embedding/i.test(id)) {
+    return true;
+  }
+  return null;
+}
+
+function parseModelsList(parsedBody: unknown, isGoogleHost: boolean): AiModelOption[] {
+  if (typeof parsedBody !== 'object' || parsedBody === null) {
+    throw new UpstreamError('AI provider returned an invalid models list');
+  }
+  const container = parsedBody as Record<string, unknown>;
+  let rawEntries: unknown[] | null = null;
+  if (Array.isArray(container.data)) {
+    rawEntries = container.data;
+  } else if (Array.isArray(container.models)) {
+    rawEntries = container.models;
+  }
+  if (rawEntries === null) {
+    throw new UpstreamError('AI provider returned an invalid models list');
+  }
+
+  const seenIds = new Set<string>();
+  const models: AiModelOption[] = [];
+  for (const entry of rawEntries) {
+    if (typeof entry !== 'object' || entry === null) {
+      continue;
+    }
+    const record = entry as Record<string, unknown>;
+    let rawId = '';
+    if (typeof record.id === 'string') {
+      rawId = record.id;
+    } else if (typeof record.name === 'string') {
+      rawId = record.name;
+    }
+    let id = rawId.trim();
+    if (isGoogleHost && id.startsWith('models/')) {
+      id = id.slice('models/'.length);
+    }
+    if (id.length === 0 || seenIds.has(id)) {
+      continue;
+    }
+    seenIds.add(id);
+    models.push({
+      id,
+      label: extractModelLabel(record, id),
+      supportsVision: extractSupportsVision(record, id, isGoogleHost),
+    });
+  }
+
+  models.sort((left, right) => left.label.localeCompare(right.label));
+  return models;
+}
+
 type AiFetch = typeof fetch;
+
+export type AiLaserColor = 'red' | 'green' | 'blue' | 'yellow';
+
+export interface AiModelOption {
+  id: string;
+  label: string;
+  supportsVision: boolean | null;
+}
+
+export interface AiLaserHighlight {
+  color: AiLaserColor;
+  minX: number;
+  minY: number;
+  minZ: number;
+  maxX: number;
+  maxY: number;
+  maxZ: number;
+  centerX: number;
+  centerY: number;
+  centerZ: number;
+  pointCount: number;
+}
+
+export interface AiViewportSnapshot {
+  mimeType: 'image/png' | 'image/jpeg';
+  base64Data: string;
+}
 
 export interface AiGeometryImage {
   imageId: number;
@@ -433,6 +684,8 @@ export interface AiGenerateResult {
   scadCode: string;
   rawResponse: string;
   durationMs: number;
+  promptTokens: number | null;
+  completionTokens: number | null;
 }
 
 export class AiService {
@@ -501,10 +754,13 @@ export class AiService {
       }
       throw err;
     }
+    const tokenUsage = extractTokenUsage(parsedBody);
     return {
       scadCode,
       rawResponse,
       durationMs: Date.now() - startMs,
+      promptTokens: tokenUsage.promptTokens,
+      completionTokens: tokenUsage.completionTokens,
     };
   }
 
@@ -533,6 +789,20 @@ export class AiService {
     };
   }
 
+  async listModels(config: AiListModelsConfig): Promise<AiModelOption[]> {
+    const endpoint = `${stripTrailingSlashes(config.baseUrl)}/models`;
+    const parsedUrl = assertSafeEndpointUrl(endpoint);
+    const parsedBody = await this.requestJson(
+      endpoint,
+      'GET',
+      config.apiKey,
+      null,
+      config.signal,
+    );
+    const isGoogleHost = parsedUrl.hostname.toLowerCase() === 'generativelanguage.googleapis.com';
+    return parseModelsList(parsedBody, isGoogleHost);
+  }
+
   private async postChatCompletion(
     baseUrl: string,
     apiKey: string | null,
@@ -540,9 +810,21 @@ export class AiService {
     callerSignal: AbortSignal | null,
   ): Promise<unknown> {
     const endpoint = `${stripTrailingSlashes(baseUrl)}/chat/completions`;
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-    };
+    assertSafeEndpointUrl(endpoint);
+    return this.requestJson(endpoint, 'POST', apiKey, JSON.stringify(payload), callerSignal);
+  }
+
+  private async requestJson(
+    endpoint: string,
+    method: 'GET' | 'POST',
+    apiKey: string | null,
+    body: string | null,
+    callerSignal: AbortSignal | null,
+  ): Promise<unknown> {
+    const headers: Record<string, string> = {};
+    if (body !== null) {
+      headers['Content-Type'] = 'application/json';
+    }
     if (apiKey !== null && apiKey.length > 0) {
       headers.Authorization = `Bearer ${apiKey}`;
     }
@@ -551,15 +833,19 @@ export class AiService {
     const combinedSignal =
       callerSignal === null ? timeoutSignal : AbortSignal.any([callerSignal, timeoutSignal]);
 
+    const requestInit: RequestInit = {
+      method,
+      headers,
+      signal: combinedSignal,
+      redirect: 'error',
+    };
+    if (body !== null) {
+      requestInit.body = body;
+    }
+
     let response: Response;
     try {
-      response = await this.fetchFn(endpoint, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(payload),
-        signal: combinedSignal,
-        redirect: 'error',
-      });
+      response = await this.fetchFn(endpoint, requestInit);
     } catch (err) {
       if (callerSignal !== null && callerSignal.aborted) {
         throw new UpstreamError('AI request was cancelled');

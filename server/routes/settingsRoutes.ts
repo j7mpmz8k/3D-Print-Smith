@@ -11,6 +11,8 @@ export function createSettingsRouter(
   router.put('/', requireAuth, settingsController.upsert);
   router.delete('/key', requireAuth, settingsController.deleteKey);
   router.post('/test', requireAuth, settingsController.testConnection);
+  router.get('/models', requireAuth, settingsController.listModels);
+  router.get('/usage', requireAuth, settingsController.getUsage);
 
   return router;
 }

@@ -1,9 +1,12 @@
-// Non-destructive offscreen canvas editing session: eraser strokes with an
-// undo stack, crop, and brightness/contrast/invert/grayscale adjustments.
+// Non-destructive offscreen canvas editing session: eraser brush, magic-wand
+// background eraser, draw brush strokes with a shared undo stack, crop, and
+// brightness/contrast/invert/grayscale adjustments.
 // All public coordinates are IMAGE PIXEL coordinates of the current working
 // image, so callers never deal with display scaling; renderToCanvas stretches
 // the composite to whatever backing store the target canvas already has.
 // Zero React imports.
+
+type StrokeMode = 'none' | 'erase' | 'draw';
 
 interface Point {
   x: number;
@@ -67,6 +70,30 @@ function assertBrushRadius(brushRadius: number): void {
   }
 }
 
+function assertDrawColor(color: DrawBrushColor): void {
+  if (color !== '#000000' && color !== '#ffffff') {
+    throw new Error('color must be #000000 or #ffffff');
+  }
+}
+
+function matchesSeedColor(
+  data: Uint8ClampedArray,
+  pixelIndex: number,
+  seedR: number,
+  seedG: number,
+  seedB: number,
+  toleranceSq: number,
+): boolean {
+  const offset = pixelIndex * 4;
+  if (data[offset + 3] === 0) {
+    return false;
+  }
+  const dr = data[offset] - seedR;
+  const dg = data[offset + 1] - seedG;
+  const db = data[offset + 2] - seedB;
+  return dr * dr + dg * dg + db * db <= toleranceSq;
+}
+
 function formatFactor(value: number): string {
   return Number(value.toFixed(4)).toString();
 }
@@ -110,6 +137,8 @@ function assertAdjustments(adjustments: ImageAdjustments): void {
   }
 }
 
+export type DrawBrushColor = '#000000' | '#ffffff';
+
 export interface ImageAdjustments {
   brightness: number;
   contrast: number;
@@ -141,7 +170,7 @@ export class ImageCanvasSession {
   private baseCanvas: HTMLCanvasElement;
   private adjustments: ImageAdjustments;
   private undoStack: HTMLCanvasElement[];
-  private strokeActive: boolean;
+  private strokeMode: StrokeMode;
   private strokeLastPoint: Point | null;
 
   constructor(source: HTMLImageElement | ImageBitmap) {
@@ -171,7 +200,7 @@ export class ImageCanvasSession {
       grayscale: DEFAULT_ADJUSTMENTS.grayscale,
     };
     this.undoStack = [];
-    this.strokeActive = false;
+    this.strokeMode = 'none';
     this.strokeLastPoint = null;
   }
 
@@ -181,9 +210,9 @@ export class ImageCanvasSession {
     assertBrushRadius(brushRadius);
     // Finalize any dangling stroke first so the new snapshot pairs with the
     // new stroke only.
-    this.endEraseStroke();
+    this.endActiveStroke();
     this.pushUndoSnapshot();
-    this.strokeActive = true;
+    this.strokeMode = 'erase';
     this.eraseDot(x, y, brushRadius);
     this.strokeLastPoint = { x: x, y: y };
   }
@@ -192,7 +221,7 @@ export class ImageCanvasSession {
     assertFiniteNumber(x, 'x');
     assertFiniteNumber(y, 'y');
     assertBrushRadius(brushRadius);
-    if (!this.strokeActive) {
+    if (this.strokeMode !== 'erase') {
       // Tolerate move events that arrive without a matching press: treat them
       // as the start of a stroke so undo still rolls the whole dot back.
       this.beginEraseStroke(x, y, brushRadius);
@@ -207,8 +236,163 @@ export class ImageCanvasSession {
   }
 
   endEraseStroke(): void {
-    this.strokeActive = false;
-    this.strokeLastPoint = null;
+    if (this.strokeMode === 'erase') {
+      this.endActiveStroke();
+    }
+  }
+
+  beginDrawStroke(x: number, y: number, brushRadius: number, color: DrawBrushColor): void {
+    assertFiniteNumber(x, 'x');
+    assertFiniteNumber(y, 'y');
+    assertBrushRadius(brushRadius);
+    assertDrawColor(color);
+    this.endActiveStroke();
+    this.pushUndoSnapshot();
+    this.strokeMode = 'draw';
+    this.drawDot(x, y, brushRadius, color);
+    this.strokeLastPoint = { x: x, y: y };
+  }
+
+  continueDrawStroke(x: number, y: number, brushRadius: number, color: DrawBrushColor): void {
+    assertFiniteNumber(x, 'x');
+    assertFiniteNumber(y, 'y');
+    assertBrushRadius(brushRadius);
+    assertDrawColor(color);
+    if (this.strokeMode !== 'draw') {
+      this.beginDrawStroke(x, y, brushRadius, color);
+      return;
+    }
+    const last = this.strokeLastPoint;
+    if (last !== null) {
+      this.drawSegment(last, { x: x, y: y }, brushRadius, color);
+    }
+    this.drawDot(x, y, brushRadius, color);
+    this.strokeLastPoint = { x: x, y: y };
+  }
+
+  endDrawStroke(): void {
+    if (this.strokeMode === 'draw') {
+      this.endActiveStroke();
+    }
+  }
+
+  /**
+   * Erases all contiguous non-transparent pixels starting at `(canvasX, canvasY)`
+   * whose Euclidean RGB distance from the seed pixel is within `tolerance`.
+   * Pushes an undo snapshot before modifying pixels and returns `true` when at
+   * least one pixel was erased.
+   */
+  magicWandErase(canvasX: number, canvasY: number, tolerance: number): boolean {
+    assertFiniteNumber(canvasX, 'canvasX');
+    assertFiniteNumber(canvasY, 'canvasY');
+    assertFiniteNumber(tolerance, 'tolerance');
+    if (tolerance < 0) {
+      throw new Error('tolerance must be zero or greater');
+    }
+
+    this.endActiveStroke();
+
+    const width = this.baseCanvas.width;
+    const height = this.baseCanvas.height;
+    const startX = Math.round(canvasX);
+    const startY = Math.round(canvasY);
+    if (startX < 0 || startX >= width || startY < 0 || startY >= height) {
+      return false;
+    }
+
+    const context = require2dContext(this.baseCanvas);
+    const imageData = context.getImageData(0, 0, width, height);
+    const data = imageData.data;
+
+    const seedIndex = startY * width + startX;
+    const seedOffset = seedIndex * 4;
+    if (data[seedOffset + 3] === 0) {
+      return false;
+    }
+
+    const seedR = data[seedOffset];
+    const seedG = data[seedOffset + 1];
+    const seedB = data[seedOffset + 2];
+    const toleranceSq = tolerance * tolerance;
+
+    const totalPixels = width * height;
+    const visited = new Uint8Array(totalPixels);
+    const queue = new Int32Array(totalPixels);
+    let head = 0;
+    let tail = 0;
+
+    visited[seedIndex] = 1;
+    queue[tail] = seedIndex;
+    tail += 1;
+
+    let erasedCount = 0;
+
+    while (head < tail) {
+      const pixel = queue[head];
+      head += 1;
+
+      const offset = pixel * 4;
+      data[offset] = 0;
+      data[offset + 1] = 0;
+      data[offset + 2] = 0;
+      data[offset + 3] = 0;
+      erasedCount += 1;
+
+      const px = pixel % width;
+      const py = (pixel - px) / width;
+
+      if (px > 0) {
+        const left = pixel - 1;
+        if (visited[left] === 0) {
+          visited[left] = 1;
+          if (matchesSeedColor(data, left, seedR, seedG, seedB, toleranceSq)) {
+            queue[tail] = left;
+            tail += 1;
+          }
+        }
+      }
+
+      if (px + 1 < width) {
+        const right = pixel + 1;
+        if (visited[right] === 0) {
+          visited[right] = 1;
+          if (matchesSeedColor(data, right, seedR, seedG, seedB, toleranceSq)) {
+            queue[tail] = right;
+            tail += 1;
+          }
+        }
+      }
+
+      if (py > 0) {
+        const up = pixel - width;
+        if (visited[up] === 0) {
+          visited[up] = 1;
+          if (matchesSeedColor(data, up, seedR, seedG, seedB, toleranceSq)) {
+            queue[tail] = up;
+            tail += 1;
+          }
+        }
+      }
+
+      if (py + 1 < height) {
+        const down = pixel + width;
+        if (visited[down] === 0) {
+          visited[down] = 1;
+          if (matchesSeedColor(data, down, seedR, seedG, seedB, toleranceSq)) {
+            queue[tail] = down;
+            tail += 1;
+          }
+        }
+      }
+    }
+
+    if (erasedCount === 0) {
+      return false;
+    }
+
+    this.pushUndoSnapshot();
+    context.putImageData(imageData, 0, 0);
+    return true;
   }
 
   undo(): boolean {
@@ -216,8 +400,7 @@ export class ImageCanvasSession {
     if (snapshot === undefined) {
       return false;
     }
-    this.strokeActive = false;
-    this.strokeLastPoint = null;
+    this.endActiveStroke();
     this.baseCanvas = snapshot;
     return true;
   }
@@ -256,6 +439,7 @@ export class ImageCanvasSession {
       throw new Error('Crop extends beyond the image');
     }
 
+    this.endActiveStroke();
     this.pushUndoSnapshot();
     const cropped = createCanvas(width, height);
     const context = require2dContext(cropped);
@@ -268,8 +452,7 @@ export class ImageCanvasSession {
     const context = require2dContext(this.baseCanvas);
     context.drawImage(this.source, 0, 0);
     this.undoStack = [];
-    this.strokeActive = false;
-    this.strokeLastPoint = null;
+    this.endActiveStroke();
     this.adjustments = {
       brightness: DEFAULT_ADJUSTMENTS.brightness,
       contrast: DEFAULT_ADJUSTMENTS.contrast,
@@ -306,6 +489,11 @@ export class ImageCanvasSession {
     return { width: this.baseCanvas.width, height: this.baseCanvas.height };
   }
 
+  private endActiveStroke(): void {
+    this.strokeMode = 'none';
+    this.strokeLastPoint = null;
+  }
+
   private pushUndoSnapshot(): void {
     this.undoStack.push(cloneCanvas(this.baseCanvas));
     if (this.undoStack.length > MAX_UNDO_SNAPSHOTS) {
@@ -337,5 +525,32 @@ export class ImageCanvasSession {
     context.lineTo(to.x, to.y);
     context.stroke();
     context.globalCompositeOperation = 'source-over';
+  }
+
+  private drawDot(x: number, y: number, brushRadius: number, color: DrawBrushColor): void {
+    const context = require2dContext(this.baseCanvas);
+    context.globalCompositeOperation = 'source-over';
+    context.fillStyle = color;
+    context.beginPath();
+    context.arc(x, y, brushRadius, 0, Math.PI * 2);
+    context.fill();
+  }
+
+  private drawSegment(
+    from: Point,
+    to: Point,
+    brushRadius: number,
+    color: DrawBrushColor,
+  ): void {
+    const context = require2dContext(this.baseCanvas);
+    context.globalCompositeOperation = 'source-over';
+    context.strokeStyle = color;
+    context.lineWidth = brushRadius * 2;
+    context.lineCap = 'round';
+    context.lineJoin = 'round';
+    context.beginPath();
+    context.moveTo(from.x, from.y);
+    context.lineTo(to.x, to.y);
+    context.stroke();
   }
 }

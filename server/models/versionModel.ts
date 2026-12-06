@@ -1,4 +1,4 @@
-import type { Pool, PoolClient } from 'pg';
+import type { Pool, PoolClient, QueryResult } from 'pg';
 import { BadRequestError, NotFoundError } from '../errors';
 import type { CadStoredFormat } from '../services/cadValidation';
 import { ScadParser, type CadAssetReference } from '../services/scadParser';
@@ -45,6 +45,7 @@ interface CreateVersionInput {
 }
 
 const MAX_IMAGE_ID = 2147483647;
+const MAX_ANCESTOR_HOPS = 20;
 
 interface VersionSummaryRow {
   version_id: number;
@@ -100,6 +101,12 @@ function toVersionSummary(row: VersionSummaryRow): VersionSummary {
     hasThumbnail: row.has_thumbnail,
     createdAt: row.created_at.toISOString(),
   };
+}
+
+interface AncestorPromptRow {
+  parent_version_id: number | null;
+  source: VersionSource;
+  prompt: string | null;
 }
 
 interface ThumbnailRecord {
@@ -246,6 +253,50 @@ export class VersionModel {
       projectId: Number(row.project_id),
       thumbnailPng: row.thumbnail_png,
     };
+  }
+
+  async getAncestorPrompts(
+    projectId: number,
+    startVersionId: number,
+    limit: number,
+  ): Promise<string[]> {
+    if (limit <= 0) {
+      return [];
+    }
+    const visited = new Set<number>();
+    const prompts: string[] = [];
+    let currentVersionId: number | null = startVersionId;
+
+    while (
+      currentVersionId !== null &&
+      visited.size < MAX_ANCESTOR_HOPS &&
+      prompts.length < limit
+    ) {
+      if (visited.has(currentVersionId)) {
+        break;
+      }
+      visited.add(currentVersionId);
+
+      const result: QueryResult<AncestorPromptRow> = await this.pool.query<AncestorPromptRow>(
+        'SELECT parent_version_id, source, prompt FROM versions WHERE project_id = $1 AND version_id = $2',
+        [projectId, currentVersionId],
+      );
+      if (result.rows.length === 0) {
+        break;
+      }
+
+      const row = result.rows[0];
+      if (row.source !== 'restore' && row.source !== 'blank' && row.prompt !== null) {
+        const trimmed = row.prompt.trim();
+        if (trimmed.length > 0) {
+          prompts.push(trimmed);
+        }
+      }
+      currentVersionId = row.parent_version_id === null ? null : Number(row.parent_version_id);
+    }
+
+    prompts.reverse();
+    return prompts;
   }
 
   private async toDetail(row: VersionDetailRow): Promise<VersionDetail> {

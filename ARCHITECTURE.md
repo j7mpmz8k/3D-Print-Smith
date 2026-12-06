@@ -456,3 +456,60 @@ interface VersionCadAssetLink {
 - **Remix (`ProjectModel.remix`):** Copies all `cad_assets` linked via `version_cad_assets` to the new private project, rewrites `cad_<oldId>.<ext>` → `cad_<newId>.<ext>` via `ScadParser.rewriteCadAssetIds`, and links them on remix version 1.
 - **AI Generation (`POST /api/projects/:projectId/ai`):** Accepts optional `cadAssetIds?: number[]` (max 6, project-owned); `AiService` lists available `cad_<id>.<ext>` filenames with exact `sizeX × sizeY × sizeZ mm`, `bbox`, and `triangleCount` in the user message so AI can perform accurate Manifold CSG edits; hallucinated `cad_<id>.<ext>` references convert to `502 UpstreamError` + `ai_requests` error log.
 - **Browser Rendering (`openScadRenderer.ts` + `openscadWorker.ts`):** Prefetch `cad_<id>.<ext>` via `GET /api/cad-assets/:cadAssetId` alongside `img_<id>.png` and mount both in WASM virtual FS (`FS.writeFile('/' + filename, bytes)`).
+
+---
+
+## 13. API & Client Contracts — Provider Model Picker, 3D/2D Editing Tools & Multi-Color Laser Pointer (Milestone 8)
+
+### Database Migration (`server/migrations/005_ai_usage_tokens.sql`)
+- Add nullable token accounting columns to `ai_requests`:
+  - `ALTER TABLE ai_requests ADD COLUMN IF NOT EXISTS prompt_tokens integer;`
+  - `ALTER TABLE ai_requests ADD COLUMN IF NOT EXISTS completion_tokens integer;`
+
+### Provider Model Discovery & Usage API (`server/routes/settingsRoutes.ts`, `server/controllers/settingsController.ts`)
+
+```ts
+interface AiModelOption {
+  id: string;
+  label: string;
+  supportsVision: boolean | null;
+}
+
+interface AiUsageEntry {
+  aiRequestId: number;
+  model: string;
+  status: 'success' | 'error';
+  promptTokens: number | null;
+  completionTokens: number | null;
+  durationMs: number;
+  createdAt: string;
+}
+
+interface AiUsageSummary {
+  totalRequests: number;
+  successCount: number;
+  errorCount: number;
+  totalPromptTokens: number;
+  totalCompletionTokens: number;
+  recent: AiUsageEntry[];
+}
+```
+
+| Method & Path | Auth | Response |
+|---|---|---|
+| `GET /api/settings/ai/models` | `requireAuth` | `200 { models: AiModelOption[] }` — calls `GET {savedBaseUrl}/models` server-side with the saved decrypted key (SSRF-checked, `redirect: 'error'`, 2 MB cap, secret-redacted). Strips leading `models/` prefix on `generativelanguage.googleapis.com`; sets `supportsVision` from provider capability metadata (e.g. Venice `model_spec.capabilities.supportsVision`) or known Gemini multimodal families (`null` when unknown). Returns `400` if AI settings are unconfigured. |
+| `GET /api/settings/ai/usage` | `requireAuth` | `200 { usage: AiUsageSummary }` — aggregate request & token counts + latest 10 `ai_requests` rows for the signed-in user (no raw responses or error bodies). |
+
+### Enhanced AI Generation Request (`POST /api/projects/:projectId/ai`)
+- Optional fields (defaulting to `null` / `[]` when omitted):
+  - `viewportSnapshot`: `string | null` — `data:image/png;base64,...` or `data:image/jpeg;base64,...` (max `512 * 1024` decoded bytes, verified via `inspectImageBuffer`). Attached as an `image_url` part in the LLM request.
+  - `laserHighlights`: `AiLaserHighlight[]` (max 8 items) — `{ color: 'red' | 'green' | 'blue' | 'yellow', minX, minY, minZ, maxX, maxY, maxZ, centerX, centerY, centerZ, pointCount }` (all finite numbers, `pointCount` positive int, `min <= max`). Injected into the user prompt grouped by color with exact millimeter coordinates (model centered on X/Y, bottom at Z=0).
+- **Ancestor-chain prompt history (`VersionModel.getAncestorPrompts`):** Walks `parent_version_id` from `latestVersion.versionId` (max 20 hops, cycle-guarded) collecting up to the 3 most recent non-null prompts on the active branch (oldest → newest), skipping rolled-back/abandoned versions, and passes them to `AiService.generateScad`.
+- **Token logging:** `AiService.generateScad` parses optional `usage.prompt_tokens` / `usage.completion_tokens` from provider responses and stores them in `ai_requests`.
+
+### Client Pure Modules (`client/src/lib/` — ZERO React imports)
+- `stlPrintStats.ts`: `computeStlPrintStats(geometry)` → `{ volumeCm3, estimatedWeightGrams, triangleCount }`.
+- `meshIslands.ts`: `analyzeMeshIslands(geometry)` (connected-component triangle island IDs & counts) + `exportGeometryWithoutIsland(geometry, excludedIslandId)` → canonical binary STL `ArrayBuffer` (rejects deleting the last remaining island).
+- `scadParams.ts`: `extractScadParameters(scadCode)` + `updateScadParameter(scadCode, name, value)` for top-level numeric OpenSCAD parameters.
+- `scadTransforms.ts`: `applyScadRotate`, `applyScadScale`, `applyScadMirror`, `applyScadPlaneCut` — non-destructive OpenSCAD wrappers preserving variable scoping.
+- `imageCanvasSession.ts`: extended with BFS `magicWandErase(x, y, tolerance)` and `drawBrushStroke` (both on the existing Undo stack).

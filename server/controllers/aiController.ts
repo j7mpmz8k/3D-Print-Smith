@@ -11,8 +11,12 @@ import {
   type AiCadAsset,
   type AiGenerateResult,
   type AiGeometryImage,
+  type AiLaserColor,
+  type AiLaserHighlight,
   type AiReferenceImage,
+  type AiViewportSnapshot,
 } from '../services/aiService';
+import { inspectImageBuffer } from '../services/imageHeader';
 import { parsePositiveIntId, requireSessionUserId } from './requestHelpers';
 
 const MAX_PROMPT_LENGTH = 4000;
@@ -20,12 +24,20 @@ const MAX_REFERENCE_IMAGE_IDS = 6;
 const MAX_GEOMETRY_IMAGE_IDS = 10;
 const MAX_CAD_ASSET_IDS = 6;
 const MAX_ASSET_ID = 2147483647;
+const MAX_VIEWPORT_SNAPSHOT_BYTES = 512 * 1024;
+const MAX_VIEWPORT_SNAPSHOT_BASE64_LENGTH = Math.ceil((MAX_VIEWPORT_SNAPSHOT_BYTES * 4) / 3) + 4;
+const MAX_LASER_HIGHLIGHTS = 8;
+const MAX_LASER_POINT_COUNT = 100000;
+const MAX_RECENT_PROMPTS = 3;
+const VIEWPORT_SNAPSHOT_PATTERN = /^data:(image\/png|image\/jpeg);base64,([A-Za-z0-9+/=]+)$/;
 
 interface AiGenerateInput {
   prompt: string;
   referenceImageIds: number[];
   geometryImageIds: number[];
   cadAssetIds: number[];
+  viewportSnapshot: AiViewportSnapshot | null;
+  laserHighlights: AiLaserHighlight[];
 }
 
 function parseIdArray(
@@ -56,6 +68,129 @@ function parseIdArray(
     ids.push(item);
   }
   return ids;
+}
+
+function parseViewportSnapshot(raw: unknown): AiViewportSnapshot | null {
+  if (raw === undefined || raw === null) {
+    return null;
+  }
+  if (typeof raw !== 'string') {
+    throw new BadRequestError('viewportSnapshot must be a base64 PNG or JPEG data URL');
+  }
+  const match = VIEWPORT_SNAPSHOT_PATTERN.exec(raw);
+  if (match === null) {
+    throw new BadRequestError('viewportSnapshot must be a base64 PNG or JPEG data URL');
+  }
+
+  const declaredMimeType = match[1] as 'image/png' | 'image/jpeg';
+  const rawBase64 = match[2];
+  if (rawBase64.length > MAX_VIEWPORT_SNAPSHOT_BASE64_LENGTH) {
+    throw new BadRequestError('viewportSnapshot must not exceed 512 KB');
+  }
+
+  const buffer = Buffer.from(rawBase64, 'base64');
+  if (buffer.length === 0) {
+    throw new BadRequestError('viewportSnapshot must be a base64 PNG or JPEG data URL');
+  }
+  if (buffer.length > MAX_VIEWPORT_SNAPSHOT_BYTES) {
+    throw new BadRequestError('viewportSnapshot must not exceed 512 KB');
+  }
+
+  const header = inspectImageBuffer(buffer);
+  if (header.mimeType !== declaredMimeType) {
+    throw new BadRequestError('viewportSnapshot image data does not match declared MIME type');
+  }
+
+  return {
+    mimeType: declaredMimeType,
+    base64Data: buffer.toString('base64'),
+  };
+}
+
+function parseLaserColor(raw: unknown): AiLaserColor {
+  if (typeof raw !== 'string') {
+    throw new BadRequestError('laserHighlights color must be red, green, blue, or yellow');
+  }
+  switch (raw) {
+    case 'red':
+    case 'green':
+    case 'blue':
+    case 'yellow':
+      return raw;
+    default:
+      throw new BadRequestError('laserHighlights color must be red, green, blue, or yellow');
+  }
+}
+
+function parseFiniteCoord(record: Record<string, unknown>, fieldName: string): number {
+  const value = record[fieldName];
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    throw new BadRequestError(`laserHighlights ${fieldName} must be a finite number`);
+  }
+  return value;
+}
+
+function parseLaserHighlights(raw: unknown): AiLaserHighlight[] {
+  if (raw === undefined) {
+    return [];
+  }
+  if (!Array.isArray(raw)) {
+    throw new BadRequestError('laserHighlights must be an array');
+  }
+  if (raw.length > MAX_LASER_HIGHLIGHTS) {
+    throw new BadRequestError(
+      `laserHighlights may contain at most ${MAX_LASER_HIGHLIGHTS} highlights`,
+    );
+  }
+
+  const highlights: AiLaserHighlight[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) {
+      throw new BadRequestError('laserHighlights items must be objects');
+    }
+    const record = item as Record<string, unknown>;
+    const color = parseLaserColor(record.color);
+    const minX = parseFiniteCoord(record, 'minX');
+    const minY = parseFiniteCoord(record, 'minY');
+    const minZ = parseFiniteCoord(record, 'minZ');
+    const maxX = parseFiniteCoord(record, 'maxX');
+    const maxY = parseFiniteCoord(record, 'maxY');
+    const maxZ = parseFiniteCoord(record, 'maxZ');
+    const centerX = parseFiniteCoord(record, 'centerX');
+    const centerY = parseFiniteCoord(record, 'centerY');
+    const centerZ = parseFiniteCoord(record, 'centerZ');
+
+    if (minX > maxX || minY > maxY || minZ > maxZ) {
+      throw new BadRequestError('laserHighlights min coordinates must not exceed max coordinates');
+    }
+
+    const pointCount = record.pointCount;
+    if (
+      typeof pointCount !== 'number' ||
+      !Number.isInteger(pointCount) ||
+      pointCount < 1 ||
+      pointCount > MAX_LASER_POINT_COUNT
+    ) {
+      throw new BadRequestError(
+        `laserHighlights pointCount must be an integer between 1 and ${MAX_LASER_POINT_COUNT}`,
+      );
+    }
+
+    highlights.push({
+      color,
+      minX,
+      minY,
+      minZ,
+      maxX,
+      maxY,
+      maxZ,
+      centerX,
+      centerY,
+      centerZ,
+      pointCount,
+    });
+  }
+  return highlights;
 }
 
 function parseGenerateInput(req: Request): AiGenerateInput {
@@ -96,12 +231,16 @@ function parseGenerateInput(req: Request): AiGenerateInput {
     'CAD assets',
     'CAD asset',
   );
+  const viewportSnapshot = parseViewportSnapshot(body.viewportSnapshot);
+  const laserHighlights = parseLaserHighlights(body.laserHighlights);
 
   return {
     prompt: trimmedPrompt,
     referenceImageIds,
     geometryImageIds,
     cadAssetIds,
+    viewportSnapshot,
+    laserHighlights,
   };
 }
 
@@ -204,6 +343,15 @@ export class AiController {
         });
       }
 
+      // Captured BEFORE the LLM call: the AI edit is based on this version's
+      // code, so a manual save landing mid-flight must never become the parent.
+      const baseVersionId = project.latestVersion.versionId;
+      const recentPrompts = await this.versionModel.getAncestorPrompts(
+        projectId,
+        baseVersionId,
+        MAX_RECENT_PROMPTS,
+      );
+
       const abortController = new AbortController();
       const onClose = (): void => {
         if (!res.writableEnded) {
@@ -211,10 +359,6 @@ export class AiController {
         }
       };
       res.on('close', onClose);
-
-      // Captured BEFORE the LLM call: the AI edit is based on this version's
-      // code, so a manual save landing mid-flight must never become the parent.
-      const baseVersionId = project.latestVersion.versionId;
       const startMs = Date.now();
       let aiResult: AiGenerateResult | null = null;
       try {
@@ -224,9 +368,12 @@ export class AiController {
           apiKey: settings.apiKey,
           currentScadCode: project.latestVersion.scadCode,
           prompt: input.prompt,
+          recentPrompts,
           geometryImages,
           referenceImages,
           cadAssets,
+          viewportSnapshot: input.viewportSnapshot,
+          laserHighlights: input.laserHighlights,
           signal: abortController.signal,
         });
 
@@ -261,6 +408,8 @@ export class AiController {
           rawResponse: aiResult.rawResponse,
           errorMessage: null,
           durationMs: aiResult.durationMs,
+          promptTokens: aiResult.promptTokens,
+          completionTokens: aiResult.completionTokens,
         });
 
         res.status(201).json({ version });
@@ -279,6 +428,8 @@ export class AiController {
             rawResponse,
             errorMessage,
             durationMs,
+            promptTokens: null,
+            completionTokens: null,
           });
         } catch {
           // Preserve the primary error if logging itself fails.

@@ -103,7 +103,7 @@ export function createApp(options: AppOptions): Express {
   const aiSettingsModel = new AiSettingsModel(options.pool, cryptoService);
   const aiRequestModel = new AiRequestModel(options.pool);
   const aiService = new AiService(options.aiFetch, options.aiTimeoutMs);
-  const settingsController = new SettingsController(aiSettingsModel, aiService);
+  const settingsController = new SettingsController(aiSettingsModel, aiRequestModel, aiService);
   const aiController = new AiController(
     projectModel,
     versionModel,

@@ -1,5 +1,6 @@
 import type { NextFunction, Request, Response } from 'express';
 import { BadRequestError } from '../errors';
+import { AiRequestModel } from '../models/aiRequestModel';
 import { AiSettingsModel, type UpsertAiSettingsInput } from '../models/aiSettingsModel';
 import { AiService } from '../services/aiService';
 import { requireSessionUserId } from './requestHelpers';
@@ -30,10 +31,16 @@ function parseUpsertInput(req: Request): UpsertAiSettingsInput {
 
 export class SettingsController {
   private aiSettingsModel: AiSettingsModel;
+  private aiRequestModel: AiRequestModel;
   private aiService: AiService;
 
-  constructor(aiSettingsModel: AiSettingsModel, aiService: AiService) {
+  constructor(
+    aiSettingsModel: AiSettingsModel,
+    aiRequestModel: AiRequestModel,
+    aiService: AiService,
+  ) {
     this.aiSettingsModel = aiSettingsModel;
+    this.aiRequestModel = aiRequestModel;
     this.aiService = aiService;
   }
 
@@ -94,6 +101,46 @@ export class SettingsController {
       } finally {
         res.off('close', onClose);
       }
+    } catch (err) {
+      next(err);
+    }
+  };
+
+  listModels = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const userId = requireSessionUserId(req);
+      const settings = await this.aiSettingsModel.getDecrypted(userId);
+      if (settings === null) {
+        throw new BadRequestError('Please configure your AI settings first');
+      }
+
+      const abortController = new AbortController();
+      const onClose = (): void => {
+        if (!res.writableEnded) {
+          abortController.abort();
+        }
+      };
+      res.on('close', onClose);
+      try {
+        const models = await this.aiService.listModels({
+          baseUrl: settings.baseUrl,
+          apiKey: settings.apiKey,
+          signal: abortController.signal,
+        });
+        res.status(200).json({ models });
+      } finally {
+        res.off('close', onClose);
+      }
+    } catch (err) {
+      next(err);
+    }
+  };
+
+  getUsage = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const userId = requireSessionUserId(req);
+      const usage = await this.aiRequestModel.getUsageSummary(userId);
+      res.status(200).json({ usage });
     } catch (err) {
       next(err);
     }
