@@ -1,4 +1,4 @@
-# PrintSmith — System Architecture (`ARCHITECTURE.md`)
+# 3DPrintSmith — System Architecture (`ARCHITECTURE.md`)
 
 > Living system map maintained by the Coordinator. Workers read this file before coding and treat it as **read-only**, reporting any boundary or contract changes back to the Coordinator.
 
@@ -6,7 +6,7 @@
 
 ## 1. System Overview
 
-PrintSmith is a full-stack web application that converts photos, sketches, and plain-English prompts into 3D-printable STL files using OpenSCAD.
+3DPrintSmith is a full-stack web application that converts photos, CAD/mesh files, sketches, and plain-English prompts into 3D-printable STL/3MF/OBJ/GLB files using OpenSCAD.
 
 ```mermaid
 flowchart LR
@@ -15,24 +15,25 @@ flowchart LR
     Components["components/ (reusable UI)"]
     Hooks["contexts/ & hooks/ (ViewModels)"]
     Api["api/ (HTTP clients)"]
-    Lib["lib/ (OpenSCAD, Canvas, Lithophane)"]
-    Worker["workers/openscadWorker.ts"]
+    Lib["lib/ (OpenSCAD, CAD, Canvas, Lithophane, Export)"]
+    Workers["workers/ (openscadWorker, occtImportWorker)"]
   end
 
   subgraph Server["Express JSON API (TypeScript)"]
+    MW["middleware/ (CSRF, RateLimit, Auth, Upload)"]
     Routes["routes/ (URL + middleware)"]
     Controllers["controllers/ (HTTP adapter)"]
-    Models["models/ (Postgres queries)"]
-    Services["services/ (Crypto, AI, SCAD)"]
+    Models["models/ (Postgres queries + Quotas)"]
+    Services["services/ (Crypto, AI, SCAD, SSRF, Validation)"]
     Err["middleware/errorHandler.ts"]
   end
 
   DB[("PostgreSQL")]
-  LLM["OpenAI-compatible LLM (Strata / Gemini)"]
+  LLM["OpenAI-compatible LLM (Gemini / Venice / Strata)"]
 
   Pages --> Components --> Hooks
-  Hooks --> Api --> Routes --> Controllers
-  Hooks --> Lib --> Worker
+  Hooks --> Api --> MW --> Routes --> Controllers
+  Hooks --> Lib --> Workers
   Controllers --> Models --> DB
   Controllers --> Services
   Services --> LLM
@@ -40,9 +41,9 @@ flowchart LR
 ```
 
 **Core Constraints:**
-- React SPA (Vite + React Router) consuming an Express JSON API backed by PostgreSQL. No Docker; Postgres is the only external system dependency.
-- All LLM requests originate from the server so user API keys never reach the browser.
-- All 3D OpenSCAD compilation happens client-side inside a Web Worker (`openscad-wasm`) so the UI never freezes and graders do not need a native OpenSCAD install.
+- React SPA (Vite + React Router) consuming an Express JSON API backed by PostgreSQL (in `NODE_ENV=production`, `server/index.ts` also serves `dist/` with a WASM-aware CSP `'wasm-unsafe-eval'`). No Docker; Postgres is the only external system dependency.
+- All LLM requests originate from the server (with SSRF DNS-pinning via `urlSafety.ts`) so user API keys never reach the browser.
+- All 3D OpenSCAD compilation (`@lofcz/openscad-wasm`) and B-Rep CAD tessellation (`occt-import-js`) happen client-side inside Web Workers so the UI never freezes and no native CAD binary is needed.
 
 ---
 
@@ -54,19 +55,20 @@ Dependencies flow strictly downward: `routes/ → controllers/ → models/ & ser
 
 | Path | Role | Allowed / Forbidden |
 |---|---|---|
-| `server/index.ts` | Bootstraps HTTP server and env config (`PORT`). | Starts listening; imports `createApp` from `app.ts`. |
-| `server/app.ts` | Builds and exports Express app (JSON parser, session middleware, routes, centralized error handler). | Accepts optional dependencies (e.g., injected `AiService` fetch for testing) so `supertest` tests run without binding a port. |
-| `server/db.ts` | Shared PostgreSQL `Pool` configured from `DATABASE_URL`. | Thin wrapper; no domain queries here. |
-| `server/errors.ts` | `AppError` base class + subclasses (`BadRequestError` 400, `UnauthorizedError` 401, `NotFoundError` 404, `ConflictError` 409, `PayloadTooLargeError` 413, `UpstreamError` 502, `GatewayTimeoutError` 504). | Zero Express/DB dependencies. |
+| `server/index.ts` | Bootstraps HTTP server, validates env config (`DATABASE_URL`, `SESSION_SECRET` ≥ 32 chars in prod, `ENCRYPTION_KEY`, `PORT`, `AI_TIMEOUT_MS`, `TRUST_PROXY`, `NODE_ENV`), serves `dist/` in production, handles `SIGTERM`/`SIGINT` graceful shutdown. | Calls `createManagedApp` from `app.ts`. |
+| `server/app.ts` | Exports `createManagedApp` and `createApp`: security headers, `/api` `Cache-Control: no-store` & production CSP, `csrfGuard`, JSON parser, `connect-pg-simple` session store, sliding-window `RateLimiter` instances, routes, optional `dist/` static SPA fallback, and `errorHandler`. | Accepts optional test dependencies (`aiFetch`, `dnsLookup`, `disableRateLimit`, `quotas`, etc.) so `supertest` runs without binding a port. |
+| `server/db.ts` | `createPool` wrapping `pg.Pool` with `max: 20`, `connectionTimeoutMillis: 5000`, `idleTimeoutMillis: 30000`, `statement_timeout: 30000`, and `pool.on('error')`. | Thin wrapper; no domain queries here. |
+| `server/errors.ts` | `AppError` base class + subclasses (`BadRequestError` 400, `UnauthorizedError` 401, `ForbiddenError` 403, `NotFoundError` 404, `ConflictError` 409, `PayloadTooLargeError` 413, `TooManyRequestsError` 429, `UpstreamError` 502, `AiGenerationError` 502, `GatewayTimeoutError` 504). | Zero Express/DB dependencies. |
+| `server/sessionHelpers.ts` | `SESSION_COOKIE_NAME`, `getSessionCookieOptions()` (`httpOnly`, `sameSite: 'lax'`, `secure` in prod), `destroySession`. | Session cookie & teardown helpers only. |
 | `server/migrate.ts` | Ensures target DB exists, applies pending `server/migrations/*.sql` in lexical order, tracks applied files in `schema_migrations`. | Standalone CLI entry for `npm run migrate`. |
-| `server/seed.ts` | Seeds `demo` user with 2–3 public projects (lithophane, phone stand, box). | Uses existing models or standard SQL; no AI key required. |
-| `server/middleware/` | `requireAuth.ts` (checks session user → 401), `upload.ts` (`multer` memory storage with 10 MB + MIME checks), `errorHandler.ts` (maps `AppError` and unexpected errors to `{ error }`). | No domain logic or direct SQL. |
-| `server/routes/` | Express routers (`authRoutes.ts`, `projectRoutes.ts`, `versionRoutes.ts`, `imageRoutes.ts`, `aiRoutes.ts`, `exploreRoutes.ts`, `settingsRoutes.ts`). | Only maps HTTP verbs/paths + middleware to controller methods. |
-| `server/controllers/` | Thin HTTP adapters (`authController.ts`, `projectController.ts`, `versionController.ts`, `imageController.ts`, `aiController.ts`, `exploreController.ts`, `settingsController.ts`). | Reads req params/body/session, calls models/services, sends JSON (or raw image bytes on the two asset endpoints). **Never runs raw SQL.** |
-| `server/models/` | Deep Postgres persistence classes (`UserModel`, `ProjectModel`, `VersionModel`, `ImageModel`, `AiSettingsModel`, `AiRequestModel`). | Owns parameterized SQL, row interfaces, ownership/visibility filters, `version_number` increment, `geometry` link derivation, and remix copying. |
-| `server/services/` | Deep non-table / external domain classes (`CryptoService`, `ScadParser`, `AiService`). | Hides AES-256-GCM encryption, `img_<id>.png` extraction/rewriting, OpenAI-compatible HTTP calls, and fenced code extraction. |
-| `server/migrations/` | Numbered SQL files (`001_init.sql`, ...). | Source of truth for schema, including `session` table and circular FK `ALTER TABLE`. |
-| `server/tests/` | Public-boundary `node:test` + `supertest` suites against a test Postgres DB. | Tests routes and deep modules through public interfaces only; never mocks internal models/SQL. |
+| `server/seed.ts` | Seeds `demo` user (using `DEMO_USER_PASSWORD` or random secret in production) with 3 public projects (*Mountain Sunset Lithophane*, *Adjustable Phone Stand*, *Snap-Fit Storage Box*). | Uses existing models/generators; no AI key required. |
+| `server/middleware/` | `requireAuth.ts` (session check → 401), `csrfGuard.ts` (`csrfGuard` Fetch Metadata `Sec-Fetch-Site` + `Origin`/`APP_ORIGIN` + simple-form check + `aiModelsCsrfGuard`), `rateLimit.ts` (`RateLimiter` sliding-window IP/account/user limits), `upload.ts` (`multer` memory storage: 10 MB images, 2 MB thumbnails, 25 MB CAD), `errorHandler.ts` (maps `AppError` + `MulterError` + body-parser errors to `{ error }`). | No domain logic or direct SQL. |
+| `server/routes/` | Express routers (`authRoutes.ts`, `projectRoutes.ts`, `imageRoutes.ts`, `cadAssetRoutes.ts`, `aiRoutes.ts`, `exploreRoutes.ts`, `settingsRoutes.ts`, `thumbnailRoutes.ts`). | Only maps HTTP verbs/paths + middleware to controller methods. |
+| `server/controllers/` | Thin HTTP adapters (`authController.ts`, `projectController.ts`, `versionController.ts`, `imageController.ts`, `cadAssetController.ts`, `aiController.ts`, `exploreController.ts`, `settingsController.ts`) + `requestHelpers.ts` (`setBinaryAssetCacheHeaders`, `parsePositiveIntId`, UTF-8 multipart filename decoding). | Reads req params/body/session, calls models/services, sends JSON (or raw bytes on the 3 binary GET endpoints). **Never runs raw SQL.** |
+| `server/models/` | Deep Postgres persistence classes (`UserModel`, `ProjectModel`, `VersionModel`, `ImageModel`, `CadAssetModel`, `AiSettingsModel`, `AiRequestModel`) + `storageQuotas.ts` (per-user/project count & 250 MB `bytea` quotas) + `textValidation.ts` (control-char & lone-surrogate guards). | Owns parameterized SQL, row interfaces, ownership/visibility filters, `version_number`, `geometry`/CAD link derivation, and SQL-side `remix()` cloning. |
+| `server/services/` | `CryptoService`, `ScadParser`, `imageHeader.ts`, `cadValidation.ts`, `urlSafety.ts` (IPv4/IPv6 CIDR validation + DNS lookup + `createPinnedSafeFetch`), and `AiService` facade (`aiService.ts` + `aiSecretRedaction.ts`, `aiPromptBuilder.ts`, `aiResponseParser.ts`, `aiModelsParser.ts`). | Hides AES-256-GCM encryption, SSRF-pinned LLM HTTP calls, model capability parsing, prompt assembly, secret redaction, image/CAD binary validation, and SCAD ref parsing. |
+| `server/migrations/` | 6 numbered SQL files (`001_init.sql` through `006_drop_duplicate_indexes.sql`). | Source of truth for schema (`session`, circular FK `ALTER TABLE`, `cad_assets`, deferred FKs, token usage columns, index cleanup). |
+| `server/tests/` & `server/e2e/` | 31 public-boundary `*.test.ts` suites (345 passing tests across 93 suites via `npm test`) + `server/e2e/smoke.ts` (11-journey Playwright Chromium E2E suite via `npm run test:e2e`). | Tests routes and deep modules through public interfaces only; never mocks internal models/SQL. |
 
 ### Frontend — Layered MVVM-Style (`client/src/`)
 
@@ -74,14 +76,14 @@ Dependencies flow strictly one way: `api/ & lib/ → contexts/ & hooks/ → comp
 
 | Path | Role | Allowed / Forbidden |
 |---|---|---|
-| `client/src/api/` | Typed HTTP clients (`httpClient.ts`, `authApi.ts`, `projectsApi.ts`, `versionsApi.ts`, `imagesApi.ts`, `exploreApi.ts`, `aiSettingsApi.ts`). | **The only place `fetch()` lives.** Parses JSON, throws `ApiError`, exports shared API response interfaces. **Zero React imports.** |
-| `client/src/lib/` | Deep React-free browser domain modules (`OpenScadRenderer`, `ImageCanvasSession`, `LithophaneGenerator`, `imageUtils.ts`). | Owns Web Worker messaging, STL loading helpers, canvas eraser/crop/brightness/undo stack, grayscale/resize downscaling, and OpenSCAD template generation. **Zero React imports.** |
-| `client/src/workers/` | `openscadWorker.ts` — runs `openscad-wasm`, fetches `img_<id>.png` assets into virtual FS, compiles SCAD to STL bytes, captures stderr. | Pure Web Worker script. |
+| `client/src/api/` | Typed HTTP clients (`httpClient.ts` with `requestJson`, `fetchBytes`, `fetchStaticBytes`; `authApi.ts`, `projectsApi.ts`, `versionsApi.ts`, `imagesApi.ts`, `cadAssetsApi.ts`, `aiApi.ts`, `exploreApi.ts`, `aiSettingsApi.ts`). | **The only place `fetch()` lives.** Throws `ApiError`, exports shared API response interfaces. **Zero React imports.** |
+| `client/src/lib/` | Deep React-free browser domain modules: `openScadRenderer.ts`, `scadLibraries.ts`, `scadImageRefs.ts`, `scadCadRefs.ts`, `scadParams.ts`, `scadTransforms.ts`, `cadConverter.ts` facade (`cadStlBinary.ts`, `cadOcctClient.ts`, `cadMeshLoader.ts`, `cadTextValidation.ts`), `imageCanvasSession.ts`, `imageUtils.ts`, `lithophaneGenerator.ts`, `curvedLithophane.ts`, `meshExporter.ts`, `meshIslands.ts`, `printabilityCheck.ts`, `stlPrintStats.ts`, `stlDownload.ts`, `laserUtils.ts`, `lineDiff.ts`, `projectPageUtils.ts`, `starterTemplates.ts`. | Owns worker orchestration, CAD/STL conversion, canvas tools, lithophanes, printability checks, multi-format export, and SCAD transforms. **Zero React imports.** |
+| `client/src/workers/` & `client/public/libraries/` | `openscadWorker.ts` (`@lofcz/openscad-wasm`, lazy `/fonts`, `/mcad`, and `client/public/libraries/bosl2.zip` with 56 BOSL2 `.scad` modules + BSD-2-Clause `LICENSE`) and `occtImportWorker.ts` (lazy `occt-import-js`, terminated on settle). | Pure Web Worker scripts and static offline library archive. |
 | `client/src/contexts/` | `AuthContext.tsx` (current user session state + `useAuth`). | Thin React context over `authApi`. |
-| `client/src/hooks/` | ViewModel hooks (`useProjects`, `useProject`, `useImages`, `useAiSettings`, `useOpenScad`). | Owns async state (`loading`, `error`, data), resets on `projectId` change, exposes named action helpers using functional `setState`. |
-| `client/src/components/` | Reusable UI & interactive forms (`ImageEditor`, `LithophaneForm`, `PromptPanel`, `ModelPreview`, `VersionTimeline`, `CodePanel`, `ProjectCard`, `PublishToggle`, `RemixButton`, `ErrorBanner`, `Navbar`). | Self-contained: owns local form inputs, `submitting`/`deleting` double-click guards, and inline error display. Uses `children` for page-specific actions. |
-| `client/src/pages/` | Route views (`LoginPage`, `SignupPage`, `DashboardPage`, `ProjectPage`, `ExplorePage`, `SettingsPage`). | Short (~50–100 lines); composes hooks and components. |
-| `client/src/styles/` | `global.css` (theme CSS variables, reset, typography) + per-component `.css` files colocated with components/pages. | Plain CSS only. |
+| `client/src/hooks/` | ViewModel hooks (`useProjects`, `useProject`, `useImages`, `useCadAssets`, `useExplore`, `useAiSettings`, `useOpenScad`, `useLaserOverlay`, `useViewportBridge`, `useViewportShortcuts`, `useModalFocusTrap`, `useTheme`). | Owns async state, resets on `projectId` change, exposes named action helpers using functional `setState`. |
+| `client/src/components/` | Self-contained UI & tools (`QuickStartBar`, `NewProjectForm`, `ProjectCard`, `ExploreCard`, `ProjectHeader`, `PublishToggle`, `RemixButton`, `AssetsPanel`, `ImagePanel`, `ImageEditor`, `LithophaneForm`, `CadPanel`, `CadStagedCard`, `CadAssetList`, `ModelPreview`, `ModelPreviewToolbar`, `PreviewScene`, `Edit3dToolbar`, `Edit3dSubtoolBar`, `LaserControls`, `MeasureControls`, `PromptPanel`, `CodePanel`, `CustomizeBar`, `VersionTimeline`, `VersionDiffModal`, `AiSettingsForm`, `AiUsageCard`, `Navbar`, `ErrorBanner`, `ProjectLoadingState`, `ProjectNotFound`). | Owns local form state, `submitting`/`deleting` guards, inline errors, WCAG 2.1 AA focus trapping. |
+| `client/src/pages/` | Route views (`LoginPage`, `SignupPage`, `DashboardPage`, `ProjectPage`, `ExplorePage`, `SettingsPage`). | Short (~50–100 lines; `ProjectPage.tsx` is 99 lines); composes hooks and components. |
+| `client/src/styles/` | `global.css` (Light + `[data-theme="dark"]` CSS custom properties, reset, typography) + per-component/page `.css` files. | Plain CSS only (no `backdrop-filter` over WebGL canvas). |
 
 ---
 
@@ -94,34 +96,31 @@ Each deep module exposes a narrow, single-return-type public API and hides its i
   - Hides bcrypt hashing (cost 12), username normalization/validation (trimmed, 3–30 chars, no control or zero-width characters; case-sensitive), password validation (≥ 8 chars, ≤ 72 UTF-8 bytes so bcrypt never silently truncates), and duplicate-username conflict detection (pre-check plus Postgres `23505` → `ConflictError` for concurrent signups).
   - Public methods: `createUser(username, password): Promise<User>`, `authenticate(username, password): Promise<User>`, `findById(userId): Promise<User | null>`.
 - **`ProjectModel` (`server/models/projectModel.ts`)**
-  - Hides ownership/visibility SQL filtering (non-owners receive `NotFoundError` for private projects), starter version 1 creation (`source: 'blank'`), publish timestamps, Explore search/pagination, and remix orchestration.
-  - Public methods: `listOwned(userId): Promise<ProjectSummary[]>`, `create(userId, title): Promise<ProjectDetail>`, `getOwned(projectId, userId): Promise<ProjectDetail>`, `getViewable(projectId, viewerUserId): Promise<ProjectDetail>`, `update(projectId, userId, patch): Promise<ProjectDetail>`, `delete(projectId, userId): Promise<void>`, `listPublic(search, page): Promise<ExplorePage>`, `remix(sourceProjectId, versionId, remixerUserId): Promise<ProjectDetail>`.
+  - Hides ownership/visibility SQL filtering (non-owners receive `NotFoundError` for private projects), starter version 1 creation (`source: 'blank'`, optional custom `scadCode`), publish timestamps, Explore search/pagination, storage quota assertions, and SQL-side `remix()` cloning of images, CAD assets, and thumbnails.
+  - Public methods: `listOwned(userId): Promise<ProjectSummary[]>`, `create(userId, title, starterScadCode): Promise<ProjectDetail>`, `getOwned(projectId, userId): Promise<ProjectDetail>`, `getViewable(projectId, viewerUserId): Promise<ProjectDetail>`, `update(projectId, userId, patch): Promise<ProjectDetail>`, `delete(projectId, userId): Promise<void>`, `listPublicExplore(search, page): Promise<ExploreResponse>`, `remix(sourceProjectId, versionId, userId): Promise<ProjectDetail>`.
 - **`VersionModel` (`server/models/versionModel.ts`)**
-  - Hides immutable append-only versioning (`version_number = max + 1`), automatic `geometry` link derivation via `ScadParser`, verifying all referenced `image_id`s belong to the same project, restore copying, and thumbnail storage.
-  - Public methods: `listForProject(projectId): Promise<VersionSummary[]>`, `getById(projectId, versionId): Promise<VersionDetail>`, `getLatest(projectId): Promise<VersionDetail>`, `create(input): Promise<VersionDetail>`, `restore(projectId, versionId): Promise<VersionDetail>`, `saveThumbnail(projectId, versionId, pngBytes): Promise<void>`, `getThumbnail(versionId, viewerUserId): Promise<Buffer>`.
-- **`ImageModel` (`server/models/imageModel.ts`)**
-  - Hides `bytea` storage, derivation lineage (`derived_from_image_id`), project-scoped access checks, and remix image cloning.
-  - Public methods: `listForProject(projectId): Promise<ImageMeta[]>`, `create(input): Promise<ImageMeta>`, `getBinary(imageId, viewerUserId): Promise<ImageBinary>`, `getForProjectByIds(projectId, imageIds): Promise<ImageBinary[]>`.
+  - Hides immutable append-only versioning (`version_number = max + 1`), automatic `geometry` and `cad_assets` link derivation via `ScadParser`, verifying all referenced `image_id`s and `cad_asset_id`s belong to the same project, ancestor prompt walking (`getAncestorPrompts`), restore copying, and thumbnail storage.
+- **`ImageModel` (`server/models/imageModel.ts`) & `CadAssetModel` (`server/models/cadAssetModel.ts`)**
+  - Hide `bytea` storage, per-project & 250 MB user quota checks (`storageQuotas.ts`), image derivation lineage (`derived_from_image_id`), project-scoped access checks, and binary lookup.
 - **`CryptoService` (`server/services/cryptoService.ts`)**
   - Hides AES-256-GCM key derivation/validation (`ENCRYPTION_KEY`), random IV generation, auth tag handling, and base64 encoding.
-  - Public methods: `encrypt(plaintext): EncryptedSecret`, `decrypt(secret): string`.
 - **`ScadParser` (`server/services/scadParser.ts`)**
-  - Hides regex parsing of `img_<imageId>.png` references inside OpenSCAD code and safe ID rewriting during remixes or image edits.
-  - Public methods: `extractGeometryImageIds(scadCode): number[]`, `rewriteImageIds(scadCode, idMap): string`.
-- **`AiService` (`server/services/aiService.ts`)**
-  - Hides OpenAI-compatible `POST {baseUrl}/chat/completions` payload construction (system prompt, current SCAD code, available geometry image metadata, base64 reference image data URLs), timeout handling (`AI_TIMEOUT_MS`), and fenced `openscad` block extraction.
-  - Constructor accepts an optional `fetchFn` so tests can inject a deterministic HTTP double without mocking internals.
-  - Public methods: `generateScad(request): Promise<AiGenerationResult>`, `testConnection(config): Promise<AiTestResult>`.
+  - Hides comment-aware regex parsing and ID rewriting for both `img_<imageId>.png` and `cad_<cadAssetId>.(stl|svg|dxf|off)` references.
+- **`AiService` (`server/services/aiService.ts` facade)**
+  - Backed by `aiSecretRedaction.ts`, `aiPromptBuilder.ts`, `aiResponseParser.ts`, and `aiModelsParser.ts`, plus SSRF DNS-pinning via `urlSafety.ts` (`createPinnedSafeFetch`).
+  - Public methods: `generateScad(request): Promise<AiGenerateResult>`, `testConnection(config): Promise<AiTestResult>`, `listModels(config): Promise<AiModelOption[]>`.
 
 ### Frontend Deep Modules
 - **`HttpClient` (`client/src/api/httpClient.ts`)**
-  - Wraps `fetch()` with `credentials: 'include'`, JSON serialization, and uniform `ApiError(status, message)` throwing.
+  - Wraps `fetch()` with `credentials: 'include'`, `X-Requested-With: 3DPrintSmith`, JSON serialization, `fetchBytes`, `fetchStaticBytes` (same-origin static assets such as `/libraries/bosl2.zip`), and uniform `ApiError(status, message)` throwing.
 - **`OpenScadRenderer` (`client/src/lib/openScadRenderer.ts`)**
-  - Owns the Web Worker lifecycle, request cancellation/queuing, fetching `img_<id>.png` files referenced in the code, and returning compiled STL `ArrayBuffer` + stderr diagnostics.
+  - Owns Web Worker lifecycle (lazy spawn, idle termination after 30s, periodic worker recycling every 15 compiles, `cancelRender()`), asset prefetching (`img_<id>.png` and `cad_<id>.<ext>`), and returning compiled STL `ArrayBuffer` + stderr diagnostics.
+- **`cadConverter` (`client/src/lib/cadConverter.ts` facade)**
+  - Backed by `cadStlBinary.ts`, `cadOcctClient.ts`, `cadMeshLoader.ts`, and `cadTextValidation.ts` + lazy `occtImportWorker.ts` (terminated on settle). Supports 16 formats (`.step`/`.stp`/`.iges`/`.igs`/`.brep`, `.stl`/`.obj`/`.ply`/`.3mf`/`.glb`/`.gltf`/`.amf`/`.dae`, `.off`/`.svg`/`.dxf`/`.scad`).
 - **`ImageCanvasSession` (`client/src/lib/imageCanvasSession.ts`)**
-  - Owns non-destructive offscreen canvas editing (eraser brush strokes with undo stack, crop, brightness/contrast, invert, grayscale, flattening transparency to white, downscaling to ≤ 300 px for lithophanes or ≤ 1024 px for AI references) and PNG blob export.
-- **`LithophaneGenerator` (`client/src/lib/lithophaneGenerator.ts`)**
-  - Pure module turning `(imageId, pixelWidth, pixelHeight, LithophaneParams)` into valid OpenSCAD `surface()` code.
+  - Owns non-destructive offscreen canvas editing (eraser brush, BFS magic-wand `Bg Remove`, `Draw` brush, undo stack, crop, brightness/contrast, invert, grayscale, flattening transparency to white) and PNG blob export.
+- **`LithophaneGenerator` (`client/src/lib/lithophaneGenerator.ts`) & `curvedLithophane.ts`**
+  - Generate flat OpenSCAD `surface()` plates (`lithophaneGenerator.ts`) or watertight curved arc (`60°–240°`) / 360° cylinder binary STLs (`curvedLithophane.ts`).
 
 ---
 
@@ -132,10 +131,11 @@ Full column definitions live in [SPEC.md §4](file:///home/admin/Github/final/SP
 1. **Circular FK order:** `projects.remixed_from_version_id` → `versions(version_id)` is added via `ALTER TABLE` after both `projects` and `versions` exist in `001_init.sql`.
 2. **Immutable versions:** Versions are never edited in place. Restoring a past version creates a *new* version with `source = 'restore'` and `parent_version_id = restoredVersionId`.
 3. **Code is the single source of truth for geometry images:** Every version save extracts `img_<id>.png` references from `scad_code` via `ScadParser` and inserts `(version_id, image_id, 'geometry')` rows in `version_images`. All referenced images must belong to the same project.
-4. **Dual-role images & safe cascade delete:** `version_images` has `PRIMARY KEY (version_id, image_id, role)` so one image can be both `reference` and `geometry` on a version. `version_images.image_id` uses default `NO ACTION` (not `RESTRICT`) so deleting a project cascades cleanly while standalone image deletion is still blocked if referenced.
-5. **Private visibility secrecy:** Unauthorized viewers requesting a private project, its versions, or its images always receive `404 Not Found`.
-6. **JSON-only API except two asset GET routes:** Only `GET /api/images/:imageId` and `GET /api/versions/:versionId/thumbnail` return raw image bytes. Every other endpoint (including uploads and all error responses `{ "error": "..." }`) returns JSON.
-7. **Session storage:** `connect-pg-simple` uses the `session` table created in `001_init.sql`.
+4. **Dual-role images & safe cascade delete:** `version_images` has `PRIMARY KEY (version_id, image_id, role)` so one image can be both `reference` and `geometry` on a version. Both `version_images.image_id` and `version_cad_assets.cad_asset_id` use `DEFERRABLE INITIALLY DEFERRED` foreign keys (`004_defer_asset_fks.sql`) so deleting a project cascades cleanly regardless of PostgreSQL RI trigger OID order while standalone deletion of a referenced asset remains blocked.
+5. **Private visibility secrecy:** Unauthorized viewers requesting a private project, its versions, its images, or its CAD assets always receive `404 Not Found`.
+6. **JSON-only API except three binary GET routes:** Only `GET /api/images/:imageId`, `GET /api/versions/:versionId/thumbnail`, and `GET /api/cad-assets/:cadAssetId` (`application/octet-stream` + `attachment` + `nosniff`) return raw binary bytes. Every other endpoint (including uploads and all error responses `{ "error": "..." }`) returns JSON.
+7. **Session storage:** `connect-pg-simple` uses the `session` table created in `001_init.sql` (`createTableIfMissing: false`).
+8. **Migrations (`001`–`006`):** `001_init.sql` (base tables + `session` + circular FK), `002_indexes.sql` (lookup/Explore indexes), `003_cad_assets.sql` (`cad_assets`, `version_cad_assets`, `cad_import` source), `004_defer_asset_fks.sql` (deferred asset FKs), `005_ai_usage_tokens.sql` (`prompt_tokens`, `completion_tokens`, `idx_ai_requests_user_created`), `006_drop_duplicate_indexes.sql` (removes 3 duplicate B-tree indexes from `001_init.sql` covered by `002_indexes.sql`).
 
 ---
 
@@ -144,7 +144,7 @@ Full column definitions live in [SPEC.md §4](file:///home/admin/Github/final/SP
 ### Version Render & Thumbnail Capture (Browser)
 1. Editor loads active `VersionDetail` (`scadCode`) via `useProject(projectId)`.
 2. `useOpenScad` passes `scadCode` to `OpenScadRenderer`.
-3. `OpenScadRenderer` parses `img_<id>.png` filenames, fetches each via `/api/images/:id`, writes them into `openscad-wasm`'s virtual FS inside `openscadWorker.ts`, and compiles with `--enable=manifold`.
+3. `OpenScadRenderer` parses `img_<id>.png` and `cad_<id>.(stl|svg|dxf|off)` filenames, fetches each via `/api/images/:id` or `/api/cad-assets/:id`, mounts them (plus lazy offline `MCAD`, `BOSL2`, and `fonts` bundles when needed) into `@lofcz/openscad-wasm`'s virtual FS inside `openscadWorker.ts`, and compiles with `--backend=manifold --export-format=binstl`.
 4. Compiled STL bytes feed `ModelPreview` (three.js `STLLoader` + `@react-three/fiber`).
 5. On successful render for the project owner, `ModelPreview` snapshots the canvas to PNG and uploads via `versionsApi.uploadThumbnail()`.
 
@@ -191,7 +191,7 @@ interface ProjectSummary {        // GET /api/projects → { projects: ProjectSu
 }
 interface VersionSummary {        // GET /api/projects/:projectId/versions → { versions: VersionSummary[] } (newest first, no code)
   versionId: number; versionNumber: number; parentVersionId: number | null;
-  source: 'lithophane' | 'ai' | 'manual' | 'restore' | 'remix' | 'image_edit' | 'blank';
+  source: 'lithophane' | 'ai' | 'manual' | 'restore' | 'remix' | 'image_edit' | 'blank' | 'cad_import';
   prompt: string | null; hasThumbnail: boolean; createdAt: string;
 }
 interface VersionImageLink { imageId: number; role: 'geometry' | 'reference'; }
@@ -207,13 +207,13 @@ interface ProjectDetail {         // GET /api/projects/:projectId → { project:
 | Method & Path | Auth | Request | Response |
 |---|---|---|---|
 | `GET /api/projects` | logged in | — | `200 { projects }` |
-| `POST /api/projects` | logged in | `{ title }` (trimmed, 1–100 chars) | `201 { project: ProjectDetail }` with version 1 (`source: 'blank'`, starter code from SPEC §7) |
+| `POST /api/projects` | logged in | `{ title, scadCode? }` (`title` trimmed, 1–100 chars; optional `scadCode` ≤ 100 KB, no NUL/surrogates) | `201 { project: ProjectDetail }` with version 1 (`source: 'blank'`, starter code or validated `scadCode`) |
 | `GET /api/projects/:projectId` | owner, or anyone if public | — | `200 { project }`; private + non-owner → `404` |
 | `PATCH /api/projects/:projectId` | owner | any of `{ title, description, visibility }` | `200 { project }`; setting `public` sets `published_at` if null |
 | `DELETE /api/projects/:projectId` | owner | — | `200 { ok: true }` |
 | `GET /api/projects/:projectId/versions` | viewer | — | `200 { versions }` |
 | `GET /api/projects/:projectId/versions/:versionId` | viewer | — | `200 { version: VersionDetail }`; version not in project → `404` |
-| `POST /api/projects/:projectId/versions` | owner | `{ scadCode, source, prompt }` — `source` ∈ `manual`, `lithophane`, `image_edit`; `prompt` string or `null` | `201 { version: VersionDetail }` (`parent_version_id` = previous latest; geometry links derived from `img_<id>.png` in code) |
+| `POST /api/projects/:projectId/versions` | owner | `{ scadCode, source, prompt }` — `source` ∈ `manual`, `lithophane`, `image_edit`, `cad_import`; `prompt` string or `null` | `201 { version: VersionDetail }` (`parent_version_id` = previous latest; geometry & CAD links derived from code) |
 | `POST /api/projects/:projectId/versions/:versionId/restore` | owner | — | `201 { version }` (`source: 'restore'`, `parent_version_id` = restored version, same code) |
 
 Non-numeric or non-positive `:projectId` / `:versionId` → `404`. Unauthenticated writes → `401`. Non-owner writes on a public project → `404` (same as not found).
@@ -516,7 +516,7 @@ interface AiUsageSummary {
 
 ---
 
-## 14. API & Client Contracts — Overhangs, 3D Ruler, Starter Templates & Multi-Format Export (Milestone 9)
+## 14. API & Client Contracts — Overhangs, 3D Ruler, Quick Start & Multi-Format Export (Milestone 9)
 
 ### Optional Starter Code on Project Creation (`POST /api/projects`)
 - Request body: `{ title: string, scadCode?: string }` (backwards-compatible: omitting `scadCode` uses default `STARTER_SCAD_CODE`).
@@ -538,8 +538,8 @@ interface AiUsageSummary {
   - **`Overhangs`** toggle renders orange overhang overlay (`polygonOffset`, `NOOP_RAYCAST`, properly disposed) + status readout (`X% overhangs (>45°)` / `No steep overhangs`) + automatic amber pill when `floatingIslandCount > 0`.
   - **`Measure`** toggle (mutually exclusive with `Laser` and `Delete Object`) keeps orbit active (`< 4 px` click delta), lets users pick 2 surface points on the mesh, renders cyan pins + 3D dimension line (`NOOP_RAYCAST`, disposed cleanly), and displays Euclidean distance (`mm`) + `ΔX / ΔY / ΔZ` in `MeasureControls`.
   - **Multi-format export:** keeps primary **`Download STL`** button untouched and adds **`OBJ`** and **`GLB`** export buttons (or compact export selector) right alongside it.
-- `DashboardPage` + `StarterTemplates` + `AssetsPanel`:
-  - Renders 4 one-click starter template cards below `NewProjectForm`; `AssetsPanel` honors `?tab=cad` query parameter on initial project load.
+- `DashboardPage` + `QuickStartBar` + `AssetsPanel`:
+  - `DashboardPage` renders `NewProjectForm` and a compact `QuickStartBar` (`Import CAD / STL` opening `/projects/<id>?tab=cad`, `Photo Lithophane`, and `Browse Explore` — **no** Dashboard template cards). `starterTemplates.ts` remains tested in `client/src/lib/`; sample public projects are seeded into Explore via `npm run seed`. `AssetsPanel` honors `?tab=cad` on initial load.
 
 ---
 
@@ -553,7 +553,7 @@ Zero new database migrations or npm dependencies; builds strictly on existing Po
   - `generateCurvedLithophaneStl(luminanceGrid: Uint8Array, gridWidth: number, gridHeight: number, options: CurvedLithophaneOptions): ArrayBuffer` — generates watertight canonical binary STL (`84 + triCount * 50`, `<= 500000` tris, finite float32, `minZ === 0`) for freestanding `'arc'` (`60°–240°`, default `120°`) and `'cylinder'` (`360°` hollow lamp) lithophanes with optional top/bottom rims.
 - `meshExporter.ts`:
   - Expands `ExportFormat` to `'stl' | 'obj' | 'glb' | '3mf'`.
-  - `convertGeometryTo3mf(geometry: THREE.BufferGeometry): Uint8Array` builds a valid `.3mf` ZIP archive (`[Content_Types].xml`, `_rels/.rels`, `3D/3dmodel.model` with `unit="millimeter"`) using bundled `three/examples/jsm/libs/fflate.module.js`.
+  - STL, 3MF, and OBJ export Z-up grounded millimeter geometry (`convertGeometryTo3mf(geometry)` builds a `.3mf` ZIP with `[Content_Types].xml`, `_rels/.rels`, `3D/3dmodel.model` `unit="millimeter"` using `fflate`), while `convertGeometryToGlb(geometry)` rotates to glTF 2.0 mandatory Y-up.
 - `printabilityCheck.ts`:
   - Extends `PrintabilityAnalysis` with `openEdgeCount: number` and `isWatertight: boolean` (derived from quantized directed half-edge pairing across all finite triangles).
 - `scadParams.ts`:
@@ -571,3 +571,21 @@ Zero new database migrations or npm dependencies; builds strictly on existing Po
 - **3D Edit:** `Lay Flat`, `Drop to Bed`, `Resize (mm)`, `Drill Hole` (`M3`/`M4`/`M5`/custom click-on-mesh), and `Text Stamp` (`Emboss`/`Deboss`).
 - **Inspection & Export:** Real-time Z `Cross-Section` clipping-plane slider, quick camera views (`Top`/`Front`/`Side`/`Iso`), `.3MF` export, `Watertight` / `Open edges` badge, and live `Compiling… Xs [Cancel]` banner.
 - **Workshop UX:** `VersionDiffModal` (`Compare`) + `from vN` branch badge in `VersionTimeline`, Light/Dark theme toggle in `Navbar` (`[data-theme="dark"]` in `global.css`), keyboard shortcuts (`F`, `W`, `M`, `Ctrl+S`, `Esc`), and workspace-wide drag-and-drop file upload.
+
+---
+
+## 16. Milestone 11 & Production Hardening Contracts
+
+### Offline OpenSCAD Libraries & Fonts (`client/src/lib/scadLibraries.ts`, `client/src/workers/openscadWorker.ts`)
+- `detectRequiredScadLibraries(scadCode)` scans comment/string-masked code for `include`/`use <MCAD/...>` or `<BOSL2/...>` directives.
+- `openscadWorker.ts` lazily imports `@lofcz/openscad-wasm/mcad`, lazy-fetches `/libraries/bosl2.zip` (`client/public/libraries/bosl2.zip`: 56 BOSL2 `.scad` modules + BSD-2-Clause `LICENSE`, unpacked and path-traversal checked by `unpackBosl2Archive`), and lazily mounts `@lofcz/openscad-wasm/fonts` whenever `BOSL2` or `text(` (including `Text Stamp`) is detected.
+- `scadTransforms.ts` (`__ps_edit_<N>()`) hoists top-level `include`/`use` directives and Customizer parameters to file scope so repeated 3D edits work seamlessly with `BOSL2`/`MCAD` and Customizer sliders.
+
+### Inline Printability `Fix with AI` (`useViewportBridge.ts`, `ModelPreview.tsx`, `ModelPreviewToolbar.tsx`)
+- `AiFixRequest` (`'compileError' | 'openEdges' | 'floatingParts'`) extends 1-click **`Fix with AI`** from OpenSCAD compile errors to `Open edges (N)` and `Floating part(s)` warnings in `ModelPreviewToolbar` for project owners, generating targeted Manifold/connectivity repair prompts.
+
+### Production Security, Quotas & Accessibility
+- **Migrations `006_drop_duplicate_indexes.sql`:** Drops redundant indexes from `001_init.sql` superseded by `002_indexes.sql`.
+- **SSRF & Rate Limiting:** `urlSafety.ts` blocks private/loopback/link-local/metadata IPv4/IPv6 CIDRs, performs DNS validation, and pins resolved IPs in `createPinnedSafeFetch` (controlled in dev/prod by `ALLOW_LOCAL_AI_URLS`). `rateLimit.ts` protects `/api/auth/signup`, `/api/auth/login`, write/upload/remix endpoints, and AI endpoints.
+- **CSRF & Hosting:** `csrfGuard` (`Sec-Fetch-Site` + `Origin`/`APP_ORIGIN` + simple-form header check) guards state-changing `/api` routes; `aiModelsCsrfGuard` protects `GET /api/settings/ai/models`. In `NODE_ENV=production`, `server/index.ts` enforces a ≥ 32-char non-placeholder `SESSION_SECRET`, sets `TRUST_PROXY`, serves `dist/` with `'wasm-unsafe-eval'` SPA CSP, returns `Cache-Control: no-store` on `/api/*` and private binary assets, and shuts down gracefully on `SIGTERM`/`SIGINT`.
+- **Accessibility:** WCAG 2.1 AA contrast across Light & Dark themes, `useModalFocusTrap` across modals (`ImageEditor`, `LithophaneForm`, `VersionDiffModal`), and full keyboard/ARIA support.

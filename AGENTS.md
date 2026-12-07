@@ -1,4 +1,4 @@
-# PrintSmith — Agent & Coding Standards (`AGENTS.md`)
+# 3DPrintSmith — Agent & Coding Standards (`AGENTS.md`)
 
 > Read this file and `ARCHITECTURE.md` before writing code. For full product requirements and locked decisions, see `SPEC.md`. Do not modify `PROPOSAL.md` (approved course record).
 
@@ -14,10 +14,13 @@ Every change must pass these commands from the repo root:
 | `npm run migrate` | Create `printsmith` DB if missing, apply pending `server/migrations/*.sql` |
 | `npm run client-dev` | Start Vite dev server on `:5173` (proxies `/api` → `:3000`) |
 | `npm run server-dev` | Start Express API via `tsx watch --env-file=.env server/index.ts` on `:3000` |
+| `npm run start` | Run production Express API + static `dist/` SPA (`NODE_ENV=production`) |
+| `npm run seed` | Optional: seed the `demo` user and 3 sample public projects |
 | `npm run typecheck` | Run `tsc --noEmit` (`strict: true`) — must pass with 0 errors |
-| `npm run lint` | Run `eslint client server` — must pass with 0 errors |
-| `npm test` | Run `tsx --test server/tests/` against a test database — must pass 100% |
-| `npm run seed` | Optional: seed the `demo` user and sample public projects |
+| `npm run lint` | Run `eslint --no-error-on-unmatched-pattern client server` — must pass with 0 errors |
+| `npm run build` | Build production Vite SPA into `dist/` |
+| `npm test` | Run `tsx --test --test-concurrency=1 server/tests/*.test.ts` (345 tests / 93 suites across 31 test files) |
+| `npm run test:e2e` | Run 11-journey Playwright Chromium E2E suite (`server/e2e/smoke.ts`) against `TEST_DATABASE_URL` |
 
 **Rubric constraint:** No Docker. PostgreSQL is the only non-npm dependency. The four commands `npm install`, `npm run migrate`, `npm run client-dev`, and `npm run server-dev` must work cleanly from a fresh zip extraction.
 
@@ -30,7 +33,8 @@ Every change must pass these commands from the repo root:
 - **Parameterized SQL only** (`$1, $2, ...`) — never interpolate user input into SQL strings.
 - **Never expose API keys:** `user_ai_settings` keys are encrypted at rest (AES-256-GCM via `CryptoService`), decrypted only inside an active LLM request, never logged, and never returned in API responses (only `hasKey` and `keyLast4`).
 - **Private projects return `404` (never `403`)** to non-owners so existence is not leaked.
-- **Every query** touching projects, versions, or images must enforce ownership or `visibility = 'public'`.
+- **Every query** touching projects, versions, images, or CAD assets must enforce ownership or `visibility = 'public'`.
+- **SSRF, CSRF, rate limits & quotas:** Outbound AI HTTP calls validate URLs and pin DNS IPv4/IPv6 addresses via `server/services/urlSafety.ts` (`createPinnedSafeFetch`); mutating `/api` routes enforce `csrfGuard` (`aiModelsCsrfGuard` on `GET /api/settings/ai/models`); auth, write, and AI routes use sliding-window `RateLimiter`; `storageQuotas.ts` enforces per-user/project count and 250 MB `bytea` limits; `/api/*` and production private binary assets return `Cache-Control: no-store`.
 
 ---
 
@@ -43,7 +47,7 @@ Every change must pass these commands from the repo root:
   - Use `| null` return types **only** when absence is a normal, expected lookup outcome (e.g., `findByUsername`, `getAiSettings` when unconfigured).
 - **Deep modules & OOP:**
   - Model stateful or cohesive subsystems as classes or deep modules with narrow public methods that hide SQL, crypto, OpenSCAD parsing, HTTP, canvas, or worker internals.
-  - Export **only** what other files actually import. Group private helpers above public exports.
+  - Export **only** what other files actually import. Group private helpers above public exports. Treat ~250–300 lines as a soft review flag on non-page modules and split proactively when mixing distinct responsibilities.
 - **Procedural clarity over terse/clever syntax:**
   - Use plain `for...of` loops (with `.entries()` when an index is needed, rather than C-style `for (let i = 0; ...)`).
   - Always use `{ }` curly braces on every `if` statement (enforced by ESLint `curly`).
@@ -66,12 +70,12 @@ Every change must pass these commands from the repo root:
 
 ## 4. Architecture Guardrails
 
-- **Backend (Layered API MVC):** `routes/` → `controllers/` → `models/` & `services/`.
+- **Backend (Layered API MVC):** `routes/` → `controllers/` → `models/` & `services/` (plus `middleware/`, `sessionHelpers.ts`, `models/storageQuotas.ts`, `models/textValidation.ts`).
   - Routes contain only URL wiring and middleware.
   - Controllers contain only HTTP input parsing, delegating to models/services, and writing status + JSON responses (never raw SQL).
-  - Models own SQL queries and DB integrity rules (`version_number`, `geometry` derivation, remix image copying).
-  - Services own non-DB or external logic (`CryptoService`, `AiService`, `ScadParser`).
-  - Only `GET /api/images/:imageId` and `GET /api/versions/:versionId/thumbnail` return raw image bytes. Every other endpoint (including image uploads and all error responses) returns JSON.
+  - Models own SQL queries and DB integrity rules (`version_number`, `geometry`/CAD link derivation, SQL-side remix cloning, storage quotas).
+  - Services own non-DB or external logic (`CryptoService`, `AiService` + submodules, `ScadParser`, `urlSafety`, `cadValidation`, `imageHeader`).
+  - Only `GET /api/images/:imageId`, `GET /api/versions/:versionId/thumbnail`, and `GET /api/cad-assets/:cadAssetId` (`application/octet-stream` + `attachment` + `nosniff`) return raw binary bytes. Every other endpoint (including uploads and all error responses) returns JSON.
 - **Frontend (Layered MVVM-style):** strictly one-way imports:
   `client/src/api/` & `client/src/lib/` → `client/src/contexts/` & `client/src/hooks/` → `client/src/components/` → `client/src/pages/`.
   - Files in `api/` and `lib/` must have **zero React imports**.
@@ -100,11 +104,15 @@ Every change must pass these commands from the repo root:
 6. **Large LLM payloads:** Downscale reference images on the client to ≤ 1024 px on the long side before upload; downscale lithophane images to ≤ 300 px grayscale with transparency flattened to white.
 7. **Node.js 26 HTTP abort listener (`req.on('close')` vs `res.on('close')`):** In Node 26, `req.on('close')` fires as soon as `express.json()` finishes reading the request body, prematurely aborting active requests. Wire client-disconnect cancellation to `res.on('close', () => { if (!res.writableEnded) { abortController.abort(); } })` and remove the listener with `res.off('close', onClose)` in `finally`.
 8. **ESLint `no-unsafe-finally`:** Never put `return` inside `finally` blocks; guard state cleanup with a positive condition (`if (projectIdRef.current === targetProjectId) { ... }`).
-9. **`ProjectPage.tsx` line ceiling:** `ProjectPage.tsx` is at the 100-line ceiling. Extract helpers or subcomponents into `client/src/components/` rather than growing `ProjectPage.tsx` past 100 lines.
+9. **`ProjectPage.tsx` line ceiling:** `ProjectPage.tsx` is at 99 lines (100-line ceiling). Extract helpers or subcomponents into `client/src/components/` or `client/src/hooks/` rather than growing `ProjectPage.tsx` past 100 lines.
 10. **No `backdrop-filter` over the WebGL canvas:** `backdrop-filter: blur(...)` on modals layered over the continuously rendering R3F WebGL canvas freezes software-composited browsers (7–10 s per interaction). Use a plain translucent `--modal-backdrop` color instead.
 11. **R3F `<Canvas>` inside flex viewports:** Placing `@react-three/fiber` `<Canvas>` directly inside a flex container that only sets `min-height` collapses the canvas to its 150 px intrinsic height and can widen CSS Grid tracks on resize. Wrap `<Canvas>` in a `position: absolute; inset: 0` container inside the `position: relative` viewport.
 12. **`occt-import-js` Vite bundling (verified in Milestone 7 spike & E2E):** Keep `include: ['occt-import-js']` in `vite.config.ts` `optimizeDeps` (and do **NOT** add it to `exclude`) — unlike ESM `@lofcz/openscad-wasm`, `occt-import-js` is CJS/UMD and needs Vite dev pre-bundling at startup so the first `.step`/`.iges`/`.brep` upload on a cold `.vite` cache never triggers an HMR full-page reload. Load its WASM via `import occtWasmUrl from 'occt-import-js/dist/occt-import-js.wasm?url'` + `locateFile` inside a lazy ES Web Worker (`client/src/workers/occtImportWorker.ts`), and note `mesh.attributes.position.array` / `index.array` are plain JS `Array<number>`s.
 13. **Three.js `DOMParser` loaders & `ArrayBuffer` strict types:** `ThreeMFLoader`, `AMFLoader`, and `ColladaLoader` call `new DOMParser()` and must run on the main thread (not in Web Workers). Copy `DataView` / `Uint8Array` views into a fresh `Uint8Array(byteLength).buffer` when passing to `STLLoader.parse` under strict TS (`ArrayBuffer | SharedArrayBuffer`).
+14. **Vite proxy `Sec-Fetch-Site: same-origin` CSRF handling (`server/middleware/csrfGuard.ts`):** In dev, Vite proxies `/api` from `:5173` to `:3000`, so `Origin` is `:5173` while `Host` is `:3000`. `csrfGuard` trusts `Sec-Fetch-Site: same-origin` when `APP_ORIGIN` is unset and validates `Origin`/`Referer` strictly against `APP_ORIGIN` in production; `aiModelsCsrfGuard` blocks cross-origin/navigation requests on `GET /api/settings/ai/models`.
+15. **`stripOpenScadDynamicAssetGlob()` in `vite.config.ts`:** `@lofcz/openscad-wasm/openscad.js` has a `new URL(\`./\${path}\`, import.meta.url).href` fallback that triggers Vite's asset glob over the entire package. Keep `stripOpenScadDynamicAssetGlob()` in both root `plugins` and `worker.plugins` so Vite does not emit duplicate 8 MB font/asset chunks.
+16. **`BOSL2` / `MCAD` directive hoisting & fonts:** `scadTransforms.ts` (`__ps_edit_<N>()`) must hoist top-level `include`/`use` directives and Customizer parameters to file scope so nested 3D edits never trap library includes inside a module. `openscadWorker.ts` lazily mounts `@lofcz/openscad-wasm/fonts` whenever `BOSL2` or `text(` (including `Text Stamp`) is detected, alongside lazy `@lofcz/openscad-wasm/mcad` and `/libraries/bosl2.zip` (`fetchStaticBytes`).
+17. **`pg.Pool` `'error'` listener & graceful shutdown:** Attach `pool.on('error', ...)` (`server/db.ts`) with `connectionTimeoutMillis`, `idleTimeoutMillis`, and `statement_timeout` so idle backend disconnects never crash Node; close session pruning and DB pools cleanly on `SIGTERM`/`SIGINT` via `createManagedApp().close()`.
 
 ---
 

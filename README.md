@@ -12,12 +12,12 @@ Going from an idea to a printable file today usually means learning CAD software
 
 What you can do with 3DPrintSmith:
 
-- **One-click Starter Templates** — jump straight into parametric *Phone Stand*, *Snap-Fit Box*, or *Keychain Tag* projects with live parameter sliders, or open directly to the 16-format *Import CAD / STL* importer.
-- **Photo → lithophane without AI** — upload a photo, clean it up in a non-destructive 2D image editor (Magic-Wand background removal, Black/White Draw brush, Eraser, Crop, Brightness/Contrast, Grayscale, Invert), and generate OpenSCAD `surface()` lithophane code instantly. No API key needed.
-- **Sketch, text, or 3D Laser Pointer → OpenSCAD via AI** — describe a part, attach a sketch, or paint directly on the 3D model with the multi-color **3D Laser Pointer** (`Red`, `Green`, `Blue`, `Yellow`) to send an annotated viewport snapshot and exact millimeter coordinates to any OpenAI-compatible LLM.
-- **In-browser 3D preview, quick edits, printability & export** — OpenSCAD compiles client-side in a Web Worker via `@lofcz/openscad-wasm`, with **Customize** parameter sliders, **Quick 3D Edit** tools (Rotate, Mirror, Scale, **Plane Cut**, **Delete Object**), **Overhangs (`>45°`)** & **Floating part** checks, a **3D Ruler (`Measure`)**, volume/PLA weight stats, and 1-click **STL / OBJ / GLB** downloads.
+- **Quick-start workflows** — jump straight into **Import CAD / STL** (16 formats), **Photo Lithophane**, or **Browse Explore** from the dashboard Quick Start bar, or create a new blank project in one click.
+- **Photo → lithophane without AI** — upload a photo, clean it up in a non-destructive 2D image editor (Magic-Wand **Bg Remove**, Black/White **Draw** brush, Eraser, Crop, Brightness/Contrast, Grayscale, Invert), and generate **Flat Plate**, **Curved Arc (`60°–240°`)**, or **360° Cylinder** lithophanes with **Backlit** preview mode. No API key needed.
+- **Sketch, text, or 3D Laser Pointer → OpenSCAD via AI** — describe a part, attach a sketch, or paint directly on the 3D model with the multi-color **3D Laser Pointer** (`Red`, `Green`, `Blue`, `Yellow`) to send an annotated viewport snapshot and exact millimeter coordinates to any OpenAI-compatible LLM (with offline `BOSL2` & `MCAD` library support).
+- **In-browser 3D preview, editing, printability & multi-format export** — OpenSCAD compiles client-side in a Web Worker via `@lofcz/openscad-wasm` (with **MCAD**, **BOSL2**, bundled fonts, and a live **Compile Timer + Cancel / Recompile**), paired with a **Full OpenSCAD Customizer** (`number`, `string`, `boolean`, `enum`), **Quick `3D Edit`** tools (`Rotate 90°`, `Mirror`, `Scale`, `Plane Cut`, `Delete Object`, `Lay Flat`, `Drop to Bed`, `Resize (mm)`, `Drill Hole` `M3`/`M4`/`M5`, `Text Stamp` emboss/deboss), **Watertight / Open Edges**, **Overhangs (`>45°`)**, and **Floating part** checks (with inline **`Fix with AI`** buttons), **Z Cross-Section (`Section`)**, **Camera Snap Views** (`Top`/`Front`/`Side`/`Iso`), **3D Ruler (`Measure`)**, volume/PLA weight stats, and 1-click **STL / 3MF / OBJ / GLB** downloads.
 - **Multi-format CAD upload & 1-click STL conversion** — upload 16 CAD, 3D mesh, 2D vector, and OpenSCAD formats (`.step`/`.stp`, `.iges`/`.igs`, `.brep`, `.stl`, `.obj`, `.ply`, `.3mf`, `.glb`/`.gltf`, `.amf`, `.dae`, `.off`, `.svg`, `.dxf`, `.scad`), convert to normalized binary `.stl` in one click in the browser, or import into OpenSCAD for AI-assisted CSG modifications.
-- **Non-destructive version timeline & Explore / Remix** — every change is saved as an immutable version you can browse or restore; publish projects to the Explore gallery and remix anyone's public project into your own account (with origin attribution).
+- **Non-destructive version timeline, Diff & Explore / Remix** — every change is saved as an immutable version you can inspect, **Compare** side-by-side (`VersionDiffModal`), or restore; publish projects to the Explore gallery and remix anyone's public project into your own account (with origin attribution).
 
 ---
 
@@ -25,17 +25,18 @@ What you can do with 3DPrintSmith:
 
 **Accounts & projects**
 
-- Sign up, log in, log out (bcrypt-hashed passwords, Postgres-backed session cookies)
-- Projects dashboard: create and delete projects, plus **4 one-click Starter Templates** (*Phone Stand*, *Snap-Fit Box*, and *Keychain Tag* with interactive parameter sliders, plus *Import CAD / STL* opening directly to the **CAD Files** tab)
+- Sign up, log in, log out (bcrypt-hashed passwords, Postgres-backed session cookies, sliding-window auth/write/AI rate limits, CSRF protection)
+- Projects dashboard: create and delete projects, plus the **Quick Start Bar** (*Import CAD / STL* opening directly to the **CAD Files** tab, *Photo Lithophane*, and *Browse Explore*)
 - Project header: rename, edit the project description, and toggle private/public visibility
 - Private projects return `404` (never `403`) to non-owners, so existence is never leaked
 
 **Geometry & editing**
 
-- Photo → lithophane/heightmap generated as OpenSCAD `surface()` code — no AI needed
+- Photo → lithophane/heightmap generated without AI: **Flat Plate** (OpenSCAD `surface()` code) plus **Curved Arc (`60°–240°`)** and **360° Cylinder** watertight binary STL meshes
 - Lightweight, non-destructive 2D image editor: Magic-Wand **Bg Remove** (tolerance slider) and **Draw** brush (black/white swatches) alongside Eraser, Undo, Crop, Brightness/Contrast, Grayscale, and Invert
-- Manual OpenSCAD code editor (CodeMirror) with syntax-preserving text editing and **Customize Parameter Sliders** (`Customize (N)` in the code panel) with live 3D preview for any top-level OpenSCAD variable (`[min:max]` hints supported)
-- **Quick 3D Edit Tools** (`3D Edit` toolbar): Rotate 90° (`X`/`Y`/`Z`), Mirror (`X`/`Y`/`Z`), Scale, **Plane Cut** (with live translucent Z cutting plane), and connected-island **Delete Object** (hover-highlight and remove individual disconnected solids)
+- Manual OpenSCAD code editor (CodeMirror, `Ctrl+S` save shortcut) with **Full OpenSCAD Customizer** (`number`, `string`, `boolean`, and `enum` controls + `Reset defaults` — also unlocked on public projects for "Customize & Download")
+- **Offline OpenSCAD Standard Libraries:** pre-installed **MCAD** (`@lofcz/openscad-wasm/mcad`), **BOSL2** (56 modules in `/libraries/bosl2.zip` + BSD-2-Clause `LICENSE`), and bundled fonts (`@lofcz/openscad-wasm/fonts` for `text()`) loaded lazily in the worker
+- **Quick `3D Edit` Tools:** Rotate 90° (`X`/`Y`/`Z`), Mirror (`X`/`Y`/`Z`), Scale, **Plane Cut** (with live translucent Z cutting plane), connected-island **Delete Object**, **Lay Flat** (click any face to orient onto the bed), **Drop to Bed**, **Resize (mm)**, **Drill Hole** (`M3`/`M4`/`M5`/custom click-on-mesh), and **Text Stamp** (`Emboss`/`Deboss`) — all hoisting top-level `include`/`use` directives and Customizer parameters
 - Image derivation lineage: edits of an image are tracked via `derived_from_image_id`
 
 **Multi-format CAD upload & STL conversion (16 supported formats)**
@@ -51,25 +52,24 @@ What you can do with 3DPrintSmith:
 - Text prompt and/or sketch image → OpenSCAD code; reference and geometry image attachment roles
 - **Multi-Color 3D Laser Pointer (`Red`, `Green`, `Blue`, `Yellow`):** Paint directly on the 3D model to send both an annotated 3D viewport snapshot and exact raycasted native OpenSCAD millimeter coordinates per color — plus an optional **Include current 3D view** toggle and branch-aware ancestor prompt history (skipping rolled-back versions)
 - **AI-assisted CAD modifications:** Attach uploaded `cad_<id>.<ext>` assets (alongside exact millimeter bounding boxes, `sizeX × sizeY × sizeZ`, and triangle counts) so the AI can perform Manifold CSG edits around existing CAD geometry via `import("cad_<id>.<ext>")`
-- Per-user AI settings: base URL, model, and API key (encrypted at rest, never sent to the client), with **Gemini (Free Key)**, **Venice AI**, and **Local Strata** quick-fill presets
+- Per-user AI settings: base URL, model, and API key (encrypted at rest, never sent to the client), with **Gemini (Free Key)**, **Venice AI**, and **Local Strata** quick-fill presets (and compatible with any OpenAI-compatible endpoint such as Ollama)
 - Live **Load Available Models** picker (`GET /api/settings/ai/models` with automatic **`Vision`** badges), Test Connection button, request/token logging (`ai_requests` table), and **Usage & Token History** card (`GET /api/settings/ai/usage`)
 
-**3D preview, printability & export**
+**3D preview, printability, export & workshop UX**
 
-- In-browser STL compilation with `@lofcz/openscad-wasm` in a Web Worker (Manifold backend)
-- Interactive Three.js preview (`@react-three/fiber` + `@react-three/drei`) with `Wireframe` and `Reset View` controls, millimeter bounding-box readout (with a 220×220 mm build-plate warning), and **Multi-Format 3D Export** (1-click **STL**, **OBJ**, and **GLB** downloads)
-- **Printability & Measurement Tools:** Volume (`cm³`), estimated PLA weight (`g`), triangle count, **Overhangs (`>45°`)** orange face highlighter, automatic **Floating part** warning, and **3D Ruler (`Measure`)** point-to-point millimeter distance + `ΔX / ΔY / ΔZ` tool
-- 1-click Copy Code in the CodeMirror editor, and 1-click "Fix with AI" on OpenSCAD compile errors
-- Automatic version thumbnails captured from the 3D canvas
+- In-browser STL compilation with `@lofcz/openscad-wasm` in a Web Worker (Manifold backend) with live **Compile Timer + Cancel + Recompile**
+- Interactive Three.js preview (`@react-three/fiber` + `@react-three/drei`) with **Camera Snap Views** (`Top`/`Front`/`Side`/`Iso`), **Z Cross-Section (`Section`)** clipping slider, **Backlit** lithophane preview mode, `Wireframe` (`W`), `Reset View` (`F`), millimeter bounding-box readout (with a 220×220 mm build-plate warning), and **Multi-Format 3D Export** (**STL**, **3MF**, **OBJ**, and **GLB**)
+- **Printability & Measurement Tools:** Volume (`cm³`), estimated PLA weight (`g`), triangle count, **Watertight / Open Edges** topology badge, **Overhangs (`>45°`)** orange face highlighter, automatic **Floating part** warning — plus inline **`Fix with AI`** buttons on `Open edges` and `Floating parts` warnings alongside compile-error `Fix with AI` — and **3D Ruler (`Measure`, `M`)** point-to-point millimeter distance + `ΔX / ΔY / ΔZ` tool
+- **Workshop Polish & Accessibility:** **Dark / Light Theme** toggle in the navbar, **Version Code Diff (`Compare`)** modal and `from vN` branch badge, workspace-wide file drag-and-drop, keyboard shortcuts (`F`, `W`, `M`, `Ctrl+S`, `Esc`), 1-click Copy Code, automatic version thumbnails, and WCAG 2.1 AA contrast & modal focus trapping
 
 **Versioning & sharing**
 
-- Version timeline per project (view any version, restore as a new version)
-- Explore gallery with search and pagination over public projects
-- Public read-only project view, publish/unpublish toggle
+- Version timeline per project (view any version, **Compare** code against latest, restore as a new version)
+- Explore gallery with search and pagination over public projects (`npm run seed` adds 3 sample public projects)
+- Public read-only project view (with live **Customize & Download** support), publish/unpublish toggle
 - Remix copies a public project into your account, rewrites `img_<id>.png` and `cad_<id>.<ext>` references (cloning both images and CAD assets), and tracks origin — with graceful "Remixed from a deleted project" attribution when the original is unpublished/deleted
 
-**Out of scope (stretch ideas, intentionally not implemented):** likes/favorites, side-by-side version diff, AI mesh generation (e.g. Meshy) for organic shapes, curved/cylindrical lithophanes, automatic compile-error retry loop (1-click manual "Fix with AI" is implemented).
+**Out of scope (intentionally not implemented):** likes/favorites, generative AI organic mesh synthesis (e.g. Meshy), automatic unprompted compile-error retry loop (1-click manual **`Fix with AI`** for compile errors, open edges, and floating parts is implemented).
 
 ---
 
@@ -78,23 +78,22 @@ What you can do with 3DPrintSmith:
 **Frontend — React SPA (Vite, TypeScript, strict mode)**
 
 - React 18 + React Router 6 + Vite 6
-- Three.js + `@react-three/fiber` / `@react-three/drei` for 3D preview, canvas thumbnail capture, raycasted 3D Laser Pointer / 3D Ruler / Delete Object picking, and in-browser mesh conversion & multi-format export (`STLLoader`/`STLExporter`, `OBJLoader`/`OBJExporter`, `GLTFLoader`/`GLTFExporter`, `PLYLoader`, `3MFLoader`, `AMFLoader`, `ColladaLoader`)
+- Three.js + `@react-three/fiber` / `@react-three/drei` for 3D preview, canvas thumbnail capture, raycasted 3D Laser Pointer / 3D Ruler / Lay Flat / Drill Hole / Delete Object picking, and in-browser mesh conversion & multi-format export (`STLLoader`/`STLExporter`, `OBJLoader`/`OBJExporter`, `GLTFLoader`/`GLTFExporter`, `PLYLoader`, `3MFLoader`, `AMFLoader`, `ColladaLoader`, plus `fflate` for `.3mf` & `bosl2.zip`)
 - CodeMirror (`@uiw/react-codemirror`) for the OpenSCAD editor
-- `@lofcz/openscad-wasm` runs in a dedicated Web Worker (`client/src/workers/openscadWorker.ts`) so the UI never freezes and no native OpenSCAD binary is needed
-- `occt-import-js` (OpenCASCADE WASM) runs lazily in a dedicated Web Worker (`client/src/workers/occtImportWorker.ts`) to tessellate B-Rep CAD files (`.step`/`.stp`, `.iges`/`.igs`, `.brep`) into binary STL in the browser
-- Layered MVVM-style structure: `api/` & `lib/` (zero React; includes `cadConverter.ts`, `openScadRenderer.ts`, `printabilityCheck.ts`, `meshExporter.ts`, `meshIslands.ts`, `stlPrintStats.ts`, `scadParams.ts`, `scadTransforms.ts`, `laserUtils.ts`, and `starterTemplates.ts`) → `contexts/` & `hooks/` → `components/` → `pages/`
+- `@lofcz/openscad-wasm` runs in a dedicated Web Worker (`client/src/workers/openscadWorker.ts`) with lazy offline `MCAD`, `BOSL2` (`/libraries/bosl2.zip`), and `fonts` mounting, plus idle termination & periodic recycling
+- `occt-import-js` (OpenCASCADE WASM) runs lazily in a dedicated Web Worker (`client/src/workers/occtImportWorker.ts`, terminated on settle) to tessellate B-Rep CAD files (`.step`/`.stp`, `.iges`/`.igs`, `.brep`) into binary STL in the browser
+- Layered MVVM-style structure: `api/` & `lib/` (zero React; includes `cadConverter.ts` facade + submodules, `openScadRenderer.ts`, `scadLibraries.ts`, `printabilityCheck.ts`, `meshExporter.ts`, `meshIslands.ts`, `stlPrintStats.ts`, `scadParams.ts`, `scadTransforms.ts`, `curvedLithophane.ts`, `lithophaneGenerator.ts`, `lineDiff.ts`, and `laserUtils.ts`) → `contexts/` & `hooks/` → `components/` → `pages/`
 
 **Backend — Express JSON API (TypeScript, layered MVC)**
 
-- `routes/` → `controllers/` → `models/` & `services/`; models own parameterized SQL, services own crypto/AI/SCAD logic
-- PostgreSQL via raw `pg` pool — no ORM; all app state (users, projects, immutable versions, image lineage, remix relationships, encrypted AI settings, AI request logs) lives in Postgres
-- `express-session` + `connect-pg-simple` for server-side sessions; `bcrypt` for password hashing
-- AES-256-GCM encryption of per-user AI API keys (`CryptoService`), decrypted only inside an active LLM request
-- All LLM requests originate server-side, so user API keys never reach the browser
+- `routes/` → `controllers/` → `models/` & `services/`; models own parameterized SQL + `storageQuotas.ts` (250 MB per-user `bytea` quota) + `textValidation.ts`; services own crypto, SSRF DNS-pinning (`urlSafety.ts`), `AiService` facade (+ submodules), `ScadParser`, `imageHeader`, and `cadValidation`
+- PostgreSQL via raw `pg` pool (`server/db.ts` with connection/idle/statement timeouts and `'error'` listener) — no ORM; all app state lives in Postgres
+- `express-session` + `connect-pg-simple` for server-side sessions; `bcrypt` for password hashing; Fetch Metadata + Origin `csrfGuard`; sliding-window `RateLimiter`
+- AES-256-GCM encryption of per-user AI API keys (`CryptoService`), decrypted only inside an active LLM request; all LLM requests originate server-side via SSRF-checked `createPinnedSafeFetch`
 
-**CAD asset endpoints & binary asset exception:** CAD assets are managed via `GET /api/projects/:projectId/cad-assets`, `POST /api/projects/:projectId/cad-assets`, and `GET /api/cad-assets/:cadAssetId`. The API is JSON-only except for three raw-byte GET routes — `GET /api/images/:imageId` (stored image bytes), `GET /api/versions/:versionId/thumbnail` (version thumbnail PNGs), and `GET /api/cad-assets/:cadAssetId` (stored CAD asset bytes served with `Content-Type: application/octet-stream`, `Content-Disposition: attachment`, and `X-Content-Type-Options: nosniff`). Every other endpoint, including uploads and all error responses, returns JSON.
+**CAD asset endpoints & binary asset exception:** CAD assets are managed via `GET /api/projects/:projectId/cad-assets`, `POST /api/projects/:projectId/cad-assets`, and `GET /api/cad-assets/:cadAssetId`. The API is JSON-only except for three raw-byte GET routes — `GET /api/images/:imageId`, `GET /api/versions/:versionId/thumbnail`, and `GET /api/cad-assets/:cadAssetId` (`Content-Type: application/octet-stream`, `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`). Every other endpoint, including uploads and all error responses, returns JSON.
 
-**Database schema** (`server/migrations/001_init.sql`–`005_ai_usage_tokens.sql`): `users`, `user_ai_settings`, `projects`, `versions` (self-referencing `parent_version_id` tree, including `cad_import` source), `images` (with `derived_from_image_id`), `version_images` (PK `(version_id, image_id, role)` so one image can be both `reference` and `geometry`), `cad_assets`, `version_cad_assets` (with deferred asset FKs for safe project cascades), plus the `session` table and `ai_requests` log (with `prompt_tokens` / `completion_tokens` accounting).
+**Database schema** (`server/migrations/001_init.sql`–`006_drop_duplicate_indexes.sql`): `users`, `user_ai_settings`, `projects`, `versions` (self-referencing `parent_version_id` tree, including `cad_import` source), `images` (with `derived_from_image_id`), `version_images` (PK `(version_id, image_id, role)`), `cad_assets`, `version_cad_assets` (with deferred asset FKs in `004_defer_asset_fks.sql`), plus the `session` table and `ai_requests` log (with `prompt_tokens` / `completion_tokens` in `005_ai_usage_tokens.sql` and redundant index cleanup in `006_drop_duplicate_indexes.sql`).
 
 ---
 
@@ -166,6 +165,23 @@ npm run client-dev    # Vite dev server on http://localhost:5173
 
 Open **http://localhost:5173** and sign up (or log in as `demo`). The Vite dev server proxies `/api` requests to the Express server on port 3000.
 
+### Hosting / Production Notes
+
+For deploying behind HTTPS / a reverse proxy (optional — not needed for local grading):
+
+1. Build the production SPA and start the standalone Express server (which serves `dist/` with a WASM-aware CSP `'wasm-unsafe-eval'` and `Cache-Control: no-store` on `/api/*` and private assets):
+   ```bash
+   npm run build
+   npm start       # runs NODE_ENV=production tsx --env-file-if-exists=.env server/index.ts
+   ```
+2. Set production environment variables in `.env` (see `.env.example`):
+   - `NODE_ENV=production`
+   - `SESSION_SECRET` — **required ≥ 32 characters** and not the example placeholder
+   - `TRUST_PROXY=1` — reverse-proxy hop count so secure cookies and IP rate limits see client IPs
+   - `ALLOW_LOCAL_AI_URLS=false` — blocks `localhost` / `127.0.0.1` / `[::1]` AI endpoints (defaults to blocked when `NODE_ENV=production`)
+   - `APP_ORIGIN=https://your-domain.example` — canonical public origin for CSRF `Origin`/`Referer` verification
+   - `DEMO_USER_PASSWORD` — optional custom password (≥ 12 chars) if running `npm run seed` in production (otherwise a random password is generated)
+
 ---
 
 ## 6. AI Provider Setup
@@ -202,7 +218,7 @@ The **/settings** page also includes a **Usage & Token History** card (`GET /api
 - Keys are **decrypted only during an active LLM request** on the server and are **never returned** in any API response — only `hasKey` and the last 4 characters (`keyLast4`) are ever shown.
 - Keys are **never logged**, not even on error paths.
 - Changing the provider URL to a different origin **requires re-entering the API key**, so a stored key can never be redirected to a different host.
-- Upstream LLM responses are **redirect-disabled and size-capped**.
+- Upstream LLM calls enforce **SSRF IPv4/IPv6 CIDR + DNS validation with IP pinning** (`urlSafety.ts`), and responses are **redirect-disabled and size-capped** (2 MB).
 
 ---
 
@@ -214,9 +230,10 @@ Run from the repo root:
 |---|---|
 | `npm run typecheck` | TypeScript `tsc --noEmit` in strict mode — must pass with 0 errors |
 | `npm run lint` | ESLint over `client` and `server` — must pass with 0 errors |
-| `npm run build` | Production Vite build of the SPA |
-| `npm test` | `node:test` + `supertest` suite against the real Express app and a real test PostgreSQL database (`TEST_DATABASE_URL`): API route tests (auth, ownership, privacy, CRUD, CAD assets, remix) plus deep-module tests (crypto, SCAD parser, CAD validation, AI service with an injected fetch stub, and WASM integration tests) |
-| `npm run test:e2e` | Playwright full-workflow headless-browser E2E suite (9 journeys covering auth, versions/STL, image editor/lithophane WASM, AI settings/presets/models, multimodal AI, CAD upload/STL conversion/OpenCASCADE `.step`/AI CSG, Explore/Remix, M8 3D tools/Customize sliders/multi-color Laser Pointer/AI Usage, and desktop/mobile responsive audits) |
+| `npm run build` | Production Vite build of the SPA into `dist/` |
+| `npm start` | Start production Express API + static `dist/` SPA (`NODE_ENV=production`) |
+| `npm test` | `tsx --test` + `supertest` suite against the real Express app and `TEST_DATABASE_URL`: **345 passing tests across 93 suites** (31 `server/tests/*.test.ts` files) covering API routes, security hardening, hosting, deep modules, CAD validation, offline `MCAD`/`BOSL2` libraries, and WASM integration |
+| `npm run test:e2e` | Playwright headless Chromium **11-journey full-workflow E2E suite** (`server/e2e/smoke.ts`) covering auth, versions/STL, image editor/lithophane WASM, AI settings/presets/models, multimodal AI, CAD upload/STL conversion/OpenCASCADE `.step`/AI CSG, Explore/Remix, 3D tools/multi-color Laser Pointer/AI Usage, mobile responsive audits, Overhangs/3D Ruler/Multi-format Export, and Dark Mode/`BOSL2`/`MCAD`/Curved Lithophanes/Customizer/WCAG accessibility |
 
 Notes:
 
@@ -238,27 +255,27 @@ A grader walkthrough covering the full app:
 - [ ] Sign up a new user; log out; log back in; wrong password shows an error
 - [ ] Refreshing the page keeps you logged in (session cookie)
 
-**Project CRUD & Starter Templates**
+**Project CRUD & Quick Start Bar**
 
 - [ ] Create a project (starter version 1), rename it, add/edit its description, toggle private/public, delete it
-- [ ] Click each Dashboard **Starter Template** (*Phone Stand*, *Snap-Fit Box*, *Keychain Tag*) and verify it opens with interactive `Customize (N)` sliders; click *Import CAD / STL* and verify it opens directly to the **CAD Files** tab
+- [ ] Click **Import CAD / STL** in the Dashboard **Quick Start Bar** (opens directly to the **CAD Files** tab), **Photo Lithophane**, and **Browse Explore** (verifying `npm run seed` sample public projects appear)
 
-**Manual OpenSCAD, Customize Sliders, 3D Preview, Printability, Quick 3D Edits & Multi-Format Export**
+**Manual OpenSCAD, Customizer, Offline Libraries, 3D Preview, Printability, Quick 3D Edits & Multi-Format Export**
 
-- [ ] Open a project, edit the OpenSCAD code in the editor, test Copy Code, save as a manual version
-- [ ] Open `Customize (N)` in the code panel on a parametric template; drag sliders for live 3D preview updates and save as a new version
-- [ ] 3D preview renders without a page freeze; verify volume (`cm³`), estimated PLA weight (`g`), and triangle count readout; test `Reset View`, `Wireframe`, and **Overhangs (`>45°`)** orange face highlighting (and verify **Floating part** amber warning on a disconnected mid-air solid)
-- [ ] Toggle **Measure** (3D Ruler), click two points on the model, and verify Euclidean distance (`mm`) + `ΔX / ΔY / ΔZ` readouts and `Clear`
-- [ ] Open **3D Edit** and test Rotate 90° (`X`/`Y`/`Z`), Mirror (`X`/`Y`/`Z`), Scale, **Plane Cut** (translucent Z cutting plane + `Apply Cut`), and connected-island **Delete Object** on a multi-solid model
-- [ ] Introduce an OpenSCAD syntax error; with AI settings configured, test "Fix with AI" to repair the compile error
-- [ ] Download **STL**, **OBJ**, and **GLB** exports and verify each file downloads cleanly
+- [ ] Open a project, edit OpenSCAD code in the editor (including `include <BOSL2/std.scad>` or `use <MCAD/gears.scad>;`), test Copy Code, save via `Ctrl+S` or button
+- [ ] Open `Customize (N)` in the code panel on a parametric model; adjust `number`, `string`, `boolean`, and `enum` controls + `Reset defaults` for live 3D preview updates (and verify public read-only projects allow live Customize & Download)
+- [ ] 3D preview renders without a page freeze (verify **Compile Timer + Cancel + Recompile**); verify volume (`cm³`), estimated PLA weight (`g`), triangle count, and **Watertight / Open edges** badge; test **Camera Snap Views** (`Top`/`Front`/`Side`/`Iso`), **Z Cross-Section (`Section`)**, **Backlit**, `Reset View` (`F`), `Wireframe` (`W`), and **Overhangs (`>45°`)**
+- [ ] Trigger an `Open edges` or `Floating part` warning (or introduce an OpenSCAD syntax error) and test the **`Fix with AI`** button
+- [ ] Toggle **Measure** (`M`, 3D Ruler), click two points on the model, and verify Euclidean distance (`mm`) + `ΔX / ΔY / ΔZ` readouts and `Clear`
+- [ ] Open **3D Edit** and test Rotate 90° (`X`/`Y`/`Z`), Mirror (`X`/`Y`/`Z`), Scale, **Lay Flat**, **Drop to Bed**, **Resize (mm)**, **Drill Hole** (`M3`/`M4`/`M5`/custom), **Text Stamp** (`Emboss`/`Deboss`), **Plane Cut**, and connected-island **Delete Object**
+- [ ] Download **STL**, **3MF**, **OBJ**, and **GLB** exports and verify each file downloads cleanly
 
-**Image Upload + Canvas Editor + Lithophane Generation**
+**Image Upload + Canvas Editor + Flat & Curved Lithophanes**
 
-- [ ] Upload an image; verify it appears in the image list
+- [ ] Upload an image (or drag-and-drop onto the workspace); verify it appears in the image list
 - [ ] Use the editor: **Bg Remove** (Magic-Wand with tolerance slider), **Draw** brush (black/white swatches), Eraser, Undo, Crop, Brightness/Contrast, Grayscale, and Invert; save the edit (creates a derived PNG image)
-- [ ] Run the Lithophane form on an image; verify a new lithophane version renders a photo-relief plate; adjust parameters (invert, thickness, border)
-- [ ] Edit the lithophane's source image again and click **Use in model** on the derived image to create an image_edit version with rewritten `img_<id>.png` references
+- [ ] Run the Lithophane form in **Flat Plate**, **Curved Arc (`60°–240°`)**, and **360° Cylinder** modes; toggle **Backlit** preview mode in the 3D viewport
+- [ ] Edit the lithophane's source image again and click **Use in model** on the derived image to create an `image_edit` version with rewritten `img_<id>.png` references
 
 **Multi-Format CAD Upload, STL Conversion & OpenSCAD Import**
 
@@ -268,10 +285,11 @@ A grader walkthrough covering the full app:
 - [ ] Upload a 2D vector (`.svg` with custom extrude height & DPI, or `.dxf`) and click **Import into Model**; verify `linear_extrude(...)` renders in 3D
 - [ ] Upload a `.scad` file and click **Import into Model**; verify its OpenSCAD source is imported directly into a new `cad_import` version
 
-**Version Timeline + Restore**
+**Version Timeline, Diff & Restore**
 
-- [ ] Timeline shows versions in order with source labels (blank/manual/lithophane/image_edit/cad_import/ai/restore/remix)
-- [ ] View an older version; restore it; confirm a new version appears with the same code
+- [ ] Timeline shows versions in order with source labels (`Blank`/`Manual`/`Lithophane`/`Image edit`/`CAD Import`/`AI`/`Restore`/`Remix`) and `from vN` branch badges when branching from an older version
+- [ ] Click **Compare** on an older version to inspect the line-by-line **Version Code Diff** modal; restore an older version and confirm a new version appears with the same code
+- [ ] Toggle the **Dark / Light** workshop theme in the navbar and verify contrast and persistence across reloads
 
 **AI Settings, Model Picker, Usage History & Multi-Color 3D Laser Pointer**
 
