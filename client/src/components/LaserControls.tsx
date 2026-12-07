@@ -1,4 +1,5 @@
 import type { LaserColor } from '../api/aiApi';
+import { getLaserColorHex, getLaserColorLabel } from '../lib/laserUtils';
 import './LaserControls.css';
 
 interface LaserControlsProps {
@@ -12,33 +13,13 @@ interface LaserControlsProps {
 
 const LASER_COLORS: LaserColor[] = ['red', 'green', 'blue', 'yellow'];
 
-export function getLaserColorHex(color: LaserColor): string {
-  switch (color) {
-    case 'red':
-      return '#ef4444';
-    case 'green':
-      return '#22c55e';
-    case 'blue':
-      return '#3b82f6';
-    case 'yellow':
-      return '#eab308';
-  }
-}
-
-export function getLaserColorLabel(color: LaserColor): string {
-  switch (color) {
-    case 'red':
-      return 'Red';
-    case 'green':
-      return 'Green';
-    case 'blue':
-      return 'Blue';
-    case 'yellow':
-      return 'Yellow';
-  }
-}
-
 export default function LaserControls(props: LaserControlsProps) {
+  let hintText = 'Drag across the 3D model to mark regions for AI';
+  if (props.highlightedPointCount > 0) {
+    hintText = `${props.highlightedPointCount} 3D pts marked — reference colors in AI Prompt`;
+  } else if (props.strokeCount > 0) {
+    hintText = 'Visual mark drawn (no 3D surface hit) — still sent in 3D view snapshot';
+  }
   return (
     <div className="laser-controls" role="region" aria-label="3D Laser Pointer controls">
       <div className="laser-controls-swatches" role="group" aria-label="Laser colors">
@@ -84,11 +65,7 @@ export default function LaserControls(props: LaserControlsProps) {
         </button>
       </div>
 
-      <span className="laser-controls-hint muted">
-        {props.highlightedPointCount > 0
-          ? `${props.highlightedPointCount} 3D pts marked — reference colors in AI Prompt`
-          : 'Drag across the 3D model to mark regions for AI'}
-      </span>
+      <span className="laser-controls-hint muted">{hintText}</span>
     </div>
   );
 }

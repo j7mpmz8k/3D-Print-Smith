@@ -3,7 +3,16 @@
 // unique `__ps_edit_<N>()` module so repeated edits nest safely without
 // variable or module name collisions. Zero React imports.
 
+import {
+  advanceScadScannerLine,
+  createScadScanner,
+  isScadParamLine,
+} from './scadParams';
+
 const EDIT_MODULE_PATTERN = /\b__ps_edit_(\d+)\b/g;
+const DIRECTIVE_LINE_PATTERN = /^\s*(?:use|include)\s*<[^>\r\n]+>\s*;?(?:\s*\/\/.*)?\s*$/;
+const MIN_SCALE_FACTOR = 0.0001;
+const MIN_PLANE_CUT_MARGIN_MM = 0.001;
 
 interface PlaneCutBounds {
   minZ: number;
@@ -57,9 +66,46 @@ function indentScadBody(scadBody: string): string {
   return indented.join('\n');
 }
 
+function splitHoistedHeader(scadCode: string): { headerLines: string[]; bodyCode: string } {
+  const lines = scadCode.split(/\r?\n/);
+  const scanner = createScadScanner();
+  const directives: string[] = [];
+  const params: string[] = [];
+  const bodyLines: string[] = [];
+
+  for (const line of lines) {
+    const atRootScope =
+      scanner.braceDepth === 0 && !scanner.inBlockComment && !scanner.inString;
+    if (atRootScope && DIRECTIVE_LINE_PATTERN.test(line)) {
+      directives.push(line.trim());
+    } else if (atRootScope && isScadParamLine(line)) {
+      params.push(line.trim());
+    } else {
+      bodyLines.push(line);
+    }
+    advanceScadScannerLine(line, scanner);
+  }
+
+  let start = 0;
+  while (start < bodyLines.length && bodyLines[start].trim().length === 0) {
+    start += 1;
+  }
+  let end = bodyLines.length;
+  while (end > start && bodyLines[end - 1].trim().length === 0) {
+    end -= 1;
+  }
+
+  return {
+    headerLines: [...directives, ...params],
+    bodyCode: bodyLines.slice(start, end).join('\n'),
+  };
+}
+
 function wrapWithTransform(scadCode: string, transformLines: string[], moduleName: string): string {
-  const body = indentScadBody(scadCode);
-  return `${transformLines.join('\n')}\n\nmodule ${moduleName}() {\n${body}\n}\n`;
+  const { headerLines, bodyCode } = splitHoistedHeader(scadCode);
+  const body = indentScadBody(bodyCode);
+  const prefix = headerLines.length > 0 ? `${headerLines.join('\n')}\n\n` : '';
+  return `${prefix}${transformLines.join('\n')}\n\nmodule ${moduleName}() {\n${body}\n}\n`;
 }
 
 export type ScadAxis = 'x' | 'y' | 'z';
@@ -103,13 +149,20 @@ export function applyScadScale(
   assertFinite(factorX, 'X scale factor');
   assertFinite(factorY, 'Y scale factor');
   assertFinite(factorZ, 'Z scale factor');
-  if (factorX <= 0 || factorY <= 0 || factorZ <= 0) {
-    throw new Error('Scale factors must be greater than zero.');
+  if (
+    factorX < MIN_SCALE_FACTOR
+    || factorY < MIN_SCALE_FACTOR
+    || factorZ < MIN_SCALE_FACTOR
+  ) {
+    throw new Error(`Scale factors must be at least ${MIN_SCALE_FACTOR}.`);
   }
 
   const fx = formatScadNumber(factorX);
   const fy = formatScadNumber(factorY);
   const fz = formatScadNumber(factorZ);
+  if (Number(fx) <= 0 || Number(fy) <= 0 || Number(fz) <= 0) {
+    throw new Error(`Scale factors must be at least ${MIN_SCALE_FACTOR}.`);
+  }
   const moduleName = nextEditModuleName(cleanCode);
   return wrapWithTransform(
     cleanCode,
@@ -168,11 +221,13 @@ export function applyScadPlaneCut(
   assertFinite(modelBounds.maxExtent, 'Model maxExtent');
 
   const heightZ = modelBounds.maxZ - modelBounds.minZ;
-  if (heightZ <= 0) {
-    throw new Error('Model has zero height and cannot be plane-cut.');
+  if (heightZ < MIN_PLANE_CUT_MARGIN_MM * 2) {
+    throw new Error('Model has insufficient height and cannot be plane-cut.');
   }
-  if (cutZMm <= 0 || cutZMm >= heightZ) {
-    throw new Error('Cut height must lie strictly between the bottom and top of the model.');
+  if (cutZMm < MIN_PLANE_CUT_MARGIN_MM || heightZ - cutZMm < MIN_PLANE_CUT_MARGIN_MM) {
+    throw new Error(
+      `Cut height must lie at least ${MIN_PLANE_CUT_MARGIN_MM} mm inside the bottom and top of the model.`,
+    );
   }
 
   const cutWorldZ = modelBounds.minZ + cutZMm;

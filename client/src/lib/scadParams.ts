@@ -2,6 +2,8 @@
 // the interactive parametric slider panel. Zero React imports.
 
 const MAX_PARAMETERS = 24;
+const MIN_EXPLICIT_STEP = 0.0001;
+const MAX_PARAM_ABS_VALUE = 1e9;
 
 const PARAM_LINE_PATTERN =
   /^\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*(-?(?:\d+\.?\d*|\.\d+))\s*;(?:\s*\/\/\s*(.*))?\s*$/;
@@ -15,9 +17,11 @@ const RANGE_THREE_PART_PATTERN =
 const RANGE_TWO_PART_PATTERN =
   /\[\s*(-?(?:\d+\.?\d*|\.\d+))\s*:\s*(-?(?:\d+\.?\d*|\.\d+))\s*\]/;
 
-interface ScannerState {
+interface ScadScannerState {
   braceDepth: number;
   inBlockComment: boolean;
+  inString: boolean;
+  escaped: boolean;
 }
 
 interface SliderBounds {
@@ -35,7 +39,14 @@ function cleanNumber(value: number): number {
 }
 
 function formatNumberLiteral(value: number): string {
-  return cleanNumber(value).toString();
+  if (value === 0) {
+    return '0';
+  }
+  const fixed = value.toFixed(6).replace(/(\.\d*?[1-9])0+$/, '$1').replace(/\.0+$/, '');
+  if (fixed === '' || fixed === '0' || fixed === '-0') {
+    throw new Error('Non-zero parameter value is too small to represent.');
+  }
+  return fixed;
 }
 
 function deriveStepForMagnitude(magnitude: number, hasFraction: boolean): number {
@@ -64,11 +75,15 @@ function parseExplicitRange(comment: string, value: number): SliderBounds | null
       && rawMax > rawMin
       && rawStep > 0
     ) {
-      return {
-        min: cleanNumber(Math.min(rawMin, value)),
-        max: cleanNumber(Math.max(rawMax, value)),
-        step: cleanNumber(rawStep),
-      };
+      const min = cleanNumber(Math.min(rawMin, value));
+      const max = cleanNumber(Math.max(rawMax, value));
+      if (max > min) {
+        return {
+          min,
+          max,
+          step: Math.max(MIN_EXPLICIT_STEP, cleanNumber(rawStep)),
+        };
+      }
     }
   }
 
@@ -136,9 +151,20 @@ function deriveSliderBounds(value: number, comment: string): SliderBounds {
   };
 }
 
-function advanceScannerLine(line: string, state: ScannerState): void {
-  let inString = false;
-  let escaped = false;
+export function createScadScanner(): ScadScannerState {
+  return {
+    braceDepth: 0,
+    inBlockComment: false,
+    inString: false,
+    escaped: false,
+  };
+}
+
+export function isScadParamLine(line: string): boolean {
+  return PARAM_LINE_PATTERN.test(line);
+}
+
+export function advanceScadScannerLine(line: string, state: ScadScannerState): void {
   let index = 0;
 
   while (index < line.length) {
@@ -155,13 +181,13 @@ function advanceScannerLine(line: string, state: ScannerState): void {
       continue;
     }
 
-    if (inString) {
-      if (escaped) {
-        escaped = false;
+    if (state.inString) {
+      if (state.escaped) {
+        state.escaped = false;
       } else if (ch === '\\') {
-        escaped = true;
+        state.escaped = true;
       } else if (ch === '"') {
-        inString = false;
+        state.inString = false;
       }
       index += 1;
       continue;
@@ -176,7 +202,8 @@ function advanceScannerLine(line: string, state: ScannerState): void {
       continue;
     }
     if (ch === '"') {
-      inString = true;
+      state.inString = true;
+      state.escaped = false;
       index += 1;
       continue;
     }
@@ -189,6 +216,11 @@ function advanceScannerLine(line: string, state: ScannerState): void {
     }
 
     index += 1;
+  }
+
+  // A trailing backslash inside a multi-line string escapes the newline itself.
+  if (state.inString && state.escaped) {
+    state.escaped = false;
   }
 }
 
@@ -211,16 +243,14 @@ export function extractScadParameters(scadCode: string): ScadParameter[] {
   const lines = scadCode.split(/\r?\n/);
   const params: ScadParameter[] = [];
   const seenNames = new Set<string>();
-  const scanner: ScannerState = {
-    braceDepth: 0,
-    inBlockComment: false,
-  };
+  const scanner = createScadScanner();
 
   for (const [lineIndex, line] of lines.entries()) {
     if (
       params.length < MAX_PARAMETERS
       && scanner.braceDepth === 0
       && !scanner.inBlockComment
+      && !scanner.inString
     ) {
       const match = PARAM_LINE_PATTERN.exec(line);
       if (match !== null) {
@@ -244,7 +274,7 @@ export function extractScadParameters(scadCode: string): ScadParameter[] {
       }
     }
 
-    advanceScannerLine(line, scanner);
+    advanceScadScannerLine(line, scanner);
   }
 
   return params;
@@ -259,8 +289,8 @@ export function updateScadParameter(
   name: string,
   nextValue: number,
 ): string {
-  if (!Number.isFinite(nextValue)) {
-    throw new Error('Parameter value must be a finite number.');
+  if (!Number.isFinite(nextValue) || Math.abs(nextValue) > MAX_PARAM_ABS_VALUE) {
+    throw new Error('Parameter value must be a finite number within [-1000000000, 1000000000].');
   }
 
   const params = extractScadParameters(scadCode);

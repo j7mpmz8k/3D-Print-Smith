@@ -66,6 +66,8 @@ export function useProject(projectId: number): UseProjectValue {
   // (failed) version re-runs the load effect and retries it.
   const [versionLoadAttempt, setVersionLoadAttempt] = useState(0);
   const loadedVersionIdRef = useRef<number | null>(null);
+  const latestVersionRef = useRef<VersionDetail | null>(null);
+  latestVersionRef.current = project === null ? null : project.latestVersion;
 
   // Reset every piece of state and reload whenever the route's projectId or the
   // signed-in viewer changes (login/logout included).
@@ -76,6 +78,7 @@ export function useProject(projectId: number): UseProjectValue {
     setSelectedVersion(null);
     setPreviewVersion(null);
     loadedVersionIdRef.current = null;
+    latestVersionRef.current = null;
     setError('');
     setNotFound(false);
     setVersionLoadAttempt(0);
@@ -109,6 +112,7 @@ export function useProject(projectId: number): UseProjectValue {
         // every version-related state from it and skip the redundant third
         // getVersion request on initial page load.
         loadedVersionIdRef.current = loadedProject.latestVersion.versionId;
+        latestVersionRef.current = loadedProject.latestVersion;
         setProject(loadedProject);
         setVersions(loadedVersions);
         setSelectedVersionId(loadedProject.latestVersion.versionId);
@@ -144,6 +148,14 @@ export function useProject(projectId: number): UseProjectValue {
     if (loadedVersionIdRef.current === selectedVersionId) {
       return;
     }
+    const latest = latestVersionRef.current;
+    if (latest !== null && selectedVersionId === latest.versionId) {
+      loadedVersionIdRef.current = latest.versionId;
+      setSelectedVersion(latest);
+      setPreviewVersion(latest);
+      setError('');
+      return;
+    }
     setError('');
     let cancelled = false;
     versionsApi
@@ -166,6 +178,13 @@ export function useProject(projectId: number): UseProjectValue {
   }, [projectId, selectedVersionId, versionLoadAttempt]);
 
   const selectVersion = useCallback((versionId: number): void => {
+    const latest = latestVersionRef.current;
+    if (latest !== null && versionId === latest.versionId) {
+      loadedVersionIdRef.current = latest.versionId;
+      setSelectedVersion(latest);
+      setPreviewVersion(latest);
+      setError('');
+    }
     setSelectedVersionId(versionId);
     setVersionLoadAttempt((current) => current + 1);
   }, []);

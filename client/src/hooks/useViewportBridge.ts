@@ -28,12 +28,14 @@ interface ViewportBridgeParams {
 interface ViewportBridgeValue {
   draftCode: string;
   setDraftCode: (nextCode: string) => void;
+  committedCode: string;
   previewCode: string;
   hasUnsavedCode: boolean;
   canCaptureThumb: boolean;
   laserHighlights: AiLaserHighlight[];
+  hasLaserStrokes: boolean;
   laserClearTick: number;
-  setLaserHighlights: (next: AiLaserHighlight[]) => void;
+  setLaserHighlights: (next: AiLaserHighlight[], hasStrokes: boolean) => void;
   clearLaserMarks: () => void;
   registerSnapshotCapture: (fn: SnapshotCaptureFn | null) => void;
   captureViewportSnapshot: (includeLaserOverlay: boolean) => string | null;
@@ -51,17 +53,32 @@ const SLIDER_PREVIEW_DEBOUNCE_MS = 300;
  * 3D laser marks, viewport snapshot capture, and thumbnail/AI-fix helpers.
  */
 export function useViewportBridge(params: ViewportBridgeParams): ViewportBridgeValue {
-  const [draftCode, setDraftCode] = useState('');
+  const [draftCode, setDraftCodeState] = useState('');
   const [sliderPreviewCode, setSliderPreviewCode] = useState<string | null>(null);
-  const [laserHighlights, setLaserHighlights] = useState<AiLaserHighlight[]>([]);
+  const [laserHighlights, setLaserHighlightsState] = useState<AiLaserHighlight[]>([]);
+  const [hasLaserStrokes, setHasLaserStrokes] = useState(false);
   const [laserClearTick, setLaserClearTick] = useState(0);
 
+  const selectedScadCode = params.selectedVersion === null ? '' : params.selectedVersion.scadCode;
+  const committedCode = params.previewVersion === null ? '' : params.previewVersion.scadCode;
+
+  const mountedRef = useRef(true);
   const attemptedThumbnailVersionIds = useRef<Set<number>>(new Set());
   const fixAbortRef = useRef<AbortController | null>(null);
   const snapshotCaptureRef = useRef<SnapshotCaptureFn | null>(null);
   const sliderTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingSliderCodeRef = useRef<string | null>(null);
+  const selectedScadCodeRef = useRef(selectedScadCode);
+  selectedScadCodeRef.current = selectedScadCode;
   const projectIdRef = useRef(params.projectId);
   projectIdRef.current = params.projectId;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const clearSliderTimer = useCallback((): void => {
     if (sliderTimerRef.current !== null) {
@@ -70,15 +87,25 @@ export function useViewportBridge(params: ViewportBridgeParams): ViewportBridgeV
     }
   }, []);
 
+  const setLaserHighlights = useCallback(
+    (next: AiLaserHighlight[], nextHasStrokes: boolean): void => {
+      setLaserHighlightsState(next);
+      setHasLaserStrokes(nextHasStrokes);
+    },
+    [],
+  );
+
   const clearLaserMarks = useCallback((): void => {
-    setLaserHighlights([]);
+    setLaserHighlightsState([]);
+    setHasLaserStrokes(false);
     setLaserClearTick((current) => current + 1);
   }, []);
 
   useEffect(() => {
     clearSliderTimer();
+    pendingSliderCodeRef.current = null;
     setSliderPreviewCode(null);
-    setDraftCode(params.selectedVersion === null ? '' : params.selectedVersion.scadCode);
+    setDraftCodeState(params.selectedVersion === null ? '' : params.selectedVersion.scadCode);
   }, [params.selectedVersion, clearSliderTimer]);
 
   useEffect(() => {
@@ -96,9 +123,36 @@ export function useViewportBridge(params: ViewportBridgeParams): ViewportBridgeV
     };
   }, [params.projectId, clearSliderTimer]);
 
+  const setDraftCode = useCallback(
+    (nextCode: string): void => {
+      setDraftCodeState(nextCode);
+      pendingSliderCodeRef.current = null;
+      if (nextCode === selectedScadCodeRef.current) {
+        clearSliderTimer();
+        setSliderPreviewCode(null);
+        return;
+      }
+      queueMicrotask(() => {
+        if (!mountedRef.current) {
+          return;
+        }
+        if (pendingSliderCodeRef.current !== nextCode) {
+          clearSliderTimer();
+          setSliderPreviewCode(null);
+        }
+      });
+    },
+    [clearSliderTimer],
+  );
+
   const scheduleSliderPreview = useCallback(
     (nextCode: string): void => {
+      pendingSliderCodeRef.current = nextCode;
       clearSliderTimer();
+      if (nextCode === selectedScadCodeRef.current) {
+        setSliderPreviewCode(null);
+        return;
+      }
       sliderTimerRef.current = setTimeout(() => {
         sliderTimerRef.current = null;
         setSliderPreviewCode(nextCode);
@@ -173,13 +227,12 @@ export function useViewportBridge(params: ViewportBridgeParams): ViewportBridgeV
     [params.uploadThumbnail],
   );
 
-  const selectedScadCode = params.selectedVersion === null ? '' : params.selectedVersion.scadCode;
-  const basePreviewCode = params.previewVersion === null ? '' : params.previewVersion.scadCode;
-  const previewCode = sliderPreviewCode !== null ? sliderPreviewCode : basePreviewCode;
   const hasUnsavedCode = draftCode !== selectedScadCode;
+  const activeSliderPreview = hasUnsavedCode ? sliderPreviewCode : null;
+  const previewCode = activeSliderPreview !== null ? activeSliderPreview : committedCode;
   const canCaptureThumb =
     params.isOwner
-    && sliderPreviewCode === null
+    && activeSliderPreview === null
     && params.previewVersion !== null
     && !params.previewVersion.hasThumbnail
     && !attemptedThumbnailVersionIds.current.has(params.previewVersion.versionId);
@@ -187,10 +240,12 @@ export function useViewportBridge(params: ViewportBridgeParams): ViewportBridgeV
   return {
     draftCode,
     setDraftCode,
+    committedCode,
     previewCode,
     hasUnsavedCode,
     canCaptureThumb,
     laserHighlights,
+    hasLaserStrokes,
     laserClearTick,
     setLaserHighlights,
     clearLaserMarks,

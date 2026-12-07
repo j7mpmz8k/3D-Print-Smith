@@ -1,4 +1,9 @@
-import { BadRequestError, GatewayTimeoutError, UpstreamError } from '../errors';
+import {
+  AiGenerationError,
+  BadRequestError,
+  GatewayTimeoutError,
+  UpstreamError,
+} from '../errors';
 import type { CadStoredFormat } from './cadValidation';
 import type { ImageMimeType } from './imageHeader';
 
@@ -21,6 +26,9 @@ const SYSTEM_PROMPT = [
 
 const MAX_ERROR_DETAIL_LENGTH = 240;
 const MAX_AI_RESPONSE_BYTES = 2 * 1024 * 1024;
+const MAX_MODEL_ID_LENGTH = 200;
+const MAX_MODEL_LABEL_LENGTH = 200;
+const MAX_MODELS_CATALOG_SIZE = 500;
 const DEFAULT_GENERATE_MAX_TOKENS = 8192;
 const DEFAULT_REASONING_EFFORT = 'low';
 
@@ -84,6 +92,12 @@ interface AiTestResult {
   latencyMs: number;
 }
 
+interface AiModelOption {
+  id: string;
+  label: string;
+  supportsVision: boolean | null;
+}
+
 function stripTrailingSlashes(url: string): string {
   let cleaned = url.trim();
   while (cleaned.endsWith('/')) {
@@ -144,17 +158,125 @@ function assertSafeEndpointUrl(endpoint: string): URL {
   return parsed;
 }
 
+interface RedactionCandidate {
+  value: string;
+  caseInsensitive: boolean;
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function replaceAllCaseInsensitive(text: string, needle: string, replacement: string): string {
+  if (needle.length === 0) {
+    return text;
+  }
+  return text.replace(new RegExp(escapeRegExp(needle), 'gi'), () => replacement);
+}
+
+function encodeRfc3986(value: string): string {
+  return encodeURIComponent(value).replace(
+    /[!'()*]/g,
+    (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+}
+
+function escapeHtmlVariant(
+  value: string,
+  quoteEntity: string,
+  apostropheEntity: string,
+  slashEntity: string,
+): string {
+  const escapedChars: string[] = [];
+  for (const char of value) {
+    switch (char) {
+      case '&':
+        escapedChars.push('&amp;');
+        break;
+      case '<':
+        escapedChars.push('&lt;');
+        break;
+      case '>':
+        escapedChars.push('&gt;');
+        break;
+      case '"':
+        escapedChars.push(quoteEntity);
+        break;
+      case "'":
+        escapedChars.push(apostropheEntity);
+        break;
+      case '/':
+        escapedChars.push(slashEntity);
+        break;
+      default:
+        escapedChars.push(char);
+        break;
+    }
+  }
+  return escapedChars.join('');
+}
+
+function buildSecretVariants(apiKey: string): RedactionCandidate[] {
+  const candidates: RedactionCandidate[] = [];
+  const seenExact = new Set<string>();
+  const seenInsensitive = new Set<string>();
+
+  const addExact = (value: string): void => {
+    if (value.length > 0 && !seenExact.has(value)) {
+      seenExact.add(value);
+      candidates.push({ value, caseInsensitive: false });
+    }
+  };
+
+  const addInsensitive = (value: string): void => {
+    if (value.length === 0 || value === apiKey) {
+      return;
+    }
+    const key = value.toLowerCase();
+    if (!seenInsensitive.has(key)) {
+      seenInsensitive.add(key);
+      candidates.push({ value, caseInsensitive: true });
+    }
+  };
+
+  const jsonEscaped = JSON.stringify(apiKey).slice(1, -1);
+  addExact(apiKey);
+  addExact(jsonEscaped);
+  addExact(apiKey.replace(/\//g, '\\/'));
+  addExact(jsonEscaped.replace(/\//g, '\\/'));
+
+  addInsensitive(encodeURIComponent(apiKey));
+  addInsensitive(encodeRfc3986(apiKey));
+
+  const quoteEntities = ['&quot;', '"'];
+  const apostropheEntities = ['&#39;', '&#x27;', "'"];
+  const slashEntities = ['/', '&#x2f;', '&#47;'];
+  for (const quoteEntity of quoteEntities) {
+    for (const apostropheEntity of apostropheEntities) {
+      for (const slashEntity of slashEntities) {
+        addInsensitive(escapeHtmlVariant(apiKey, quoteEntity, apostropheEntity, slashEntity));
+      }
+    }
+  }
+
+  candidates.sort((left, right) => right.value.length - left.value.length);
+  return candidates;
+}
+
 function redactSecret(text: string, apiKey: string | null): string {
   if (apiKey === null || apiKey.length === 0) {
     return text;
   }
-  // Upstream bodies often carry the key in escaped or URL-encoded forms:
-  // JSON.stringify escapes quotes/backslashes/control chars, many serializers
-  // also escape "/" as "\/", and proxies/WAFs may echo encodeURIComponent(apiKey).
-  let redacted = text.split(apiKey).join('[REDACTED]');
-  redacted = redacted.split(JSON.stringify(apiKey).slice(1, -1)).join('[REDACTED]');
-  redacted = redacted.split(apiKey.replace(/\//g, '\\/')).join('[REDACTED]');
-  redacted = redacted.split(encodeURIComponent(apiKey)).join('[REDACTED]');
+  // Upstream bodies often carry the key in JSON-escaped, URL-encoded (upper or
+  // lower hex, including RFC 3986 punctuation), or HTML-entity-escaped forms.
+  let redacted = text;
+  for (const candidate of buildSecretVariants(apiKey)) {
+    if (candidate.caseInsensitive) {
+      redacted = replaceAllCaseInsensitive(redacted, candidate.value, '[REDACTED]');
+    } else {
+      redacted = redacted.split(candidate.value).join('[REDACTED]');
+    }
+  }
   return redacted;
 }
 
@@ -279,14 +401,15 @@ function buildUserText(request: AiGenerateRequest): string {
   if (request.recentPrompts.length > 0) {
     const lines = ['Recent edit history on this branch (oldest to newest):'];
     for (const [index, pastPrompt] of request.recentPrompts.entries()) {
-      lines.push(`${index + 1}. ${pastPrompt}`);
+      const singleLinePrompt = pastPrompt.replace(/[\r\n]+/g, ' ').trim();
+      lines.push(`${index + 1}. ${singleLinePrompt}`);
     }
     sections.push(lines.join('\n'));
   }
 
   if (request.laserHighlights.length > 0) {
     const lines = [
-      '3D Laser Pointer highlights on the current model (mm, centered on X/Y with bottom at Z=0):',
+      '3D Laser Pointer highlights on the current model (native OpenSCAD model coordinates in mm matching the current OpenSCAD code):',
     ];
     for (const highlight of request.laserHighlights) {
       const colorLabel = formatLaserColorLabel(highlight.color);
@@ -536,20 +659,51 @@ function extractTokenUsage(parsedBody: unknown): {
   };
 }
 
+function isControlCharCode(code: number): boolean {
+  return code <= 0x1f || code === 0x7f || (code >= 0x80 && code <= 0x9f);
+}
+
+function containsControlChar(value: string): boolean {
+  for (const char of value) {
+    if (isControlCharCode(char.charCodeAt(0))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function stripControlChars(value: string): string {
+  const chars: string[] = [];
+  for (const char of value) {
+    if (!isControlCharCode(char.charCodeAt(0))) {
+      chars.push(char);
+    }
+  }
+  return chars.join('');
+}
+
+function sanitizeModelLabel(raw: string): string {
+  const cleaned = stripControlChars(raw).trim();
+  if (cleaned.length <= MAX_MODEL_LABEL_LENGTH) {
+    return cleaned;
+  }
+  return cleaned.slice(0, MAX_MODEL_LABEL_LENGTH).trim();
+}
+
 function extractModelLabel(record: Record<string, unknown>, id: string): string {
   if (typeof record.model_spec === 'object' && record.model_spec !== null) {
     const modelSpec = record.model_spec as Record<string, unknown>;
     if (typeof modelSpec.name === 'string') {
-      const trimmed = modelSpec.name.trim();
-      if (trimmed.length > 0) {
-        return trimmed;
+      const sanitized = sanitizeModelLabel(modelSpec.name);
+      if (sanitized.length > 0) {
+        return sanitized;
       }
     }
   }
   if (typeof record.displayName === 'string') {
-    const trimmed = record.displayName.trim();
-    if (trimmed.length > 0) {
-      return trimmed;
+    const sanitized = sanitizeModelLabel(record.displayName);
+    if (sanitized.length > 0) {
+      return sanitized;
     }
   }
   return id;
@@ -605,9 +759,14 @@ function parseModelsList(parsedBody: unknown, isGoogleHost: boolean): AiModelOpt
     }
     let id = rawId.trim();
     if (isGoogleHost && id.startsWith('models/')) {
-      id = id.slice('models/'.length);
+      id = id.slice('models/'.length).trim();
     }
-    if (id.length === 0 || seenIds.has(id)) {
+    if (
+      id.length === 0 ||
+      id.length > MAX_MODEL_ID_LENGTH ||
+      containsControlChar(id) ||
+      seenIds.has(id)
+    ) {
       continue;
     }
     seenIds.add(id);
@@ -616,6 +775,9 @@ function parseModelsList(parsedBody: unknown, isGoogleHost: boolean): AiModelOpt
       label: extractModelLabel(record, id),
       supportsVision: extractSupportsVision(record, id, isGoogleHost),
     });
+    if (models.length >= MAX_MODELS_CATALOG_SIZE) {
+      break;
+    }
   }
 
   models.sort((left, right) => left.label.localeCompare(right.label));
@@ -625,12 +787,6 @@ function parseModelsList(parsedBody: unknown, isGoogleHost: boolean): AiModelOpt
 type AiFetch = typeof fetch;
 
 export type AiLaserColor = 'red' | 'green' | 'blue' | 'yellow';
-
-export interface AiModelOption {
-  id: string;
-  label: string;
-  supportsVision: boolean | null;
-}
 
 export interface AiLaserHighlight {
   color: AiLaserColor;
@@ -740,21 +896,42 @@ export class AiService {
       }
     }
 
+    const tokenUsage = extractTokenUsage(parsedBody);
+    let assistantText: string;
+    try {
+      assistantText = extractAssistantText(parsedBody);
+    } catch (err) {
+      if (err instanceof UpstreamError) {
+        throw new AiGenerationError(err.message, {
+          rawResponse: null,
+          durationMs: Date.now() - startMs,
+          promptTokens: tokenUsage.promptTokens,
+          completionTokens: tokenUsage.completionTokens,
+        });
+      }
+      throw err;
+    }
+
     // Redact before extracting the fenced block so an API key echoed inside
     // ```openscad never persists in versions.scad_code or ai_requests.raw_response.
-    const rawResponse = redactSecret(extractAssistantText(parsedBody), request.apiKey);
+    const rawResponse = redactSecret(assistantText, request.apiKey);
     let scadCode: string;
     try {
       scadCode = extractScadCode(rawResponse);
     } catch (err) {
-      if (err instanceof UpstreamError && isTruncatedChoice(parsedBody)) {
-        throw new UpstreamError(
-          'AI response was cut off before finishing the OpenSCAD code. Try a simpler prompt or try again.',
-        );
+      if (err instanceof UpstreamError) {
+        const message = isTruncatedChoice(parsedBody)
+          ? 'AI response was cut off before finishing the OpenSCAD code. Try a simpler prompt or try again.'
+          : err.message;
+        throw new AiGenerationError(message, {
+          rawResponse,
+          durationMs: Date.now() - startMs,
+          promptTokens: tokenUsage.promptTokens,
+          completionTokens: tokenUsage.completionTokens,
+        });
       }
       throw err;
     }
-    const tokenUsage = extractTokenUsage(parsedBody);
     return {
       scadCode,
       rawResponse,

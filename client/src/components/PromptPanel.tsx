@@ -6,8 +6,8 @@ import type { CadAssetMeta } from '../api/cadAssetsApi';
 import { ApiError, getApiErrorMessage } from '../api/httpClient';
 import type { ImageMeta } from '../api/imagesApi';
 import { formatCadDimensions, hasCadDimensions } from '../lib/cadConverter';
+import { getLaserColorHex, getLaserColorLabel } from '../lib/laserUtils';
 import ErrorBanner from './ErrorBanner';
-import { getLaserColorHex, getLaserColorLabel } from './LaserControls';
 import './PromptPanel.css';
 
 type AttachmentRole = 'none' | 'reference' | 'geometry' | 'both';
@@ -23,6 +23,7 @@ interface PromptPanelProps {
   // silently wipe; generating confirms first.
   hasUnsavedCode: boolean;
   laserHighlights: AiLaserHighlight[];
+  hasLaserStrokes: boolean;
   onClearLaserMarks: () => void;
   captureViewportSnapshot: (includeLaserOverlay: boolean) => string | null;
   onGenerate: (
@@ -247,7 +248,7 @@ export default function PromptPanel(props: PromptPanelProps) {
       }
     }
 
-    const hasLaserMarks = props.laserHighlights.length > 0;
+    const hasLaserMarks = props.hasLaserStrokes || props.laserHighlights.length > 0;
     const willIncludeViewport = hasLaserMarks || includeViewport;
     const viewportSnapshot = willIncludeViewport
       ? props.captureViewportSnapshot(hasLaserMarks)
@@ -313,10 +314,14 @@ export default function PromptPanel(props: PromptPanelProps) {
   }
 
   const trimmedLength = prompt.trim().length;
-  const hasLaserMarks = props.laserHighlights.length > 0;
+  const hasLaserMarks = props.hasLaserStrokes || props.laserHighlights.length > 0;
   const willIncludeViewport = hasLaserMarks || includeViewport;
-  const regionCountLabel =
-    props.laserHighlights.length === 1 ? '1 marked region' : `${props.laserHighlights.length} marked regions`;
+  let laserHeading = 'Laser marks (visual overlay)';
+  if (props.laserHighlights.length === 1) {
+    laserHeading = 'Laser marks (1 marked region)';
+  } else if (props.laserHighlights.length > 1) {
+    laserHeading = `Laser marks (${props.laserHighlights.length} marked regions)`;
+  }
 
   return (
     <aside className="prompt-panel card" aria-label="AI prompt">
@@ -351,7 +356,7 @@ export default function PromptPanel(props: PromptPanelProps) {
       {hasLaserMarks && (
         <div className="prompt-laser-box">
           <div className="prompt-laser-head">
-            <span className="field-label">{`Laser marks (${regionCountLabel})`}</span>
+            <span className="field-label">{laserHeading}</span>
             <button
               type="button"
               className="btn btn-ghost prompt-laser-clear"
@@ -361,18 +366,24 @@ export default function PromptPanel(props: PromptPanelProps) {
               Clear marks
             </button>
           </div>
-          <div className="prompt-laser-chips">
-            {props.laserHighlights.map((highlight) => (
-              <span key={highlight.color} className="prompt-laser-chip">
-                <span
-                  className="prompt-laser-dot"
-                  style={{ backgroundColor: getLaserColorHex(highlight.color) }}
-                  aria-hidden="true"
-                />
-                <span>{getLaserColorLabel(highlight.color)}</span>
-              </span>
-            ))}
-          </div>
+          {props.laserHighlights.length > 0 ? (
+            <div className="prompt-laser-chips">
+              {props.laserHighlights.map((highlight) => (
+                <span key={highlight.color} className="prompt-laser-chip">
+                  <span
+                    className="prompt-laser-dot"
+                    style={{ backgroundColor: getLaserColorHex(highlight.color) }}
+                    aria-hidden="true"
+                  />
+                  <span>{getLaserColorLabel(highlight.color)}</span>
+                </span>
+              ))}
+            </div>
+          ) : (
+            <p className="prompt-attachment-hint muted">
+              Visual laser drawing attached to viewport snapshot (no 3D surface points hit).
+            </p>
+          )}
         </div>
       )}
 

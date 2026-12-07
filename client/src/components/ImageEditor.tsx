@@ -60,9 +60,11 @@ function toCanvasPoint(event: ReactPointerEvent<HTMLCanvasElement>, canvas: HTML
   }
   const rawX = ((event.clientX - rect.left) * canvas.width) / rect.width;
   const rawY = ((event.clientY - rect.top) * canvas.height) / rect.height;
+  const maxX = Math.max(0, canvas.width - 1e-6);
+  const maxY = Math.max(0, canvas.height - 1e-6);
   return {
-    x: Math.max(0, Math.min(canvas.width, rawX)),
-    y: Math.max(0, Math.min(canvas.height, rawY)),
+    x: Math.max(0, Math.min(maxX, rawX)),
+    y: Math.max(0, Math.min(maxY, rawY)),
   };
 }
 

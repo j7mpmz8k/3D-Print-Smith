@@ -1,5 +1,5 @@
 import type { NextFunction, Request, Response } from 'express';
-import { BadRequestError, UpstreamError } from '../errors';
+import { AiGenerationError, BadRequestError, UpstreamError } from '../errors';
 import { AiRequestModel } from '../models/aiRequestModel';
 import { AiSettingsModel } from '../models/aiSettingsModel';
 import { CadAssetModel } from '../models/cadAssetModel';
@@ -28,6 +28,7 @@ const MAX_VIEWPORT_SNAPSHOT_BYTES = 512 * 1024;
 const MAX_VIEWPORT_SNAPSHOT_BASE64_LENGTH = Math.ceil((MAX_VIEWPORT_SNAPSHOT_BYTES * 4) / 3) + 4;
 const MAX_LASER_HIGHLIGHTS = 8;
 const MAX_LASER_POINT_COUNT = 100000;
+const MAX_LASER_COORD_MM = 1000000;
 const MAX_RECENT_PROMPTS = 3;
 const VIEWPORT_SNAPSHOT_PATTERN = /^data:(image\/png|image\/jpeg);base64,([A-Za-z0-9+/=]+)$/;
 
@@ -127,6 +128,11 @@ function parseFiniteCoord(record: Record<string, unknown>, fieldName: string): n
   if (typeof value !== 'number' || !Number.isFinite(value)) {
     throw new BadRequestError(`laserHighlights ${fieldName} must be a finite number`);
   }
+  if (Math.abs(value) > MAX_LASER_COORD_MM) {
+    throw new BadRequestError(
+      `laserHighlights ${fieldName} must be between -${MAX_LASER_COORD_MM} and ${MAX_LASER_COORD_MM}`,
+    );
+  }
   return value;
 }
 
@@ -143,6 +149,7 @@ function parseLaserHighlights(raw: unknown): AiLaserHighlight[] {
     );
   }
 
+  const seenColors = new Set<AiLaserColor>();
   const highlights: AiLaserHighlight[] = [];
   for (const item of raw) {
     if (typeof item !== 'object' || item === null || Array.isArray(item)) {
@@ -150,6 +157,11 @@ function parseLaserHighlights(raw: unknown): AiLaserHighlight[] {
     }
     const record = item as Record<string, unknown>;
     const color = parseLaserColor(record.color);
+    if (seenColors.has(color)) {
+      throw new BadRequestError('laserHighlights must not contain duplicate colors');
+    }
+    seenColors.add(color);
+
     const minX = parseFiniteCoord(record, 'minX');
     const minY = parseFiniteCoord(record, 'minY');
     const minZ = parseFiniteCoord(record, 'minZ');
@@ -162,6 +174,18 @@ function parseLaserHighlights(raw: unknown): AiLaserHighlight[] {
 
     if (minX > maxX || minY > maxY || minZ > maxZ) {
       throw new BadRequestError('laserHighlights min coordinates must not exceed max coordinates');
+    }
+    if (
+      centerX < minX ||
+      centerX > maxX ||
+      centerY < minY ||
+      centerY > maxY ||
+      centerZ < minZ ||
+      centerZ > maxZ
+    ) {
+      throw new BadRequestError(
+        'laserHighlights center coordinates must fall within [min, max] bounds',
+      );
     }
 
     const pointCount = record.pointCount;
@@ -415,8 +439,21 @@ export class AiController {
         res.status(201).json({ version });
       } catch (err) {
         const errorMessage = err instanceof Error ? err.message : 'AI generation failed';
-        const durationMs = aiResult === null ? Date.now() - startMs : aiResult.durationMs;
-        const rawResponse = aiResult === null ? null : aiResult.rawResponse;
+        let durationMs = Date.now() - startMs;
+        let rawResponse: string | null = null;
+        let promptTokens: number | null = null;
+        let completionTokens: number | null = null;
+        if (aiResult !== null) {
+          durationMs = aiResult.durationMs;
+          rawResponse = aiResult.rawResponse;
+          promptTokens = aiResult.promptTokens;
+          completionTokens = aiResult.completionTokens;
+        } else if (err instanceof AiGenerationError) {
+          durationMs = err.durationMs;
+          rawResponse = err.rawResponse;
+          promptTokens = err.promptTokens;
+          completionTokens = err.completionTokens;
+        }
         try {
           await this.aiRequestModel.log({
             userId,
@@ -428,8 +465,8 @@ export class AiController {
             rawResponse,
             errorMessage,
             durationMs,
-            promptTokens: null,
-            completionTokens: null,
+            promptTokens,
+            completionTokens,
           });
         } catch {
           // Preserve the primary error if logging itself fails.

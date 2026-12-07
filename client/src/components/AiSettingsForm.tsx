@@ -56,10 +56,18 @@ export default function AiSettingsForm(props: AiSettingsFormProps) {
   const [loadedModelsBaseUrl, setLoadedModelsBaseUrl] = useState('');
   const [modelFilter, setModelFilter] = useState('');
 
+  const mountedRef = useRef(true);
   const baseUrlRef = useRef(baseUrl);
   baseUrlRef.current = baseUrl;
   const loadedModelsBaseUrlRef = useRef(loadedModelsBaseUrl);
   loadedModelsBaseUrlRef.current = loadedModelsBaseUrl;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const busy = submitting || testing || deleting || loadingModels;
   const isDirty = props.settings === null
@@ -113,12 +121,19 @@ export default function AiSettingsForm(props: AiSettingsFormProps) {
     setSubmitting(true);
     try {
       await props.saveSettings({ baseUrl: nextBaseUrl, model: model.trim(), apiKey: apiKey.trim() });
+      if (!mountedRef.current) {
+        return;
+      }
       setApiKey('');
       setStatusNote('Settings saved.');
     } catch (caught) {
-      setStatusError(getApiErrorMessage(caught));
+      if (mountedRef.current) {
+        setStatusError(getApiErrorMessage(caught));
+      }
     } finally {
-      setSubmitting(false);
+      if (mountedRef.current) {
+        setSubmitting(false);
+      }
     }
   }
 
@@ -134,12 +149,19 @@ export default function AiSettingsForm(props: AiSettingsFormProps) {
     setStatusNote('');
     try {
       await props.deleteKey();
+      if (!mountedRef.current) {
+        return;
+      }
       setApiKey('');
       setStatusNote('API key removed.');
     } catch (caught) {
-      setStatusError(getApiErrorMessage(caught));
+      if (mountedRef.current) {
+        setStatusError(getApiErrorMessage(caught));
+      }
     } finally {
-      setDeleting(false);
+      if (mountedRef.current) {
+        setDeleting(false);
+      }
     }
   }
 
@@ -152,11 +174,18 @@ export default function AiSettingsForm(props: AiSettingsFormProps) {
     setTesting(true);
     try {
       const result = await props.testConnection();
+      if (!mountedRef.current) {
+        return;
+      }
       setStatusNote(`Connected to ${result.model} in ${result.latencyMs} ms.`);
     } catch (caught) {
-      setStatusError(getApiErrorMessage(caught));
+      if (mountedRef.current) {
+        setStatusError(getApiErrorMessage(caught));
+      }
     } finally {
-      setTesting(false);
+      if (mountedRef.current) {
+        setTesting(false);
+      }
     }
   }
 
@@ -170,18 +199,20 @@ export default function AiSettingsForm(props: AiSettingsFormProps) {
     setLoadingModels(true);
     try {
       const models = await props.listModels();
-      if (baseUrlRef.current.trim() !== targetBaseUrl) {
+      if (!mountedRef.current || baseUrlRef.current.trim() !== targetBaseUrl) {
         return;
       }
       setLoadedModels(models);
       setLoadedModelsBaseUrl(targetBaseUrl);
       setModelFilter('');
     } catch (caught) {
-      if (baseUrlRef.current.trim() === targetBaseUrl) {
+      if (mountedRef.current && baseUrlRef.current.trim() === targetBaseUrl) {
         setStatusError(getApiErrorMessage(caught));
       }
     } finally {
-      setLoadingModels(false);
+      if (mountedRef.current) {
+        setLoadingModels(false);
+      }
     }
   }
 

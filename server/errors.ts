@@ -1,3 +1,10 @@
+interface AiGenerationFailureMetadata {
+  rawResponse: string | null;
+  durationMs: number;
+  promptTokens: number | null;
+  completionTokens: number | null;
+}
+
 export class AppError extends Error {
   statusCode: number;
 
@@ -41,6 +48,21 @@ export class PayloadTooLargeError extends AppError {
 export class UpstreamError extends AppError {
   constructor(message: string) {
     super(502, message);
+  }
+}
+
+export class AiGenerationError extends UpstreamError {
+  rawResponse: string | null;
+  durationMs: number;
+  promptTokens: number | null;
+  completionTokens: number | null;
+
+  constructor(message: string, metadata: AiGenerationFailureMetadata) {
+    super(message);
+    this.rawResponse = metadata.rawResponse;
+    this.durationMs = metadata.durationMs;
+    this.promptTokens = metadata.promptTokens;
+    this.completionTokens = metadata.completionTokens;
   }
 }
 

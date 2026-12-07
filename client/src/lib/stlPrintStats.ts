@@ -11,7 +11,7 @@ function roundValue(value: number, decimals: number): number {
   return Number(value.toFixed(decimals));
 }
 
-export interface StlPrintStats {
+interface StlPrintStats {
   volumeCm3: number;
   estimatedWeightGrams: number;
   triangleCount: number;
@@ -45,15 +45,54 @@ export function computeStlPrintStats(geometry: THREE.BufferGeometry): StlPrintSt
     };
   }
 
-  // Anchor coordinates to the first vertex to prevent floating-point
-  // cancellation when a closed mesh is translated far from the origin.
-  const firstVertexIndex = indexAttr !== null ? indexAttr.getX(0) : 0;
-  const originX =
-    firstVertexIndex >= 0 && firstVertexIndex < vertexCount ? positionAttr.getX(firstVertexIndex) : 0;
-  const originY =
-    firstVertexIndex >= 0 && firstVertexIndex < vertexCount ? positionAttr.getY(firstVertexIndex) : 0;
-  const originZ =
-    firstVertexIndex >= 0 && firstVertexIndex < vertexCount ? positionAttr.getZ(firstVertexIndex) : 0;
+  // Anchor coordinates to the first triangle with finite vertices to prevent
+  // floating-point cancellation on far-from-origin meshes without letting a
+  // corrupt leading NaN vertex poison valid triangles.
+  let originX = 0;
+  let originY = 0;
+  let originZ = 0;
+  let originTriIndex = 0;
+  while (originTriIndex < triangleCount) {
+    const base = originTriIndex * 3;
+    const i0 = indexAttr !== null ? indexAttr.getX(base) : base;
+    const i1 = indexAttr !== null ? indexAttr.getX(base + 1) : base + 1;
+    const i2 = indexAttr !== null ? indexAttr.getX(base + 2) : base + 2;
+    if (
+      i0 >= 0
+      && i0 < vertexCount
+      && i1 >= 0
+      && i1 < vertexCount
+      && i2 >= 0
+      && i2 < vertexCount
+    ) {
+      const vx0 = positionAttr.getX(i0);
+      const vy0 = positionAttr.getY(i0);
+      const vz0 = positionAttr.getZ(i0);
+      const vx1 = positionAttr.getX(i1);
+      const vy1 = positionAttr.getY(i1);
+      const vz1 = positionAttr.getZ(i1);
+      const vx2 = positionAttr.getX(i2);
+      const vy2 = positionAttr.getY(i2);
+      const vz2 = positionAttr.getZ(i2);
+      if (
+        Number.isFinite(vx0)
+        && Number.isFinite(vy0)
+        && Number.isFinite(vz0)
+        && Number.isFinite(vx1)
+        && Number.isFinite(vy1)
+        && Number.isFinite(vz1)
+        && Number.isFinite(vx2)
+        && Number.isFinite(vy2)
+        && Number.isFinite(vz2)
+      ) {
+        originX = vx0;
+        originY = vy0;
+        originZ = vz0;
+        break;
+      }
+    }
+    originTriIndex += 1;
+  }
 
   let signedVolumeTimesSix = 0;
   let triIndex = 0;

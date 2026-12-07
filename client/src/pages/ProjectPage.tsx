@@ -40,7 +40,14 @@ export default function ProjectPage() {
 
   const project = workspace.project;
   const previewVersion = workspace.previewVersion;
-  const isViewingLatest = project.isOwner && workspace.selectedVersionId === project.latestVersion.versionId;
+  const latestVersionId = project.latestVersion.versionId;
+  const isViewingLatest =
+    project.isOwner
+    && workspace.selectedVersionId === latestVersionId
+    && workspace.selectedVersion !== null
+    && workspace.selectedVersion.versionId === latestVersionId
+    && workspace.previewVersion !== null
+    && workspace.previewVersion.versionId === latestVersionId;
   const editingEnabled = isViewingLatest && !workspace.aiGenerating;
   const saveDisabled = !editingEnabled || workspace.selectedVersion === null || !bridge.hasUnsavedCode;
   const downloadName = buildDownloadFileName(project.title, previewVersion === null ? 0 : previewVersion.versionNumber);
@@ -56,8 +63,8 @@ export default function ProjectPage() {
           images={images.images} imagesLoading={images.loading} imagesError={images.error} onUploadImage={images.uploadImage}
           cadAssets={cadAssets.cadAssets} cadLoading={cadAssets.loading} cadError={cadAssets.error} onUploadCadAsset={cadAssets.uploadCadAsset} />
         <section className="preview-pane card" aria-label="3D preview">
-          <ModelPreview projectId={project.projectId} scadCode={bridge.previewCode} downloadFileName={downloadName}
-            isOwner={project.isOwner} editingEnabled={editingEnabled} hasUnsavedCode={bridge.hasUnsavedCode}
+          <ModelPreview projectId={project.projectId} scadCode={bridge.previewCode} committedScadCode={bridge.committedCode}
+            downloadFileName={downloadName} isOwner={project.isOwner} editingEnabled={editingEnabled} hasUnsavedCode={bridge.hasUnsavedCode}
             thumbnailVersionId={bridge.canCaptureThumb && previewVersion !== null ? previewVersion.versionId : null}
             onThumbnailCaptured={bridge.canCaptureThumb ? bridge.handleThumbnailCaptured : null}
             aiGenerating={workspace.aiGenerating} onFixWithAi={editingEnabled ? bridge.handleFixWithAi : null}
@@ -69,7 +76,7 @@ export default function ProjectPage() {
           {project.isOwner && (
             <PromptPanel projectId={project.projectId} images={images.images} cadAssets={cadAssets.cadAssets}
               editingEnabled={isViewingLatest} hasUnsavedCode={bridge.hasUnsavedCode}
-              laserHighlights={bridge.laserHighlights} onClearLaserMarks={bridge.clearLaserMarks}
+              laserHighlights={bridge.laserHighlights} hasLaserStrokes={bridge.hasLaserStrokes} onClearLaserMarks={bridge.clearLaserMarks}
               captureViewportSnapshot={bridge.captureViewportSnapshot} onGenerate={bridge.handleGenerateAi} />
           )}
           <VersionTimeline versions={workspace.versions} selectedVersionId={workspace.selectedVersionId}

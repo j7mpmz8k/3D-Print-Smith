@@ -40,6 +40,63 @@ function getTriangleAccess(geometry: THREE.BufferGeometry): TriangleAccess | nul
   };
 }
 
+interface TriangleVertices {
+  x0: number;
+  y0: number;
+  z0: number;
+  x1: number;
+  y1: number;
+  z1: number;
+  x2: number;
+  y2: number;
+  z2: number;
+}
+
+function readFiniteTriangle(access: TriangleAccess, triIndex: number): TriangleVertices | null {
+  const { positionAttr, indexAttr, vertexCount } = access;
+  const base = triIndex * 3;
+  const i0 = indexAttr !== null ? indexAttr.getX(base) : base;
+  const i1 = indexAttr !== null ? indexAttr.getX(base + 1) : base + 1;
+  const i2 = indexAttr !== null ? indexAttr.getX(base + 2) : base + 2;
+
+  if (
+    i0 < 0
+    || i0 >= vertexCount
+    || i1 < 0
+    || i1 >= vertexCount
+    || i2 < 0
+    || i2 >= vertexCount
+  ) {
+    return null;
+  }
+
+  const x0 = positionAttr.getX(i0);
+  const y0 = positionAttr.getY(i0);
+  const z0 = positionAttr.getZ(i0);
+  const x1 = positionAttr.getX(i1);
+  const y1 = positionAttr.getY(i1);
+  const z1 = positionAttr.getZ(i1);
+  const x2 = positionAttr.getX(i2);
+  const y2 = positionAttr.getY(i2);
+  const z2 = positionAttr.getZ(i2);
+
+  if (
+    !Number.isFinite(x0)
+    || !Number.isFinite(y0)
+    || !Number.isFinite(z0)
+    || !Number.isFinite(x1)
+    || !Number.isFinite(y1)
+    || !Number.isFinite(z1)
+    || !Number.isFinite(x2)
+    || !Number.isFinite(y2)
+    || !Number.isFinite(z2)
+  ) {
+    return null;
+  }
+
+  return { x0, y0, z0, x1, y1, z1, x2, y2, z2 };
+}
+
 function quantizeCoord(coord: number): number {
   const rounded = Math.round(coord * VERTEX_QUANTIZE_SCALE);
   if (rounded === 0) {
@@ -125,9 +182,10 @@ export function analyzeMeshIslands(geometry: THREE.BufferGeometry): MeshIslandAn
     };
   }
 
-  const { positionAttr, indexAttr, vertexCount, triangleCount } = access;
+  const { triangleCount } = access;
   const parent = new Int32Array(triangleCount);
   const rank = new Uint8Array(triangleCount);
+  const validTriangle = new Uint8Array(triangleCount);
   let initIndex = 0;
   while (initIndex < triangleCount) {
     parent[initIndex] = initIndex;
@@ -138,34 +196,12 @@ export function analyzeMeshIslands(geometry: THREE.BufferGeometry): MeshIslandAn
 
   let triIndex = 0;
   while (triIndex < triangleCount) {
-    const base = triIndex * 3;
-    const i0 = indexAttr !== null ? indexAttr.getX(base) : base;
-    const i1 = indexAttr !== null ? indexAttr.getX(base + 1) : base + 1;
-    const i2 = indexAttr !== null ? indexAttr.getX(base + 2) : base + 2;
-
-    if (
-      i0 >= 0
-      && i0 < vertexCount
-      && i1 >= 0
-      && i1 < vertexCount
-      && i2 >= 0
-      && i2 < vertexCount
-    ) {
-      const k0 = makeVertexKey(
-        positionAttr.getX(i0),
-        positionAttr.getY(i0),
-        positionAttr.getZ(i0),
-      );
-      const k1 = makeVertexKey(
-        positionAttr.getX(i1),
-        positionAttr.getY(i1),
-        positionAttr.getZ(i1),
-      );
-      const k2 = makeVertexKey(
-        positionAttr.getX(i2),
-        positionAttr.getY(i2),
-        positionAttr.getZ(i2),
-      );
+    const tri = readFiniteTriangle(access, triIndex);
+    if (tri !== null) {
+      validTriangle[triIndex] = 1;
+      const k0 = makeVertexKey(tri.x0, tri.y0, tri.z0);
+      const k1 = makeVertexKey(tri.x1, tri.y1, tri.z1);
+      const k2 = makeVertexKey(tri.x2, tri.y2, tri.z2);
 
       linkTriangleVertex(vertexFirstTriangle, parent, rank, k0, triIndex);
       linkTriangleVertex(vertexFirstTriangle, parent, rank, k1, triIndex);
@@ -177,19 +213,22 @@ export function analyzeMeshIslands(geometry: THREE.BufferGeometry): MeshIslandAn
 
   const rootToIsland = new Map<number, number>();
   const triangleIslandIds = new Int32Array(triangleCount);
+  triangleIslandIds.fill(-1);
   const islandTriangleCounts: number[] = [];
 
   let assignIndex = 0;
   while (assignIndex < triangleCount) {
-    const root = findRoot(parent, assignIndex);
-    let islandId = rootToIsland.get(root);
-    if (islandId === undefined) {
-      islandId = islandTriangleCounts.length;
-      rootToIsland.set(root, islandId);
-      islandTriangleCounts.push(0);
+    if (validTriangle[assignIndex] === 1) {
+      const root = findRoot(parent, assignIndex);
+      let islandId = rootToIsland.get(root);
+      if (islandId === undefined) {
+        islandId = islandTriangleCounts.length;
+        rootToIsland.set(root, islandId);
+        islandTriangleCounts.push(0);
+      }
+      triangleIslandIds[assignIndex] = islandId;
+      islandTriangleCounts[islandId] += 1;
     }
-    triangleIslandIds[assignIndex] = islandId;
-    islandTriangleCounts[islandId] += 1;
     assignIndex += 1;
   }
 
@@ -226,97 +265,90 @@ export function exportGeometryWithoutIsland(
     throw new Error('Selected island index is out of range.');
   }
 
-  const { positionAttr, indexAttr, vertexCount, triangleCount } = access;
-  const keptTriangles = triangleCount - analysis.islandTriangleCounts[excludedIslandId];
-  if (keptTriangles < 1) {
+  const { triangleCount } = access;
+  const survivingTriangles: TriangleVertices[] = [];
+  let minX = Infinity;
+  let minY = Infinity;
+  let minZ = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let maxZ = -Infinity;
+
+  let triIndex = 0;
+  while (triIndex < triangleCount) {
+    const islandId = analysis.triangleIslandIds[triIndex];
+    if (islandId >= 0 && islandId !== excludedIslandId) {
+      const tri = readFiniteTriangle(access, triIndex);
+      if (tri !== null) {
+        survivingTriangles.push(tri);
+        minX = Math.min(minX, tri.x0, tri.x1, tri.x2);
+        minY = Math.min(minY, tri.y0, tri.y1, tri.y2);
+        minZ = Math.min(minZ, tri.z0, tri.z1, tri.z2);
+        maxX = Math.max(maxX, tri.x0, tri.x1, tri.x2);
+        maxY = Math.max(maxY, tri.y0, tri.y1, tri.y2);
+        maxZ = Math.max(maxZ, tri.z0, tri.z1, tri.z2);
+      }
+    }
+    triIndex += 1;
+  }
+
+  if (survivingTriangles.length < 1) {
     throw new Error('Cannot remove the last remaining geometry.');
   }
 
-  const buffer = new ArrayBuffer(STL_HEADER_BYTES + keptTriangles * STL_TRIANGLE_BYTES);
+  const sizeX = maxX - minX;
+  const sizeY = maxY - minY;
+  const sizeZ = maxZ - minZ;
+  if (!(sizeX > 0 || sizeY > 0 || sizeZ > 0)) {
+    throw new Error('Remaining geometry has zero spatial extent and cannot be exported.');
+  }
+
+  const buffer = new ArrayBuffer(STL_HEADER_BYTES + survivingTriangles.length * STL_TRIANGLE_BYTES);
   writeHeaderLabel(new Uint8Array(buffer));
   const view = new DataView(buffer);
-  view.setUint32(80, keptTriangles, true);
+  view.setUint32(80, survivingTriangles.length, true);
 
   let writeOffset = STL_HEADER_BYTES;
-  let triIndex = 0;
-  while (triIndex < triangleCount) {
-    if (analysis.triangleIslandIds[triIndex] !== excludedIslandId) {
-      const base = triIndex * 3;
-      const i0 = indexAttr !== null ? indexAttr.getX(base) : base;
-      const i1 = indexAttr !== null ? indexAttr.getX(base + 1) : base + 1;
-      const i2 = indexAttr !== null ? indexAttr.getX(base + 2) : base + 2;
+  for (const tri of survivingTriangles) {
+    const ux = tri.x1 - tri.x0;
+    const uy = tri.y1 - tri.y0;
+    const uz = tri.z1 - tri.z0;
+    const vx = tri.x2 - tri.x0;
+    const vy = tri.y2 - tri.y0;
+    const vz = tri.z2 - tri.z0;
 
-      let x0 = 0;
-      let y0 = 0;
-      let z0 = 0;
-      let x1 = 0;
-      let y1 = 0;
-      let z1 = 0;
-      let x2 = 0;
-      let y2 = 0;
-      let z2 = 0;
-
-      if (
-        i0 >= 0
-        && i0 < vertexCount
-        && i1 >= 0
-        && i1 < vertexCount
-        && i2 >= 0
-        && i2 < vertexCount
-      ) {
-        x0 = positionAttr.getX(i0);
-        y0 = positionAttr.getY(i0);
-        z0 = positionAttr.getZ(i0);
-        x1 = positionAttr.getX(i1);
-        y1 = positionAttr.getY(i1);
-        z1 = positionAttr.getZ(i1);
-        x2 = positionAttr.getX(i2);
-        y2 = positionAttr.getY(i2);
-        z2 = positionAttr.getZ(i2);
-      }
-
-      const ux = x1 - x0;
-      const uy = y1 - y0;
-      const uz = z1 - z0;
-      const vx = x2 - x0;
-      const vy = y2 - y0;
-      const vz = z2 - z0;
-
-      let nx = uy * vz - uz * vy;
-      let ny = uz * vx - ux * vz;
-      let nz = ux * vy - uy * vx;
-      const len = Math.sqrt(nx * nx + ny * ny + nz * nz);
-      if (len > 0 && Number.isFinite(len)) {
-        nx /= len;
-        ny /= len;
-        nz /= len;
-      } else {
-        nx = 0;
-        ny = 0;
-        nz = 0;
-      }
-
-      view.setFloat32(writeOffset, nx, true);
-      view.setFloat32(writeOffset + 4, ny, true);
-      view.setFloat32(writeOffset + 8, nz, true);
-
-      view.setFloat32(writeOffset + 12, x0, true);
-      view.setFloat32(writeOffset + 16, y0, true);
-      view.setFloat32(writeOffset + 20, z0, true);
-
-      view.setFloat32(writeOffset + 24, x1, true);
-      view.setFloat32(writeOffset + 28, y1, true);
-      view.setFloat32(writeOffset + 32, z1, true);
-
-      view.setFloat32(writeOffset + 36, x2, true);
-      view.setFloat32(writeOffset + 40, y2, true);
-      view.setFloat32(writeOffset + 44, z2, true);
-
-      view.setUint16(writeOffset + 48, 0, true);
-      writeOffset += STL_TRIANGLE_BYTES;
+    let nx = uy * vz - uz * vy;
+    let ny = uz * vx - ux * vz;
+    let nz = ux * vy - uy * vx;
+    const len = Math.sqrt(nx * nx + ny * ny + nz * nz);
+    if (len > 0 && Number.isFinite(len)) {
+      nx /= len;
+      ny /= len;
+      nz /= len;
+    } else {
+      nx = 0;
+      ny = 0;
+      nz = 0;
     }
 
-    triIndex += 1;
+    view.setFloat32(writeOffset, nx, true);
+    view.setFloat32(writeOffset + 4, ny, true);
+    view.setFloat32(writeOffset + 8, nz, true);
+
+    view.setFloat32(writeOffset + 12, tri.x0, true);
+    view.setFloat32(writeOffset + 16, tri.y0, true);
+    view.setFloat32(writeOffset + 20, tri.z0, true);
+
+    view.setFloat32(writeOffset + 24, tri.x1, true);
+    view.setFloat32(writeOffset + 28, tri.y1, true);
+    view.setFloat32(writeOffset + 32, tri.z1, true);
+
+    view.setFloat32(writeOffset + 36, tri.x2, true);
+    view.setFloat32(writeOffset + 40, tri.y2, true);
+    view.setFloat32(writeOffset + 44, tri.z2, true);
+
+    view.setUint16(writeOffset + 48, 0, true);
+    writeOffset += STL_TRIANGLE_BYTES;
   }
 
   return buffer;
@@ -348,37 +380,26 @@ export function buildIslandHighlightGeometry(
     return highlight;
   }
 
-  const { positionAttr, indexAttr, vertexCount, triangleCount } = access;
+  const { triangleCount } = access;
   const positions = new Float32Array(targetCount * 9);
   let writeFloat = 0;
 
   let triIndex = 0;
   while (triIndex < triangleCount && triIndex < analysis.triangleIslandIds.length) {
     if (analysis.triangleIslandIds[triIndex] === targetIslandId) {
-      const base = triIndex * 3;
-      const i0 = indexAttr !== null ? indexAttr.getX(base) : base;
-      const i1 = indexAttr !== null ? indexAttr.getX(base + 1) : base + 1;
-      const i2 = indexAttr !== null ? indexAttr.getX(base + 2) : base + 2;
+      const tri = readFiniteTriangle(access, triIndex);
+      if (tri !== null) {
+        positions[writeFloat] = tri.x0;
+        positions[writeFloat + 1] = tri.y0;
+        positions[writeFloat + 2] = tri.z0;
 
-      if (
-        i0 >= 0
-        && i0 < vertexCount
-        && i1 >= 0
-        && i1 < vertexCount
-        && i2 >= 0
-        && i2 < vertexCount
-      ) {
-        positions[writeFloat] = positionAttr.getX(i0);
-        positions[writeFloat + 1] = positionAttr.getY(i0);
-        positions[writeFloat + 2] = positionAttr.getZ(i0);
+        positions[writeFloat + 3] = tri.x1;
+        positions[writeFloat + 4] = tri.y1;
+        positions[writeFloat + 5] = tri.z1;
 
-        positions[writeFloat + 3] = positionAttr.getX(i1);
-        positions[writeFloat + 4] = positionAttr.getY(i1);
-        positions[writeFloat + 5] = positionAttr.getZ(i1);
-
-        positions[writeFloat + 6] = positionAttr.getX(i2);
-        positions[writeFloat + 7] = positionAttr.getY(i2);
-        positions[writeFloat + 8] = positionAttr.getZ(i2);
+        positions[writeFloat + 6] = tri.x2;
+        positions[writeFloat + 7] = tri.y2;
+        positions[writeFloat + 8] = tri.z2;
         writeFloat += 9;
       }
     }

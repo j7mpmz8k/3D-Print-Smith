@@ -294,11 +294,11 @@ export class ImageCanvasSession {
 
     const width = this.baseCanvas.width;
     const height = this.baseCanvas.height;
-    const startX = Math.round(canvasX);
-    const startY = Math.round(canvasY);
-    if (startX < 0 || startX >= width || startY < 0 || startY >= height) {
+    if (canvasX < 0 || canvasX >= width || canvasY < 0 || canvasY >= height) {
       return false;
     }
+    const startX = Math.floor(canvasX);
+    const startY = Math.floor(canvasY);
 
     const context = require2dContext(this.baseCanvas);
     const imageData = context.getImageData(0, 0, width, height);
