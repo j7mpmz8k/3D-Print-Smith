@@ -1,6 +1,6 @@
 function normalizeStlFileName(fileName: string): string {
   const trimmed = fileName.trim();
-  const stripped = trimmed.replace(/\.(stl|obj|glb)$/i, '').trim();
+  const stripped = trimmed.replace(/\.(stl|obj|glb|3mf)$/i, '').trim();
   const stem = stripped.length > 0 ? stripped : 'model';
   return `${stem}.stl`;
 }

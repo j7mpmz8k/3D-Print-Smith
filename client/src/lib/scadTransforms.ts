@@ -1,7 +1,9 @@
 // Non-destructive OpenSCAD geometric transform wrappers (rotate, scale,
-// mirror, and Z-plane cut). Each transform wraps the existing source inside a
-// unique `__ps_edit_<N>()` module so repeated edits nest safely without
-// variable or module name collisions. Zero React imports.
+// mirror, Z-plane cut, lay flat, drop to bed, resize mm, drill hole, and text
+// stamp). Each transform wraps the existing source inside a unique
+// `__ps_edit_<N>()` module while hoisting top-level `use`/`include` directives
+// and Customizer parameters so repeated edits nest safely without variable or
+// module name collisions. Zero React imports.
 
 import {
   advanceScadScannerLine,
@@ -13,11 +15,44 @@ const EDIT_MODULE_PATTERN = /\b__ps_edit_(\d+)\b/g;
 const DIRECTIVE_LINE_PATTERN = /^\s*(?:use|include)\s*<[^>\r\n]+>\s*;?(?:\s*\/\/.*)?\s*$/;
 const MIN_SCALE_FACTOR = 0.0001;
 const MIN_PLANE_CUT_MARGIN_MM = 0.001;
+const MIN_VECTOR_LENGTH = 1e-8;
+const PARALLEL_DOT_EPSILON = 1e-6;
+const MIN_RESIZE_MM = 0.1;
+const MAX_RESIZE_MM = 5000;
+const MIN_HOLE_DIAMETER_MM = 0.5;
+const MAX_HOLE_DIAMETER_MM = 200;
+const MAX_STAMP_LABEL_LENGTH = 40;
+const MIN_STAMP_FONT_SIZE_MM = 2;
+const MAX_STAMP_FONT_SIZE_MM = 100;
+const MIN_STAMP_DEPTH_MM = 0.2;
+const MAX_STAMP_DEPTH_MM = 20;
 
 interface PlaneCutBounds {
   minZ: number;
   maxZ: number;
   maxExtent: number;
+}
+
+interface ScadVec3 {
+  x: number;
+  y: number;
+  z: number;
+}
+
+interface ScadPoint2 {
+  x: number;
+  y: number;
+}
+
+interface ScadTargetMm {
+  x: number | null;
+  y: number | null;
+  z: number | null;
+}
+
+interface ScadZBounds {
+  minZ: number;
+  maxZ: number;
 }
 
 function formatScadNumber(value: number): string {
@@ -26,6 +61,30 @@ function formatScadNumber(value: number): string {
     return '0';
   }
   return rounded.toString();
+}
+
+function formatPreciseScadNumber(value: number): string {
+  const rounded = Number(value.toFixed(6));
+  if (Object.is(rounded, -0)) {
+    return '0';
+  }
+  return rounded.toString();
+}
+
+function stripControlChars(input: string): string {
+  let result = '';
+  for (const ch of input) {
+    const code = ch.charCodeAt(0);
+    if (code <= 0x1f || code === 0x7f || (code >= 0x80 && code <= 0x9f)) {
+      continue;
+    }
+    result += ch;
+  }
+  return result;
+}
+
+function escapeScadString(input: string): string {
+  return input.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 }
 
 function assertNonEmptyScad(scadCode: string): string {
@@ -39,6 +98,20 @@ function assertNonEmptyScad(scadCode: string): string {
 function assertFinite(value: number, label: string): void {
   if (!Number.isFinite(value)) {
     throw new Error(`${label} must be a finite number.`);
+  }
+}
+
+function assertPositiveDimension(value: number, label: string): void {
+  assertFinite(value, label);
+  if (value <= 0) {
+    throw new Error(`${label} must be greater than 0.`);
+  }
+}
+
+function assertTargetMm(value: number, label: string): void {
+  assertFinite(value, label);
+  if (value < MIN_RESIZE_MM || value > MAX_RESIZE_MM) {
+    throw new Error(`${label} must be between ${MIN_RESIZE_MM} mm and ${MAX_RESIZE_MM} mm.`);
   }
 }
 
@@ -110,6 +183,7 @@ function wrapWithTransform(scadCode: string, transformLines: string[], moduleNam
 
 export type ScadAxis = 'x' | 'y' | 'z';
 export type PlaneCutKeep = 'above' | 'below';
+export type TextStampMode = 'emboss' | 'deboss';
 
 /**
  * Wraps `scadCode` in a rotation around the chosen axis (`degrees`).
@@ -279,4 +353,247 @@ export function applyScadPlaneCut(
     ],
     moduleName,
   );
+}
+
+/**
+ * Rotates `scadCode` so the picked `faceNormal` aligns directly downward with
+ * the build plate normal `(0, 0, -1)` using exact Rodrigues axis-angle rotation.
+ */
+export function applyScadLayFlat(scadCode: string, faceNormal: ScadVec3): string {
+  const cleanCode = assertNonEmptyScad(scadCode);
+  assertFinite(faceNormal.x, 'Face normal X');
+  assertFinite(faceNormal.y, 'Face normal Y');
+  assertFinite(faceNormal.z, 'Face normal Z');
+
+  const length = Math.hypot(faceNormal.x, faceNormal.y, faceNormal.z);
+  if (!Number.isFinite(length) || length < MIN_VECTOR_LENGTH) {
+    throw new Error('Face normal must be a non-zero finite vector.');
+  }
+
+  const nx = faceNormal.x / length;
+  const ny = faceNormal.y / length;
+  const nz = faceNormal.z / length;
+
+  // Dot product of normalized faceNormal with target (0, 0, -1) is -nz.
+  const dot = Math.max(-1, Math.min(1, -nz));
+  if (dot >= 1 - PARALLEL_DOT_EPSILON) {
+    return scadCode;
+  }
+
+  const moduleName = nextEditModuleName(cleanCode);
+  if (dot <= -1 + PARALLEL_DOT_EPSILON) {
+    return wrapWithTransform(
+      cleanCode,
+      ['rotate([180, 0, 0])', `  ${moduleName}();`],
+      moduleName,
+    );
+  }
+
+  // Cross product faceNormal x (0, 0, -1) = (-ny, nx, 0).
+  const vx = -ny;
+  const vy = nx;
+  const vLen = Math.hypot(vx, vy);
+  const ax = formatPreciseScadNumber(vx / vLen);
+  const ay = formatPreciseScadNumber(vy / vLen);
+  const degrees = formatPreciseScadNumber((Math.acos(dot) * 180) / Math.PI);
+
+  return wrapWithTransform(
+    cleanCode,
+    [`rotate(a = ${degrees}, v = [${ax}, ${ay}, 0])`, `  ${moduleName}();`],
+    moduleName,
+  );
+}
+
+/**
+ * Translates `scadCode` vertically by `-rawMinZ` so the bottom of the compiled
+ * model rests flush on the `Z = 0` build plate.
+ */
+export function applyScadDropToBed(scadCode: string, rawMinZ: number): string {
+  const cleanCode = assertNonEmptyScad(scadCode);
+  assertFinite(rawMinZ, 'Model minZ');
+
+  if (Number(rawMinZ.toFixed(4)) === 0) {
+    return scadCode;
+  }
+
+  const offsetZ = formatScadNumber(-rawMinZ);
+  const moduleName = nextEditModuleName(cleanCode);
+  return wrapWithTransform(
+    cleanCode,
+    [`translate([0, 0, ${offsetZ}])`, `  ${moduleName}();`],
+    moduleName,
+  );
+}
+
+/**
+ * Resizes `scadCode` to exact target millimeter dimensions along one or more
+ * axes, optionally locking aspect ratio uniformly to the provided target axis.
+ */
+export function applyScadResizeToMm(
+  scadCode: string,
+  currentSize: ScadVec3,
+  targetMm: ScadTargetMm,
+  lockAspect: boolean,
+): string {
+  assertNonEmptyScad(scadCode);
+  assertPositiveDimension(currentSize.x, 'Current X size');
+  assertPositiveDimension(currentSize.y, 'Current Y size');
+  assertPositiveDimension(currentSize.z, 'Current Z size');
+
+  if (targetMm.x === null && targetMm.y === null && targetMm.z === null) {
+    throw new Error('At least one target millimeter dimension must be provided.');
+  }
+
+  if (targetMm.x !== null) {
+    assertTargetMm(targetMm.x, 'Target X size');
+  }
+  if (targetMm.y !== null) {
+    assertTargetMm(targetMm.y, 'Target Y size');
+  }
+  if (targetMm.z !== null) {
+    assertTargetMm(targetMm.z, 'Target Z size');
+  }
+
+  if (lockAspect) {
+    let ratio: number;
+    if (targetMm.x !== null) {
+      ratio = targetMm.x / currentSize.x;
+    } else if (targetMm.y !== null) {
+      ratio = targetMm.y / currentSize.y;
+    } else {
+      ratio = (targetMm.z as number) / currentSize.z;
+    }
+    return applyScadScale(scadCode, ratio, ratio, ratio);
+  }
+
+  const factorX = targetMm.x !== null ? targetMm.x / currentSize.x : 1;
+  const factorY = targetMm.y !== null ? targetMm.y / currentSize.y : 1;
+  const factorZ = targetMm.z !== null ? targetMm.z / currentSize.z : 1;
+  return applyScadScale(scadCode, factorX, factorY, factorZ);
+}
+
+/**
+ * Drills a vertical through-hole of `diameterMm` centered at `hitPoint` (raw
+ * OpenSCAD coordinates) spanning from `modelBounds.minZ - 1` to
+ * `modelBounds.maxZ + 1`.
+ */
+export function applyScadDrillHole(
+  scadCode: string,
+  hitPoint: ScadVec3,
+  diameterMm: number,
+  modelBounds: ScadZBounds,
+): string {
+  const cleanCode = assertNonEmptyScad(scadCode);
+  assertFinite(hitPoint.x, 'Hole X coordinate');
+  assertFinite(hitPoint.y, 'Hole Y coordinate');
+  assertFinite(hitPoint.z, 'Hole Z coordinate');
+  assertFinite(diameterMm, 'Hole diameter');
+  if (diameterMm < MIN_HOLE_DIAMETER_MM || diameterMm > MAX_HOLE_DIAMETER_MM) {
+    throw new Error(
+      `Hole diameter must be between ${MIN_HOLE_DIAMETER_MM} mm and ${MAX_HOLE_DIAMETER_MM} mm.`,
+    );
+  }
+  assertFinite(modelBounds.minZ, 'Model minZ');
+  assertFinite(modelBounds.maxZ, 'Model maxZ');
+
+  const height = modelBounds.maxZ - modelBounds.minZ;
+  if (height <= 0) {
+    throw new Error('Model maxZ must be greater than minZ.');
+  }
+
+  const moduleName = nextEditModuleName(cleanCode);
+  const hx = formatScadNumber(hitPoint.x);
+  const hy = formatScadNumber(hitPoint.y);
+  const zStart = formatScadNumber(modelBounds.minZ - 1);
+  const holeHeight = formatScadNumber(height + 2);
+  const diamStr = formatScadNumber(diameterMm);
+
+  return wrapWithTransform(
+    cleanCode,
+    [
+      'difference() {',
+      `  ${moduleName}();`,
+      `  translate([${hx}, ${hy}, ${zStart}])`,
+      `    cylinder(h = ${holeHeight}, d = ${diamStr}, $fn = 48);`,
+      '}',
+    ],
+    moduleName,
+  );
+}
+
+/**
+ * Embosses (`union`) or debosses (`difference`) extruded 3D text centered at
+ * `centerXY` on the top surface `topZ` (raw OpenSCAD coordinates).
+ */
+export function applyScadTextStamp(
+  scadCode: string,
+  label: string,
+  mode: TextStampMode,
+  fontSizeMm: number,
+  depthMm: number,
+  centerXY: ScadPoint2,
+  topZ: number,
+): string {
+  const cleanCode = assertNonEmptyScad(scadCode);
+  const cleanedLabel = stripControlChars(label).trim();
+  if (cleanedLabel.length === 0 || cleanedLabel.length > MAX_STAMP_LABEL_LENGTH) {
+    throw new Error(`Text stamp label must be between 1 and ${MAX_STAMP_LABEL_LENGTH} characters.`);
+  }
+
+  assertFinite(fontSizeMm, 'Font size');
+  if (fontSizeMm < MIN_STAMP_FONT_SIZE_MM || fontSizeMm > MAX_STAMP_FONT_SIZE_MM) {
+    throw new Error(
+      `Font size must be between ${MIN_STAMP_FONT_SIZE_MM} mm and ${MAX_STAMP_FONT_SIZE_MM} mm.`,
+    );
+  }
+  assertFinite(depthMm, 'Stamp depth');
+  if (depthMm < MIN_STAMP_DEPTH_MM || depthMm > MAX_STAMP_DEPTH_MM) {
+    throw new Error(
+      `Stamp depth must be between ${MIN_STAMP_DEPTH_MM} mm and ${MAX_STAMP_DEPTH_MM} mm.`,
+    );
+  }
+  assertFinite(centerXY.x, 'Stamp X center');
+  assertFinite(centerXY.y, 'Stamp Y center');
+  assertFinite(topZ, 'Model topZ');
+
+  const escapedLabel = escapeScadString(cleanedLabel);
+  const cx = formatScadNumber(centerXY.x);
+  const cy = formatScadNumber(centerXY.y);
+  const fontSizeStr = formatScadNumber(fontSizeMm);
+  const moduleName = nextEditModuleName(cleanCode);
+
+  switch (mode) {
+    case 'emboss': {
+      const zOffset = formatScadNumber(topZ - 0.2);
+      const extrudeHeight = formatScadNumber(depthMm + 0.2);
+      return wrapWithTransform(
+        cleanCode,
+        [
+          'union() {',
+          `  ${moduleName}();`,
+          `  translate([${cx}, ${cy}, ${zOffset}])`,
+          `    linear_extrude(height = ${extrudeHeight})`,
+          `      text("${escapedLabel}", size = ${fontSizeStr}, halign = "center", valign = "center");`,
+          '}',
+        ],
+        moduleName,
+      );
+    }
+    case 'deboss': {
+      const zOffset = formatScadNumber(topZ - depthMm);
+      const extrudeHeight = formatScadNumber(depthMm + 0.4);
+      return wrapWithTransform(
+        cleanCode,
+        [
+          'difference() {',
+          `  ${moduleName}();`,
+          `  translate([${cx}, ${cy}, ${zOffset}])`,
+          `    linear_extrude(height = ${extrudeHeight})`,
+          `      text("${escapedLabel}", size = ${fontSizeStr}, halign = "center", valign = "center");`,
+          '}',
+        ],
+        moduleName,
+      );
+    }
+  }
 }

@@ -1,8 +1,8 @@
 // Pure printability analyzer for centered OpenSCAD Z-up BufferGeometries
 // (minZ === 0 on the build plate). Detects steep overhangs (> 45 degrees from
-// vertical above the build plate) and disconnected floating islands, and
-// builds a non-indexed highlight BufferGeometry for 3D overlay rendering.
-// Zero React imports.
+// vertical above the build plate), disconnected floating islands, and
+// open/non-manifold edges, and builds a non-indexed highlight BufferGeometry
+// for 3D overlay rendering. Zero React imports.
 
 import * as THREE from 'three';
 import { analyzeMeshIslands } from './meshIslands';
@@ -50,6 +50,11 @@ interface OverhangCandidate {
   triIndex: number;
   islandId: number;
   unitNz: number;
+}
+
+interface EdgeHalfCounts {
+  forward: number;
+  reverse: number;
 }
 
 function getTriangleAccess(geometry: THREE.BufferGeometry): TriangleAccess | null {
@@ -147,6 +152,39 @@ function recordDirectedEdge(
   edgeBalances.set(edgeKey, (current === undefined ? 0 : current) + delta);
 }
 
+function recordHalfEdgeCounts(
+  edgeCounts: Map<string, EdgeHalfCounts>,
+  fromKey: string,
+  toKey: string,
+): void {
+  if (fromKey === toKey) {
+    return;
+  }
+  const isForward = fromKey < toKey;
+  const edgeKey = isForward ? `${fromKey}|${toKey}` : `${toKey}|${fromKey}`;
+  const existing = edgeCounts.get(edgeKey);
+  if (existing === undefined) {
+    edgeCounts.set(edgeKey, {
+      forward: isForward ? 1 : 0,
+      reverse: isForward ? 0 : 1,
+    });
+  } else if (isForward) {
+    existing.forward += 1;
+  } else {
+    existing.reverse += 1;
+  }
+}
+
+function countOpenEdges(edgeCounts: Map<string, EdgeHalfCounts>): number {
+  let openEdgeCount = 0;
+  for (const counts of edgeCounts.values()) {
+    if (counts.forward !== counts.reverse || counts.forward + counts.reverse !== 2) {
+      openEdgeCount += 1;
+    }
+  }
+  return openEdgeCount;
+}
+
 function isClosedInvertedIsland(stats: IslandVolumeStats): boolean {
   if (
     stats.validTriCount < 4
@@ -175,12 +213,15 @@ export interface PrintabilityAnalysis {
   overhangPercent: number;
   floatingIslandCount: number;
   overhangTriangleIndices: number[];
+  openEdgeCount: number;
+  isWatertight: boolean;
 }
 
 /**
  * Analyzes a centered Z-up BufferGeometry (build plate at Z = 0) for steep
- * downward overhangs (> 45 deg from vertical with max Z > 0.2 mm) and
- * disconnected floating islands (island minZ > 0.2 mm).
+ * downward overhangs (> 45 deg from vertical with max Z > 0.2 mm),
+ * disconnected floating islands (island minZ > 0.2 mm), and watertight
+ * manifold edge topology.
  */
 export function analyzePrintability(geometry: THREE.BufferGeometry): PrintabilityAnalysis {
   const access = getTriangleAccess(geometry);
@@ -191,6 +232,8 @@ export function analyzePrintability(geometry: THREE.BufferGeometry): Printabilit
       overhangPercent: 0,
       floatingIslandCount: 0,
       overhangTriangleIndices: [],
+      openEdgeCount: 0,
+      isWatertight: false,
     };
   }
 
@@ -212,6 +255,7 @@ export function analyzePrintability(geometry: THREE.BufferGeometry): Printabilit
   }
 
   const candidates: OverhangCandidate[] = [];
+  const meshEdges = new Map<string, EdgeHalfCounts>();
   let totalTriangleCount = 0;
   let triIndex = 0;
   while (triIndex < access.triangleCount) {
@@ -230,6 +274,13 @@ export function analyzePrintability(geometry: THREE.BufferGeometry): Printabilit
       const len = Math.sqrt(nx * nx + ny * ny + nz * nz);
 
       if (len > MIN_NORMAL_LENGTH && Number.isFinite(len)) {
+        const k0 = makeVertexKey(tri.x0, tri.y0, tri.z0);
+        const k1 = makeVertexKey(tri.x1, tri.y1, tri.z1);
+        const k2 = makeVertexKey(tri.x2, tri.y2, tri.z2);
+        recordHalfEdgeCounts(meshEdges, k0, k1);
+        recordHalfEdgeCounts(meshEdges, k1, k2);
+        recordHalfEdgeCounts(meshEdges, k2, k0);
+
         let islandId = -1;
         if (triIndex < islandAnalysis.triangleIslandIds.length) {
           islandId = islandAnalysis.triangleIslandIds[triIndex];
@@ -260,9 +311,6 @@ export function analyzePrintability(geometry: THREE.BufferGeometry): Printabilit
               + az * (bx * cy - by * cx);
             stats.validTriCount += 1;
 
-            const k0 = makeVertexKey(tri.x0, tri.y0, tri.z0);
-            const k1 = makeVertexKey(tri.x1, tri.y1, tri.z1);
-            const k2 = makeVertexKey(tri.x2, tri.y2, tri.z2);
             recordDirectedEdge(stats.edgeBalances, k0, k1);
             recordDirectedEdge(stats.edgeBalances, k1, k2);
             recordDirectedEdge(stats.edgeBalances, k2, k0);
@@ -307,6 +355,8 @@ export function analyzePrintability(geometry: THREE.BufferGeometry): Printabilit
     totalTriangleCount === 0
       ? 0
       : Number(((overhangTriangleCount / totalTriangleCount) * 100).toFixed(1));
+  const openEdgeCount = countOpenEdges(meshEdges);
+  const isWatertight = totalTriangleCount > 0 && meshEdges.size > 0 && openEdgeCount === 0;
 
   return {
     overhangTriangleCount,
@@ -314,6 +364,8 @@ export function analyzePrintability(geometry: THREE.BufferGeometry): Printabilit
     overhangPercent,
     floatingIslandCount,
     overhangTriangleIndices,
+    openEdgeCount,
+    isWatertight,
   };
 }
 

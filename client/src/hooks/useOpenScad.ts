@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   OpenScadRenderer,
   RenderCancelledError,
   RenderError,
 } from '../lib/openScadRenderer';
+
+const ELAPSED_UPDATE_INTERVAL_MS = 100;
 
 type OpenScadRenderStatus = 'idle' | 'rendering' | 'success' | 'error';
 
@@ -26,13 +28,24 @@ const INITIAL_STATE: OpenScadState = {
   log: '',
 };
 
+export interface UseOpenScadResult {
+  status: OpenScadRenderStatus;
+  stl: ArrayBuffer | null;
+  renderedCode: string | null;
+  error: string | null;
+  log: string;
+  elapsedMs: number;
+  cancelRender: () => void;
+}
+
 /**
  * Compiles OpenSCAD code in a background Web Worker whenever `scadCode` changes,
  * preserving the last successful STL and the code that produced it across
- * re-renders and errors.
+ * re-renders, cancellations, and errors.
  */
-export function useOpenScad(scadCode: string): OpenScadState {
+export function useOpenScad(scadCode: string): UseOpenScadResult {
   const [state, setState] = useState<OpenScadState>(INITIAL_STATE);
+  const [elapsedMs, setElapsedMs] = useState(0);
   const rendererRef = useRef<OpenScadRenderer | null>(null);
 
   useEffect(() => {
@@ -45,12 +58,15 @@ export function useOpenScad(scadCode: string): OpenScadState {
   }, []);
 
   useEffect(() => {
+    const renderer = rendererRef.current;
     if (scadCode.trim().length === 0) {
+      if (renderer !== null) {
+        renderer.cancelRender();
+      }
       setState(INITIAL_STATE);
       return;
     }
 
-    const renderer = rendererRef.current;
     if (renderer === null) {
       return;
     }
@@ -98,5 +114,50 @@ export function useOpenScad(scadCode: string): OpenScadState {
     };
   }, [scadCode]);
 
-  return state;
+  useEffect(() => {
+    if (state.status !== 'rendering') {
+      setElapsedMs(0);
+      return;
+    }
+
+    const startedAt = Date.now();
+    setElapsedMs(0);
+    const intervalId = setInterval(() => {
+      setElapsedMs(Date.now() - startedAt);
+    }, ELAPSED_UPDATE_INTERVAL_MS);
+
+    return () => {
+      clearInterval(intervalId);
+    };
+  }, [state.status, scadCode]);
+
+  const cancelRender = useCallback((): void => {
+    const renderer = rendererRef.current;
+    if (renderer !== null) {
+      renderer.cancelRender();
+    }
+    setElapsedMs(0);
+    setState((current) => {
+      if (current.status !== 'rendering') {
+        return current;
+      }
+      return {
+        status: current.stl !== null ? 'success' : 'idle',
+        stl: current.stl,
+        renderedCode: current.renderedCode,
+        error: null,
+        log: current.log,
+      };
+    });
+  }, []);
+
+  return {
+    status: state.status,
+    stl: state.stl,
+    renderedCode: state.renderedCode,
+    error: state.error,
+    log: state.log,
+    elapsedMs,
+    cancelRender,
+  };
 }

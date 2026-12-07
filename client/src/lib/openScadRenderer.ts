@@ -114,6 +114,31 @@ export class OpenScadRenderer {
     });
   }
 
+  /**
+   * Aborts any in-flight asset fetch, terminates the active worker, clears the
+   * worker timeout, and rejects pending renders with `RenderCancelledError` so
+   * the next `render()` spawns a fresh worker immediately.
+   */
+  cancelRender(): void {
+    if (this.disposed) {
+      return;
+    }
+
+    if (this.activeTask !== null) {
+      const task = this.activeTask;
+      this.activeTask = null;
+      this.cancelTask(task);
+    }
+
+    if (this.queuedTask !== null) {
+      const queued = this.queuedTask;
+      this.queuedTask = null;
+      this.cancelTask(queued);
+    }
+
+    this.terminateWorker();
+  }
+
   dispose(): void {
     this.disposed = true;
 

@@ -725,6 +725,8 @@ describe('Milestone 9 adversarial security & correctness challenge', () => {
         overhangPercent: 0,
         floatingIslandCount: 0,
         overhangTriangleIndices: [],
+        openEdgeCount: 0,
+        isWatertight: false,
       });
 
       const fuzzyGeom = new THREE.BufferGeometry();
@@ -828,6 +830,8 @@ describe('Milestone 9 adversarial security & correctness challenge', () => {
         overhangPercent: 16.7,
         floatingIslandCount: 0,
         overhangTriangleIndices: [-1, 999],
+        openEdgeCount: 0,
+        isWatertight: true,
       });
       assert.equal(emptyHi.getAttribute('position'), undefined);
 
