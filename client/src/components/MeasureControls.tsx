@@ -1,10 +1,5 @@
+import type { MeasurePoint3d } from '../lib/printabilityCheck';
 import './MeasureControls.css';
-
-export interface MeasurePoint3d {
-  x: number;
-  y: number;
-  z: number;
-}
 
 interface MeasureControlsProps {
   pointA: MeasurePoint3d | null;

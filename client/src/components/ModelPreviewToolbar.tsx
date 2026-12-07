@@ -1,0 +1,281 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { getApiErrorMessage } from '../api/httpClient';
+import type { ParsedModel } from '../lib/laserUtils';
+import { exportModelFile, type ExportFormat } from '../lib/meshExporter';
+import type { PrintabilityAnalysis } from '../lib/printabilityCheck';
+import { computeStlPrintStats } from '../lib/stlPrintStats';
+import ErrorBanner from './ErrorBanner';
+
+const BUILD_PLATE_MM = 220;
+
+interface ModelPreviewToolbarProps {
+  projectId: number;
+  scadCode: string;
+  laserClearTick: number;
+  isOwner: boolean;
+  editingEnabled: boolean;
+  parsedModel: ParsedModel | null;
+  printability: PrintabilityAnalysis | null;
+  activeTool: 'none' | 'laser' | 'edit3d' | 'measure';
+  wireframe: boolean;
+  showOverhangs: boolean;
+  exportReady: boolean;
+  exportStl: ArrayBuffer | null;
+  exportFileName: string | null;
+  onToggleTool: (tool: 'laser' | 'edit3d' | 'measure') => void;
+  onResetView: () => void;
+  onToggleWireframe: () => void;
+  onToggleOverhangs: () => void;
+}
+
+function formatMm(value: number): string {
+  return value.toFixed(1);
+}
+
+function formatCompactStat(value: number): string {
+  if (value > 0 && value < 1) {
+    return value.toFixed(2);
+  }
+  return value.toFixed(1);
+}
+
+function controlClassName(active: boolean): string {
+  if (active) {
+    return 'btn btn-ghost model-preview-control model-preview-control-active';
+  }
+  return 'btn btn-ghost model-preview-control';
+}
+
+export default function ModelPreviewToolbar(props: ModelPreviewToolbarProps) {
+  const [exportingFormat, setExportingFormat] = useState<ExportFormat | null>(null);
+  const [exportError, setExportError] = useState('');
+
+  const mountedRef = useRef(true);
+  const projectIdRef = useRef(props.projectId);
+  projectIdRef.current = props.projectId;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    setExportError('');
+  }, [props.projectId, props.scadCode, props.laserClearTick]);
+
+  const parsedModel = props.parsedModel;
+  const printability = props.printability;
+
+  const printStats = useMemo(() => {
+    if (parsedModel === null) {
+      return null;
+    }
+    return computeStlPrintStats(parsedModel.geometry);
+  }, [parsedModel]);
+
+  async function handleExport(format: ExportFormat): Promise<void> {
+    if (
+      exportingFormat !== null
+      || !props.exportReady
+      || props.exportStl === null
+      || props.exportFileName === null
+      || parsedModel === null
+    ) {
+      return;
+    }
+    const targetProjectId = props.projectId;
+    setExportingFormat(format);
+    setExportError('');
+    try {
+      await exportModelFile(
+        props.exportStl,
+        parsedModel.geometry,
+        props.exportFileName,
+        format,
+      );
+    } catch (caught) {
+      if (mountedRef.current && projectIdRef.current === targetProjectId) {
+        setExportError(getApiErrorMessage(caught));
+      }
+    } finally {
+      if (mountedRef.current) {
+        setExportingFormat(null);
+      }
+    }
+  }
+
+  const exceedsBuildPlate =
+    parsedModel !== null
+    && (parsedModel.dimensions.x > BUILD_PLATE_MM || parsedModel.dimensions.y > BUILD_PLATE_MM);
+
+  const exportDisabled =
+    !props.exportReady
+    || props.exportStl === null
+    || props.exportFileName === null
+    || parsedModel === null
+    || exportingFormat !== null;
+
+  let overhangBadgeLabel = '';
+  if (props.showOverhangs && printability !== null) {
+    if (printability.overhangTriangleCount > 0) {
+      const pctText =
+        printability.overhangPercent > 0 ? String(printability.overhangPercent) : '<0.1';
+      overhangBadgeLabel = `${pctText}% overhangs (>45°)`;
+    } else {
+      overhangBadgeLabel = 'No steep overhangs (>45°)';
+    }
+  }
+
+  let floatingWarningLabel = '';
+  if (printability !== null && printability.floatingIslandCount > 0) {
+    floatingWarningLabel =
+      printability.floatingIslandCount === 1
+        ? 'Floating part detected — needs supports'
+        : `Floating parts (${printability.floatingIslandCount}) — needs supports`;
+  }
+
+  return (
+    <>
+      <div className="model-preview-toolbar">
+        <div className="model-preview-meta">
+          <div className="model-preview-dimensions">
+            {parsedModel !== null ? (
+              <span>
+                {formatMm(parsedModel.dimensions.x)} × {formatMm(parsedModel.dimensions.y)} ×{' '}
+                {formatMm(parsedModel.dimensions.z)} mm
+              </span>
+            ) : (
+              <span className="muted">No model rendered</span>
+            )}
+          </div>
+          {printStats !== null && printStats.triangleCount > 0 ? (
+            <div className="model-preview-stats">
+              {`${formatCompactStat(printStats.volumeCm3)} cm³ · ~${formatCompactStat(printStats.estimatedWeightGrams)}g PLA · ${printStats.triangleCount.toLocaleString()} tris`}
+            </div>
+          ) : null}
+          {exceedsBuildPlate ? (
+            <span className="model-preview-plate-warning">Exceeds 220×220 mm plate</span>
+          ) : null}
+          {floatingWarningLabel.length > 0 ? (
+            <span className="model-preview-floating-warning" role="status">
+              {floatingWarningLabel}
+            </span>
+          ) : null}
+          {overhangBadgeLabel.length > 0 && printability !== null ? (
+            <span
+              className={
+                printability.overhangTriangleCount > 0
+                  ? 'model-preview-overhang-badge model-preview-overhang-badge-warn'
+                  : 'model-preview-overhang-badge model-preview-overhang-badge-ok'
+              }
+              role="status"
+            >
+              {overhangBadgeLabel}
+            </span>
+          ) : null}
+        </div>
+        <div className="model-preview-actions">
+          {props.isOwner ? (
+            <>
+              <button
+                type="button"
+                className={controlClassName(props.activeTool === 'laser')}
+                aria-pressed={props.activeTool === 'laser'}
+                disabled={!props.editingEnabled || parsedModel === null}
+                onClick={() => props.onToggleTool('laser')}
+              >
+                Laser
+              </button>
+              <button
+                type="button"
+                className={controlClassName(props.activeTool === 'edit3d')}
+                aria-pressed={props.activeTool === 'edit3d'}
+                disabled={!props.editingEnabled || parsedModel === null}
+                onClick={() => props.onToggleTool('edit3d')}
+              >
+                3D Edit
+              </button>
+            </>
+          ) : null}
+          <button
+            type="button"
+            className={controlClassName(props.activeTool === 'measure')}
+            aria-pressed={props.activeTool === 'measure'}
+            disabled={parsedModel === null}
+            onClick={() => props.onToggleTool('measure')}
+          >
+            Measure
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost model-preview-control"
+            disabled={parsedModel === null}
+            onClick={props.onResetView}
+          >
+            Reset View
+          </button>
+          <button
+            type="button"
+            className={controlClassName(props.wireframe)}
+            aria-pressed={props.wireframe}
+            disabled={parsedModel === null}
+            onClick={props.onToggleWireframe}
+          >
+            Wireframe
+          </button>
+          <button
+            type="button"
+            className={controlClassName(props.showOverhangs)}
+            aria-pressed={props.showOverhangs}
+            disabled={parsedModel === null}
+            onClick={props.onToggleOverhangs}
+          >
+            Overhangs
+          </button>
+          <div className="model-preview-export-group" role="group" aria-label="Export 3D model">
+            <button
+              type="button"
+              className="btn btn-primary model-preview-download"
+              disabled={exportDisabled}
+              onClick={() => {
+                void handleExport('stl');
+              }}
+            >
+              Download STL
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost model-preview-export-btn"
+              title="Download Wavefront OBJ"
+              disabled={exportDisabled}
+              onClick={() => {
+                void handleExport('obj');
+              }}
+            >
+              {exportingFormat === 'obj' ? 'OBJ…' : 'OBJ'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost model-preview-export-btn"
+              title="Download binary glTF (GLB)"
+              disabled={exportDisabled}
+              onClick={() => {
+                void handleExport('glb');
+              }}
+            >
+              {exportingFormat === 'glb' ? 'GLB…' : 'GLB'}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {exportError.length > 0 ? (
+        <div className="model-preview-export-error">
+          <ErrorBanner message={exportError} />
+        </div>
+      ) : null}
+    </>
+  );
+}

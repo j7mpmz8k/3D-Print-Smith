@@ -1,6 +1,10 @@
 import type { NextFunction, Request, Response } from 'express';
 import { BadRequestError } from '../errors';
-import { ProjectModel, type ProjectPatch } from '../models/projectModel';
+import {
+  containsLoneSurrogate,
+  ProjectModel,
+  type ProjectPatch,
+} from '../models/projectModel';
 import { parsePositiveIntId, requireSessionUserId } from './requestHelpers';
 
 const MAX_VERSION_ID = 2147483647;
@@ -28,6 +32,9 @@ function parseStarterScadCode(value: unknown): string | null {
   }
   if (value.includes('\u0000')) {
     throw new BadRequestError('scadCode must not contain NUL characters');
+  }
+  if (containsLoneSurrogate(value)) {
+    throw new BadRequestError('scadCode contains invalid characters');
   }
   return value;
 }

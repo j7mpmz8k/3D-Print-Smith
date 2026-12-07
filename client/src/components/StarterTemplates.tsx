@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import type { ProjectDetail } from '../api/projectsApi';
 import { getApiErrorMessage } from '../api/httpClient';
@@ -82,6 +82,14 @@ export default function StarterTemplates(props: StarterTemplatesProps) {
   const navigate = useNavigate();
   const [creatingId, setCreatingId] = useState<string | null>(null);
   const [error, setError] = useState('');
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   async function handleSelect(template: StarterTemplate): Promise<void> {
     if (creatingId !== null) {
@@ -91,12 +99,18 @@ export default function StarterTemplates(props: StarterTemplatesProps) {
     setCreatingId(template.id);
     try {
       const created = await props.onCreateTemplate(template.title, template.scadCode);
-      const query = template.openTab === 'cad' ? '?tab=cad' : '';
-      navigate(`/projects/${created.projectId}${query}`);
+      if (isMountedRef.current) {
+        const query = template.openTab === 'cad' ? '?tab=cad' : '';
+        navigate(`/projects/${created.projectId}${query}`);
+      }
     } catch (caught) {
-      setError(getApiErrorMessage(caught));
+      if (isMountedRef.current) {
+        setError(getApiErrorMessage(caught));
+      }
     } finally {
-      setCreatingId(null);
+      if (isMountedRef.current) {
+        setCreatingId(null);
+      }
     }
   }
 

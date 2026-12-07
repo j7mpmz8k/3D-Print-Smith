@@ -15,9 +15,9 @@ import {
 } from '../lib/meshIslands';
 import {
   buildOverhangHighlightGeometry,
+  type MeasurePoint3d,
   type PrintabilityAnalysis,
 } from '../lib/printabilityCheck';
-import type { MeasurePoint3d } from './MeasureControls';
 
 const MAX_THUMBNAIL_WIDTH = 640;
 const MAX_THUMBNAIL_HEIGHT = 480;
@@ -64,6 +64,7 @@ export interface SceneBridge {
 export default function PreviewScene(props: PreviewSceneProps) {
   const controlsRef = useRef<ComponentRef<typeof OrbitControls> | null>(null);
   const meshRef = useRef<THREE.Mesh | null>(null);
+  const overlaysGroupRef = useRef<THREE.Group | null>(null);
   const camera = useThree().camera;
   const gl = useThree().gl;
   const scene = useThree().scene;
@@ -193,7 +194,13 @@ export default function PreviewScene(props: PreviewSceneProps) {
       if (callback === null) {
         return;
       }
+      const overlaysGroup = overlaysGroupRef.current;
+      const prevOverlaysVisible = overlaysGroup !== null ? overlaysGroup.visible : true;
       try {
+        if (overlaysGroup !== null) {
+          overlaysGroup.visible = false;
+        }
+        gl.render(scene, camera);
         const source = gl.domElement;
         const scale = Math.min(
           MAX_THUMBNAIL_WIDTH / source.width,
@@ -217,6 +224,11 @@ export default function PreviewScene(props: PreviewSceneProps) {
         }, 'image/png');
       } catch {
         // Snapshotting is best-effort: never crash the preview or show an error.
+      } finally {
+        if (overlaysGroup !== null && overlaysGroup.visible !== prevOverlaysVisible) {
+          overlaysGroup.visible = prevOverlaysVisible;
+          gl.render(scene, camera);
+        }
       }
     }
 
@@ -229,7 +241,7 @@ export default function PreviewScene(props: PreviewSceneProps) {
       cancelAnimationFrame(outerFrameId);
       cancelAnimationFrame(innerFrameId);
     };
-  }, [model, gl, captureVersionId]);
+  }, [model, gl, scene, camera, captureVersionId]);
 
   const highlightGeometry = useMemo<THREE.BufferGeometry | null>(() => {
     if (
@@ -418,95 +430,98 @@ export default function PreviewScene(props: PreviewSceneProps) {
           />
         </mesh>
       ) : null}
-      {overhangGeometry !== null ? (
-        <mesh
-          geometry={overhangGeometry}
-          rotation={[-Math.PI / 2, 0, 0]}
-          renderOrder={2}
-          raycast={NOOP_RAYCAST}
-        >
-          <meshStandardMaterial
-            color="#f97316"
-            emissive="#c2410c"
-            emissiveIntensity={0.25}
-            roughness={0.45}
-            metalness={0.05}
-            polygonOffset
-            polygonOffsetFactor={-1}
-            polygonOffsetUnits={-2}
-          />
-        </mesh>
-      ) : null}
-      {highlightGeometry !== null ? (
-        <mesh
-          geometry={highlightGeometry}
-          rotation={[-Math.PI / 2, 0, 0]}
-          renderOrder={3}
-          raycast={NOOP_RAYCAST}
-        >
-          <meshStandardMaterial
-            color="#ef4444"
-            emissive="#991b1b"
-            emissiveIntensity={0.35}
-            transparent
-            opacity={0.55}
-            polygonOffset
-            polygonOffsetFactor={-1}
-            polygonOffsetUnits={-1}
-            depthWrite={false}
-          />
-        </mesh>
-      ) : null}
-      {props.measureActive && model !== null ? (
-        <group rotation={[-Math.PI / 2, 0, 0]}>
-          {props.measurePointA !== null ? (
-            <mesh
-              position={[
-                props.measurePointA.x,
-                props.measurePointA.y,
-                props.measurePointA.z,
-              ]}
-              renderOrder={5}
-              raycast={NOOP_RAYCAST}
-            >
-              <sphereGeometry args={[measurePinRadius, 16, 16]} />
-              <meshBasicMaterial color="#06b6d4" depthTest={false} />
-            </mesh>
-          ) : null}
-          {props.measurePointB !== null ? (
-            <mesh
-              position={[
-                props.measurePointB.x,
-                props.measurePointB.y,
-                props.measurePointB.z,
-              ]}
-              renderOrder={5}
-              raycast={NOOP_RAYCAST}
-            >
-              <sphereGeometry args={[measurePinRadius, 16, 16]} />
-              <meshBasicMaterial color="#06b6d4" depthTest={false} />
-            </mesh>
-          ) : null}
-          {measureLine !== null ? <primitive object={measureLine} /> : null}
-        </group>
-      ) : null}
-      {props.planeCutVisible && model !== null ? (
-        <mesh
-          position={[0, props.planeCutZMm, 0]}
-          rotation={[-Math.PI / 2, 0, 0]}
-          renderOrder={2}
-          raycast={NOOP_RAYCAST}
-        >
-          <planeGeometry args={[cutPlaneSize, cutPlaneSize]} />
-          <meshBasicMaterial
-            color="#d97706"
-            transparent
-            opacity={0.3}
-            side={THREE.DoubleSide}
-            depthWrite={false}
-          />
-        </mesh>
-      ) : null}
+      <group ref={overlaysGroupRef}>
+        {overhangGeometry !== null ? (
+          <mesh
+            geometry={overhangGeometry}
+            rotation={[-Math.PI / 2, 0, 0]}
+            renderOrder={2}
+            raycast={NOOP_RAYCAST}
+          >
+            <meshStandardMaterial
+              color="#f97316"
+              emissive="#c2410c"
+              emissiveIntensity={0.25}
+              roughness={0.45}
+              metalness={0.05}
+              side={THREE.DoubleSide}
+              polygonOffset
+              polygonOffsetFactor={-1}
+              polygonOffsetUnits={-2}
+            />
+          </mesh>
+        ) : null}
+        {highlightGeometry !== null ? (
+          <mesh
+            geometry={highlightGeometry}
+            rotation={[-Math.PI / 2, 0, 0]}
+            renderOrder={3}
+            raycast={NOOP_RAYCAST}
+          >
+            <meshStandardMaterial
+              color="#ef4444"
+              emissive="#991b1b"
+              emissiveIntensity={0.35}
+              transparent
+              opacity={0.55}
+              polygonOffset
+              polygonOffsetFactor={-1}
+              polygonOffsetUnits={-1}
+              depthWrite={false}
+            />
+          </mesh>
+        ) : null}
+        {props.measureActive && model !== null ? (
+          <group rotation={[-Math.PI / 2, 0, 0]}>
+            {props.measurePointA !== null ? (
+              <mesh
+                position={[
+                  props.measurePointA.x,
+                  props.measurePointA.y,
+                  props.measurePointA.z,
+                ]}
+                renderOrder={5}
+                raycast={NOOP_RAYCAST}
+              >
+                <sphereGeometry args={[measurePinRadius, 16, 16]} />
+                <meshBasicMaterial color="#06b6d4" depthTest={false} />
+              </mesh>
+            ) : null}
+            {props.measurePointB !== null ? (
+              <mesh
+                position={[
+                  props.measurePointB.x,
+                  props.measurePointB.y,
+                  props.measurePointB.z,
+                ]}
+                renderOrder={5}
+                raycast={NOOP_RAYCAST}
+              >
+                <sphereGeometry args={[measurePinRadius, 16, 16]} />
+                <meshBasicMaterial color="#06b6d4" depthTest={false} />
+              </mesh>
+            ) : null}
+            {measureLine !== null ? <primitive object={measureLine} /> : null}
+          </group>
+        ) : null}
+        {props.planeCutVisible && model !== null ? (
+          <mesh
+            position={[0, props.planeCutZMm, 0]}
+            rotation={[-Math.PI / 2, 0, 0]}
+            renderOrder={2}
+            raycast={NOOP_RAYCAST}
+          >
+            <planeGeometry args={[cutPlaneSize, cutPlaneSize]} />
+            <meshBasicMaterial
+              color="#d97706"
+              transparent
+              opacity={0.3}
+              side={THREE.DoubleSide}
+              depthWrite={false}
+            />
+          </mesh>
+        ) : null}
+      </group>
       <OrbitControls
         ref={controlsRef}
         makeDefault

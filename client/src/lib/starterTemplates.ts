@@ -1,12 +1,3 @@
-export interface StarterTemplate {
-  id: string;
-  title: string;
-  subtitle: string;
-  badge: string;
-  openTab: 'images' | 'cad';
-  scadCode: string | null;
-}
-
 const PHONE_STAND_SCAD = `// Parametric Phone Stand
 width = 75; // [50:120]
 depth = 85; // [60:120]
@@ -161,6 +152,15 @@ module keychain_tag() {
 
 keychain_tag();
 `;
+
+export interface StarterTemplate {
+  id: string;
+  title: string;
+  subtitle: string;
+  badge: string;
+  openTab: 'images' | 'cad';
+  scadCode: string | null;
+}
 
 export const STARTER_TEMPLATES: StarterTemplate[] = [
   {

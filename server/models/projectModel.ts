@@ -266,6 +266,9 @@ function validateStarterScadCode(scadCode: string): string {
   if (scadCode.includes('\u0000')) {
     throw new BadRequestError('scadCode must not contain NUL characters');
   }
+  if (containsLoneSurrogate(scadCode)) {
+    throw new BadRequestError('scadCode contains invalid characters');
+  }
   return scadCode;
 }
 
@@ -309,6 +312,17 @@ export interface ProjectPatch {
   title: string | null;
   description: string | null;
   visibility: Visibility | null;
+}
+
+export function containsLoneSurrogate(value: string): boolean {
+  let index = 0;
+  while (index < value.length) {
+    if (isLoneSurrogateAt(value, index)) {
+      return true;
+    }
+    index += 1;
+  }
+  return false;
 }
 
 export class ProjectModel {

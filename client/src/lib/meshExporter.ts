@@ -10,10 +10,58 @@ const EXPORT_MESH_NAME = 'PrintSmithModel';
 const EXPORT_COLOR_HEX = 0xc86414;
 const OBJECT_URL_REVOKE_MS = 1000;
 
+function assertFiniteVertex(
+  positionAttr: THREE.BufferAttribute | THREE.InterleavedBufferAttribute,
+  vertexIndex: number,
+): void {
+  if (
+    !Number.isFinite(positionAttr.getX(vertexIndex))
+    || !Number.isFinite(positionAttr.getY(vertexIndex))
+    || !Number.isFinite(positionAttr.getZ(vertexIndex))
+  ) {
+    throw new Error('Cannot export a 3D model with non-finite vertex coordinates.');
+  }
+}
+
 function assertNonEmptyGeometry(geometry: THREE.BufferGeometry): void {
   const positionAttr = geometry.getAttribute('position');
   if (positionAttr === undefined || positionAttr.count < 3) {
     throw new Error('Cannot export an empty 3D model.');
+  }
+
+  const indexAttr = geometry.getIndex();
+  const vertexCount = positionAttr.count;
+  const triangleCount =
+    indexAttr !== null ? Math.floor(indexAttr.count / 3) : Math.floor(vertexCount / 3);
+  if (triangleCount < 1) {
+    throw new Error('Cannot export an empty 3D model with zero triangles.');
+  }
+
+  let triIndex = 0;
+  while (triIndex < triangleCount) {
+    const base = triIndex * 3;
+    const i0 = indexAttr !== null ? indexAttr.getX(base) : base;
+    const i1 = indexAttr !== null ? indexAttr.getX(base + 1) : base + 1;
+    const i2 = indexAttr !== null ? indexAttr.getX(base + 2) : base + 2;
+
+    if (
+      !Number.isInteger(i0)
+      || i0 < 0
+      || i0 >= vertexCount
+      || !Number.isInteger(i1)
+      || i1 < 0
+      || i1 >= vertexCount
+      || !Number.isInteger(i2)
+      || i2 < 0
+      || i2 >= vertexCount
+    ) {
+      throw new Error('Cannot export a 3D model with invalid triangle vertex indices.');
+    }
+
+    assertFiniteVertex(positionAttr, i0);
+    assertFiniteVertex(positionAttr, i1);
+    assertFiniteVertex(positionAttr, i2);
+    triIndex += 1;
   }
 }
 
@@ -25,7 +73,10 @@ function createExportMaterial(): THREE.MeshStandardMaterial {
   });
 }
 
-function buildDownloadFileName(baseFileName: string, extension: 'obj' | 'glb'): string {
+function buildDownloadFileName(
+  baseFileName: string,
+  extension: 'stl' | 'obj' | 'glb',
+): string {
   const trimmed = baseFileName.trim();
   const stripped = trimmed.replace(/\.(stl|obj|glb)$/i, '').trim();
   const stem = stripped.length > 0 ? stripped : 'model';
@@ -102,7 +153,7 @@ export async function exportModelFile(
 ): Promise<void> {
   switch (format) {
     case 'stl': {
-      downloadStl(stlBytes, baseFileName);
+      downloadStl(stlBytes, buildDownloadFileName(baseFileName, 'stl'));
       return;
     }
     case 'obj': {

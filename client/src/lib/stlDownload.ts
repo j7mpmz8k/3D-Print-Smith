@@ -1,12 +1,8 @@
 function normalizeStlFileName(fileName: string): string {
   const trimmed = fileName.trim();
-  if (trimmed.length === 0) {
-    return 'model.stl';
-  }
-  if (trimmed.toLowerCase().endsWith('.stl')) {
-    return trimmed;
-  }
-  return `${trimmed}.stl`;
+  const stripped = trimmed.replace(/\.(stl|obj|glb)$/i, '').trim();
+  const stem = stripped.length > 0 ? stripped : 'model';
+  return `${stem}.stl`;
 }
 
 /**

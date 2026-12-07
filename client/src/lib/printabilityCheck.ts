@@ -7,9 +7,14 @@
 import * as THREE from 'three';
 import { analyzeMeshIslands } from './meshIslands';
 
-const OVERHANG_NORMAL_Z_THRESHOLD = -Math.SQRT1_2;
+// Small float32 tolerance (~0.008 deg) prevents exact 45-degree OpenSCAD
+// chamfers quantized in binary STL Float32Array from false-positiving while
+// preserving detection of steeper (> 45 deg) overhangs.
+const OVERHANG_NORMAL_Z_THRESHOLD = -Math.SQRT1_2 - 1e-4;
 const BUILD_PLATE_Z_EPSILON = 0.2;
 const MIN_NORMAL_LENGTH = 1e-12;
+const VERTEX_QUANTIZE_SCALE = 1000;
+const WATERTIGHT_VOLUME_EPSILON = 1e-9;
 
 interface TriangleAccess {
   positionAttr: THREE.BufferAttribute | THREE.InterleavedBufferAttribute;
@@ -28,6 +33,23 @@ interface TriangleVertices {
   x2: number;
   y2: number;
   z2: number;
+}
+
+interface IslandVolumeStats {
+  minZ: number;
+  validTriCount: number;
+  hasRef: boolean;
+  refX: number;
+  refY: number;
+  refZ: number;
+  signedVol6: number;
+  edgeBalances: Map<string, number>;
+}
+
+interface OverhangCandidate {
+  triIndex: number;
+  islandId: number;
+  unitNz: number;
 }
 
 function getTriangleAccess(geometry: THREE.BufferGeometry): TriangleAccess | null {
@@ -98,6 +120,55 @@ function readFiniteTriangle(access: TriangleAccess, triIndex: number): TriangleV
   return { x0, y0, z0, x1, y1, z1, x2, y2, z2 };
 }
 
+function quantizeCoord(coord: number): number {
+  const rounded = Math.round(coord * VERTEX_QUANTIZE_SCALE);
+  if (rounded === 0) {
+    return 0;
+  }
+  return rounded;
+}
+
+function makeVertexKey(x: number, y: number, z: number): string {
+  return `${quantizeCoord(x)},${quantizeCoord(y)},${quantizeCoord(z)}`;
+}
+
+function recordDirectedEdge(
+  edgeBalances: Map<string, number>,
+  fromKey: string,
+  toKey: string,
+): void {
+  if (fromKey === toKey) {
+    return;
+  }
+  const isForward = fromKey < toKey;
+  const edgeKey = isForward ? `${fromKey}|${toKey}` : `${toKey}|${fromKey}`;
+  const current = edgeBalances.get(edgeKey);
+  const delta = isForward ? 1 : -1;
+  edgeBalances.set(edgeKey, (current === undefined ? 0 : current) + delta);
+}
+
+function isClosedInvertedIsland(stats: IslandVolumeStats): boolean {
+  if (
+    stats.validTriCount < 4
+    || stats.signedVol6 >= -WATERTIGHT_VOLUME_EPSILON
+    || stats.edgeBalances.size === 0
+  ) {
+    return false;
+  }
+  for (const balance of stats.edgeBalances.values()) {
+    if (balance !== 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export interface MeasurePoint3d {
+  x: number;
+  y: number;
+  z: number;
+}
+
 export interface PrintabilityAnalysis {
   overhangTriangleCount: number;
   totalTriangleCount: number;
@@ -124,14 +195,23 @@ export function analyzePrintability(geometry: THREE.BufferGeometry): Printabilit
   }
 
   const islandAnalysis = analyzeMeshIslands(geometry);
-  const islandMinZ: number[] = [];
+  const islandStats: IslandVolumeStats[] = [];
   let islandIdx = 0;
   while (islandIdx < islandAnalysis.islandCount) {
-    islandMinZ.push(Infinity);
+    islandStats.push({
+      minZ: Infinity,
+      validTriCount: 0,
+      hasRef: false,
+      refX: 0,
+      refY: 0,
+      refZ: 0,
+      signedVol6: 0,
+      edgeBalances: new Map<string, number>(),
+    });
     islandIdx += 1;
   }
 
-  const overhangTriangleIndices: number[] = [];
+  const candidates: OverhangCandidate[] = [];
   let totalTriangleCount = 0;
   let triIndex = 0;
   while (triIndex < access.triangleCount) {
@@ -150,21 +230,53 @@ export function analyzePrintability(geometry: THREE.BufferGeometry): Printabilit
       const len = Math.sqrt(nx * nx + ny * ny + nz * nz);
 
       if (len > MIN_NORMAL_LENGTH && Number.isFinite(len)) {
+        let islandId = -1;
         if (triIndex < islandAnalysis.triangleIslandIds.length) {
-          const islandId = islandAnalysis.triangleIslandIds[triIndex];
+          islandId = islandAnalysis.triangleIslandIds[triIndex];
           if (islandId >= 0) {
+            const stats = islandStats[islandId];
             const minTriZ = Math.min(tri.z0, tri.z1, tri.z2);
-            if (minTriZ < islandMinZ[islandId]) {
-              islandMinZ[islandId] = minTriZ;
+            if (minTriZ < stats.minZ) {
+              stats.minZ = minTriZ;
             }
+            if (!stats.hasRef) {
+              stats.hasRef = true;
+              stats.refX = tri.x0;
+              stats.refY = tri.y0;
+              stats.refZ = tri.z0;
+            }
+            const ax = tri.x0 - stats.refX;
+            const ay = tri.y0 - stats.refY;
+            const az = tri.z0 - stats.refZ;
+            const bx = tri.x1 - stats.refX;
+            const by = tri.y1 - stats.refY;
+            const bz = tri.z1 - stats.refZ;
+            const cx = tri.x2 - stats.refX;
+            const cy = tri.y2 - stats.refY;
+            const cz = tri.z2 - stats.refZ;
+            stats.signedVol6 +=
+              ax * (by * cz - bz * cy)
+              + ay * (bz * cx - bx * cz)
+              + az * (bx * cy - by * cx);
+            stats.validTriCount += 1;
+
+            const k0 = makeVertexKey(tri.x0, tri.y0, tri.z0);
+            const k1 = makeVertexKey(tri.x1, tri.y1, tri.z1);
+            const k2 = makeVertexKey(tri.x2, tri.y2, tri.z2);
+            recordDirectedEdge(stats.edgeBalances, k0, k1);
+            recordDirectedEdge(stats.edgeBalances, k1, k2);
+            recordDirectedEdge(stats.edgeBalances, k2, k0);
           }
         }
 
         totalTriangleCount += 1;
         const unitNz = nz / len;
         const maxTriZ = Math.max(tri.z0, tri.z1, tri.z2);
-        if (unitNz < OVERHANG_NORMAL_Z_THRESHOLD && maxTriZ > BUILD_PLATE_Z_EPSILON) {
-          overhangTriangleIndices.push(triIndex);
+        if (
+          maxTriZ > BUILD_PLATE_Z_EPSILON
+          && (unitNz < OVERHANG_NORMAL_Z_THRESHOLD || -unitNz < OVERHANG_NORMAL_Z_THRESHOLD)
+        ) {
+          candidates.push({ triIndex, islandId, unitNz });
         }
       }
     }
@@ -173,9 +285,20 @@ export function analyzePrintability(geometry: THREE.BufferGeometry): Printabilit
   }
 
   let floatingIslandCount = 0;
-  for (const minZ of islandMinZ) {
-    if (Number.isFinite(minZ) && minZ > BUILD_PLATE_Z_EPSILON) {
+  const islandInverted: boolean[] = [];
+  for (const stats of islandStats) {
+    if (Number.isFinite(stats.minZ) && stats.minZ > BUILD_PLATE_Z_EPSILON) {
       floatingIslandCount += 1;
+    }
+    islandInverted.push(isClosedInvertedIsland(stats));
+  }
+
+  const overhangTriangleIndices: number[] = [];
+  for (const candidate of candidates) {
+    const isInverted = candidate.islandId >= 0 && islandInverted[candidate.islandId];
+    const effectiveUnitNz = isInverted ? -candidate.unitNz : candidate.unitNz;
+    if (effectiveUnitNz < OVERHANG_NORMAL_Z_THRESHOLD) {
+      overhangTriangleIndices.push(candidate.triIndex);
     }
   }
 
@@ -221,18 +344,40 @@ export function buildOverhangHighlightGeometry(
       continue;
     }
 
+    const ux = tri.x1 - tri.x0;
+    const uy = tri.y1 - tri.y0;
+    const vx = tri.x2 - tri.x0;
+    const vy = tri.y2 - tri.y0;
+    const rawNz = ux * vy - uy * vx;
+
     positions[writeFloat] = tri.x0;
     positions[writeFloat + 1] = tri.y0;
     positions[writeFloat + 2] = tri.z0;
 
-    positions[writeFloat + 3] = tri.x1;
-    positions[writeFloat + 4] = tri.y1;
-    positions[writeFloat + 5] = tri.z1;
+    if (rawNz > 0) {
+      // Triangle came from an inward-wound closed island; reverse winding so
+      // highlight normals point outward along the downward overhang face.
+      positions[writeFloat + 3] = tri.x2;
+      positions[writeFloat + 4] = tri.y2;
+      positions[writeFloat + 5] = tri.z2;
 
-    positions[writeFloat + 6] = tri.x2;
-    positions[writeFloat + 7] = tri.y2;
-    positions[writeFloat + 8] = tri.z2;
+      positions[writeFloat + 6] = tri.x1;
+      positions[writeFloat + 7] = tri.y1;
+      positions[writeFloat + 8] = tri.z1;
+    } else {
+      positions[writeFloat + 3] = tri.x1;
+      positions[writeFloat + 4] = tri.y1;
+      positions[writeFloat + 5] = tri.z1;
+
+      positions[writeFloat + 6] = tri.x2;
+      positions[writeFloat + 7] = tri.y2;
+      positions[writeFloat + 8] = tri.z2;
+    }
     writeFloat += 9;
+  }
+
+  if (writeFloat === 0) {
+    return highlight;
   }
 
   const packed = writeFloat === positions.length ? positions : positions.slice(0, writeFloat);
