@@ -1,7 +1,18 @@
 import type { Pool, PoolClient } from 'pg';
-import { BadRequestError, NotFoundError } from '../errors';
+import { BadRequestError, ConflictError, NotFoundError } from '../errors';
 import type { CadStoredFormat } from '../services/cadValidation';
 import { ScadParser } from '../services/scadParser';
+import {
+  assertProjectCountQuota,
+  assertUserStorageQuota,
+  DEFAULT_STORAGE_QUOTAS,
+  type StorageQuotas,
+} from './storageQuotas';
+import {
+  containsForbiddenCharacter,
+  containsForbiddenDescriptionCharacter,
+  containsLoneSurrogate,
+} from './textValidation';
 import { VersionModel, type VersionDetail } from './versionModel';
 
 type Visibility = 'private' | 'public';
@@ -117,16 +128,10 @@ interface SourceProjectRow {
 interface SourceVersionRow {
   version_id: number;
   scad_code: string;
-  thumbnail_png: Buffer | null;
 }
 
-interface SourceImageRow {
+interface SourceImageIdRow {
   image_id: number;
-  original_filename: string;
-  mime_type: string;
-  width: number;
-  height: number;
-  data: Buffer;
 }
 
 interface SourceVersionImageRow {
@@ -134,23 +139,9 @@ interface SourceVersionImageRow {
   role: 'geometry' | 'reference';
 }
 
-interface SourceCadAssetRow {
+interface SourceCadAssetIdRow {
   cad_asset_id: number;
-  original_filename: string;
-  source_format: string;
   stored_format: CadStoredFormat;
-  mime_type: string;
-  triangle_count: number;
-  bbox_min_x: number;
-  bbox_min_y: number;
-  bbox_min_z: number;
-  bbox_max_x: number;
-  bbox_max_y: number;
-  bbox_max_z: number;
-  size_x: number;
-  size_y: number;
-  size_z: number;
-  data: Buffer;
 }
 
 const PROJECT_DETAIL_COLUMNS = `
@@ -187,49 +178,6 @@ function toExploreProjectSummary(row: ExploreProjectRow): ExploreProjectSummary 
 
 function escapeLikePattern(value: string): string {
   return value.replace(/[\\%_]/g, '\\$&');
-}
-
-function containsForbiddenCharacter(value: string): boolean {
-  for (const [index] of Array.from({ length: value.length }).entries()) {
-    const code = value.charCodeAt(index);
-    if (code <= 0x1f || code === 0x7f || (code >= 0x80 && code <= 0x9f)) {
-      return true;
-    }
-    if (isLoneSurrogateAt(value, index)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-// UTF-16 surrogate halves never appear alone in valid text: a high surrogate
-// must be followed by a low surrogate, and a low surrogate must follow one.
-function isLoneSurrogateAt(value: string, index: number): boolean {
-  const code = value.charCodeAt(index);
-  if (code >= 0xd800 && code <= 0xdbff) {
-    const next = index + 1 < value.length ? value.charCodeAt(index + 1) : 0;
-    return next < 0xdc00 || next > 0xdfff;
-  }
-  if (code >= 0xdc00 && code <= 0xdfff) {
-    const prev = index > 0 ? value.charCodeAt(index - 1) : 0;
-    return prev < 0xd800 || prev > 0xdbff;
-  }
-  return false;
-}
-
-// Multi-line descriptions may contain standard newlines and tabs, while NUL,
-// other C0 controls, DEL, C1 controls, and lone UTF-16 surrogates are blocked.
-function containsForbiddenDescriptionCharacter(value: string): boolean {
-  for (const [index] of Array.from({ length: value.length }).entries()) {
-    const code = value.charCodeAt(index);
-    const isAllowedWhitespace = code === 0x09 || code === 0x0a || code === 0x0d;
-    const isControl =
-      (code <= 0x1f && !isAllowedWhitespace) || code === 0x7f || (code >= 0x80 && code <= 0x9f);
-    if (isControl || isLoneSurrogateAt(value, index)) {
-      return true;
-    }
-  }
-  return false;
 }
 
 // Titles are trimmed and must land between 1 and 100 visible characters with
@@ -314,26 +262,22 @@ export interface ProjectPatch {
   visibility: Visibility | null;
 }
 
-export function containsLoneSurrogate(value: string): boolean {
-  let index = 0;
-  while (index < value.length) {
-    if (isLoneSurrogateAt(value, index)) {
-      return true;
-    }
-    index += 1;
-  }
-  return false;
-}
-
 export class ProjectModel {
   private pool: Pool;
   private versionModel: VersionModel;
   private scadParser: ScadParser;
+  private quotas: StorageQuotas;
 
-  constructor(pool: Pool, versionModel: VersionModel, scadParser: ScadParser) {
+  constructor(
+    pool: Pool,
+    versionModel: VersionModel,
+    scadParser: ScadParser,
+    quotas?: StorageQuotas,
+  ) {
     this.pool = pool;
     this.versionModel = versionModel;
     this.scadParser = scadParser;
+    this.quotas = quotas === undefined ? DEFAULT_STORAGE_QUOTAS : quotas;
   }
 
   async listOwned(userId: number): Promise<ProjectSummary[]> {
@@ -432,6 +376,7 @@ export class ProjectModel {
     const effectiveScadCode =
       starterScadCode === null ? STARTER_SCAD_CODE : validateStarterScadCode(starterScadCode);
     const projectId = await this.withTransaction(async (client) => {
+      await assertProjectCountQuota(client, userId, this.quotas.maxProjectsPerUser);
       const inserted = await client.query<{ project_id: number }>(
         'INSERT INTO projects (owner_user_id, title) VALUES ($1, $2) RETURNING project_id',
         [userId, trimmedTitle],
@@ -458,7 +403,7 @@ export class ProjectModel {
       const sourceProject = projectResult.rows[0];
 
       const versionResult = await client.query<SourceVersionRow>(
-        `SELECT version_id, scad_code, thumbnail_png
+        `SELECT version_id, scad_code
          FROM versions
          WHERE version_id = $1 AND project_id = $2`,
         [versionId, sourceProjectId],
@@ -468,14 +413,22 @@ export class ProjectModel {
       }
       const sourceVersion = versionResult.rows[0];
 
-      const imageResult = await client.query<SourceImageRow>(
-        `SELECT DISTINCT i.image_id, i.original_filename, i.mime_type, i.width, i.height, i.data
+      await assertProjectCountQuota(client, userId, this.quotas.maxProjectsPerUser);
+
+      const imageResult = await client.query<SourceImageIdRow>(
+        `SELECT DISTINCT i.image_id
          FROM version_images vi
          JOIN images i ON i.image_id = vi.image_id
          WHERE vi.version_id = $1
          ORDER BY i.image_id ASC`,
         [versionId],
       );
+      if (imageResult.rows.length > this.quotas.maxImagesPerProject) {
+        throw new ConflictError(
+          `Image limit reached (maximum ${this.quotas.maxImagesPerProject} images per project)`,
+        );
+      }
+
       const linkResult = await client.query<SourceVersionImageRow>(
         `SELECT image_id, role
          FROM version_images
@@ -483,17 +436,49 @@ export class ProjectModel {
          ORDER BY role ASC, image_id ASC`,
         [versionId],
       );
-      const cadAssetResult = await client.query<SourceCadAssetRow>(
-        `SELECT ca.cad_asset_id, ca.original_filename, ca.source_format, ca.stored_format,
-                ca.mime_type, ca.triangle_count,
-                ca.bbox_min_x, ca.bbox_min_y, ca.bbox_min_z,
-                ca.bbox_max_x, ca.bbox_max_y, ca.bbox_max_z,
-                ca.size_x, ca.size_y, ca.size_z, ca.data
+
+      const cadAssetResult = await client.query<SourceCadAssetIdRow>(
+        `SELECT ca.cad_asset_id, ca.stored_format
          FROM version_cad_assets vca
          JOIN cad_assets ca ON ca.cad_asset_id = vca.cad_asset_id
          WHERE vca.version_id = $1
          ORDER BY ca.cad_asset_id ASC`,
         [versionId],
+      );
+      if (cadAssetResult.rows.length > this.quotas.maxCadAssetsPerProject) {
+        throw new ConflictError(
+          `CAD asset limit reached (maximum ${this.quotas.maxCadAssetsPerProject} CAD assets per project)`,
+        );
+      }
+
+      const incomingBytesResult = await client.query<{ image_bytes: string; cad_bytes: string }>(
+        `SELECT
+           COALESCE(
+             (SELECT SUM(octet_length(i.data))
+              FROM images i
+              WHERE i.image_id IN (
+                SELECT DISTINCT vi.image_id FROM version_images vi WHERE vi.version_id = $1
+              )),
+             0
+           ) AS image_bytes,
+           COALESCE(
+             (SELECT SUM(octet_length(ca.data))
+              FROM cad_assets ca
+              WHERE ca.cad_asset_id IN (
+                SELECT DISTINCT vca.cad_asset_id FROM version_cad_assets vca WHERE vca.version_id = $1
+              )),
+             0
+           ) AS cad_bytes`,
+        [versionId],
+      );
+      const incomingBytes =
+        Number(incomingBytesResult.rows[0].image_bytes) +
+        Number(incomingBytesResult.rows[0].cad_bytes);
+      await assertUserStorageQuota(
+        client,
+        userId,
+        incomingBytes,
+        this.quotas.maxUserStorageBytes,
       );
 
       const newTitle = validateTitle(deriveRemixTitle(sourceProject.title));
@@ -506,60 +491,47 @@ export class ProjectModel {
       );
       const createdProjectId = Number(insertedProject.rows[0].project_id);
 
+      // Copy binary bytea rows directly inside PostgreSQL so large images,
+      // CAD assets, and thumbnails never enter Node.js memory during remix.
       const idMap = new Map<number, number>();
       const copiedNewImageIds = new Set<number>();
       for (const imageRow of imageResult.rows) {
+        const sourceImageId = Number(imageRow.image_id);
         const insertedImage = await client.query<{ image_id: number }>(
           `INSERT INTO images
              (project_id, derived_from_image_id, original_filename, mime_type, width, height, data)
-           VALUES ($1, NULL, $2, $3, $4, $5, $6)
+           SELECT $1, NULL, original_filename, mime_type, width, height, data
+           FROM images
+           WHERE image_id = $2
            RETURNING image_id`,
-          [
-            createdProjectId,
-            imageRow.original_filename,
-            imageRow.mime_type,
-            imageRow.width,
-            imageRow.height,
-            imageRow.data,
-          ],
+          [createdProjectId, sourceImageId],
         );
         const newImageId = Number(insertedImage.rows[0].image_id);
-        idMap.set(Number(imageRow.image_id), newImageId);
+        idMap.set(sourceImageId, newImageId);
         copiedNewImageIds.add(newImageId);
       }
 
       const cadIdMap = new Map<number, number>();
       const copiedNewCadAssets = new Map<number, CadStoredFormat>();
       for (const cadRow of cadAssetResult.rows) {
+        const sourceCadAssetId = Number(cadRow.cad_asset_id);
         const insertedCad = await client.query<{ cad_asset_id: number }>(
           `INSERT INTO cad_assets (
              project_id, original_filename, source_format, stored_format, mime_type,
              triangle_count, bbox_min_x, bbox_min_y, bbox_min_z,
              bbox_max_x, bbox_max_y, bbox_max_z, size_x, size_y, size_z, data
            )
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+           SELECT
+             $1, original_filename, source_format, stored_format, mime_type,
+             triangle_count, bbox_min_x, bbox_min_y, bbox_min_z,
+             bbox_max_x, bbox_max_y, bbox_max_z, size_x, size_y, size_z, data
+           FROM cad_assets
+           WHERE cad_asset_id = $2
            RETURNING cad_asset_id`,
-          [
-            createdProjectId,
-            cadRow.original_filename,
-            cadRow.source_format,
-            cadRow.stored_format,
-            cadRow.mime_type,
-            cadRow.triangle_count,
-            cadRow.bbox_min_x,
-            cadRow.bbox_min_y,
-            cadRow.bbox_min_z,
-            cadRow.bbox_max_x,
-            cadRow.bbox_max_y,
-            cadRow.bbox_max_z,
-            cadRow.size_x,
-            cadRow.size_y,
-            cadRow.size_z,
-            cadRow.data,
-          ],
+          [createdProjectId, sourceCadAssetId],
         );
         const newCadAssetId = Number(insertedCad.rows[0].cad_asset_id);
-        cadIdMap.set(Number(cadRow.cad_asset_id), newCadAssetId);
+        cadIdMap.set(sourceCadAssetId, newCadAssetId);
         copiedNewCadAssets.set(newCadAssetId, cadRow.stored_format);
       }
 
@@ -574,9 +546,11 @@ export class ProjectModel {
       const insertedVersion = await client.query<{ version_id: number }>(
         `INSERT INTO versions
            (project_id, parent_version_id, version_number, scad_code, source, prompt, thumbnail_png)
-         VALUES ($1, NULL, 1, $2, 'remix', NULL, $3)
+         SELECT $1, NULL, 1, $2, 'remix', NULL, thumbnail_png
+         FROM versions
+         WHERE version_id = $3
          RETURNING version_id`,
-        [createdProjectId, rewrittenScadCode, sourceVersion.thumbnail_png],
+        [createdProjectId, rewrittenScadCode, versionId],
       );
       const newVersionId = Number(insertedVersion.rows[0].version_id);
 

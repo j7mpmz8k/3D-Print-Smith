@@ -85,9 +85,13 @@ export default function CodePanel(props: CodePanelProps) {
     try {
       await props.onSave(props.code);
     } catch (caught) {
-      setError(getApiErrorMessage(caught));
+      if (mountedRef.current) {
+        setError(getApiErrorMessage(caught));
+      }
     } finally {
-      setSaving(false);
+      if (mountedRef.current) {
+        setSaving(false);
+      }
     }
   }
 
@@ -183,7 +187,7 @@ export default function CodePanel(props: CodePanelProps) {
         <CodeMirror
           value={props.code}
           height="240px"
-          theme="light"
+          theme="none"
           readOnly={props.readOnly}
           basicSetup={{ lineNumbers: true, foldGutter: false }}
           onChange={props.onChange}

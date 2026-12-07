@@ -1,15 +1,22 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { ChangeEvent, PointerEvent as ReactPointerEvent } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { ChangeEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { Canvas } from '@react-three/fiber';
-import type { AiLaserHighlight, LaserColor } from '../api/aiApi';
+import type { AiLaserHighlight } from '../api/aiApi';
 import type { CadAssetMeta, CadStoredFormat } from '../api/cadAssetsApi';
-import { ApiError, getApiErrorMessage } from '../api/httpClient';
+import {
+  formatActionError,
+  getApiErrorMessage,
+  isAbortError,
+  shouldShowAiSettingsLink,
+} from '../api/httpClient';
+import { useLaserOverlay, type LaserSceneBridge } from '../hooks/useLaserOverlay';
 import { useOpenScad } from '../hooks/useOpenScad';
 import type { VersionSaveSource } from '../hooks/useProject';
+import { useViewportShortcuts } from '../hooks/useViewportShortcuts';
 import { generateCadImportScad } from '../lib/cadConverter';
-import { aggregateLaserHighlights, drawLaserCanvas, parseAndCenterStl } from '../lib/laserUtils';
-import type { LaserHit3d, LaserPoint2d, LaserStroke, ParsedModel } from '../lib/laserUtils';
+import { parseAndCenterStl } from '../lib/laserUtils';
+import type { LaserHit3d, ParsedModel } from '../lib/laserUtils';
 import { analyzeMeshIslands, exportGeometryWithoutIsland } from '../lib/meshIslands';
 import { analyzePrintability, type MeasurePoint3d } from '../lib/printabilityCheck';
 import {
@@ -22,7 +29,7 @@ import ErrorBanner from './ErrorBanner';
 import LaserControls from './LaserControls';
 import MeasureControls from './MeasureControls';
 import ModelPreviewToolbar from './ModelPreviewToolbar';
-import PreviewScene, { type CameraPreset, type SceneBridge } from './PreviewScene';
+import PreviewScene, { type CameraPreset } from './PreviewScene';
 import './ModelPreview.css';
 
 type PreviewTool = 'none' | 'laser' | 'edit3d' | 'measure';
@@ -35,7 +42,6 @@ interface CameraPresetButton {
 interface ModelPreviewProps {
   projectId: number;
   scadCode: string;
-  committedScadCode: string;
   downloadFileName: string;
   isOwner: boolean;
   editingEnabled: boolean;
@@ -84,7 +90,6 @@ interface MeasurePoints {
 }
 
 const RENDER_OVERLAY_DELAY_MS = 150;
-const MIN_STROKE_STEP_NORM = 0.002;
 const DEFAULT_DRILL_DIAMETER_MM = 3.2;
 const EMPTY_MEASURE_POINTS: MeasurePoints = { pointA: null, pointB: null };
 const CAMERA_PRESET_BUTTONS: CameraPresetButton[] = [
@@ -94,23 +99,6 @@ const CAMERA_PRESET_BUTTONS: CameraPresetButton[] = [
   { preset: 'iso', label: 'Iso' },
 ];
 
-function isAbortError(caught: unknown): boolean {
-  if (caught instanceof DOMException) {
-    return caught.name === 'AbortError';
-  }
-  return caught instanceof Error && caught.name === 'AbortError';
-}
-
-function needsAiSettingsLink(caught: unknown): boolean {
-  if (!(caught instanceof ApiError)) {
-    return false;
-  }
-  if (caught.status === 400 && caught.message.toLowerCase().includes('settings')) {
-    return true;
-  }
-  return caught.status === 502 && /status (401|403)\b/.test(caught.message);
-}
-
 function confirmUnsavedDiscard(hasUnsavedCode: boolean): boolean {
   if (!hasUnsavedCode) {
     return true;
@@ -118,20 +106,6 @@ function confirmUnsavedDiscard(hasUnsavedCode: boolean): boolean {
   return window.confirm(
     'Applying this 3D edit will create a new version and discard your unsaved code edits. Continue?',
   );
-}
-
-function isEditableShortcutTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) {
-    return false;
-  }
-  const tagName = target.tagName;
-  if (tagName === 'INPUT' || tagName === 'TEXTAREA' || tagName === 'SELECT') {
-    return true;
-  }
-  if (target.isContentEditable) {
-    return true;
-  }
-  return target.closest('.cm-content') !== null;
 }
 
 export default function ModelPreview(props: ModelPreviewProps) {
@@ -151,9 +125,6 @@ export default function ModelPreview(props: ModelPreviewProps) {
   const [fixError, setFixError] = useState('');
   const [showFixSettingsLink, setShowFixSettingsLink] = useState(false);
 
-  const [laserColor, setLaserColor] = useState<LaserColor>('red');
-  const [laserStrokes, setLaserStrokes] = useState<LaserStroke[]>([]);
-
   const [edit3dSubtool, setEdit3dSubtool] = useState<Edit3dSubtool>('none');
   const [planeCutKeep, setPlaneCutKeep] = useState<PlaneCutKeep>('below');
   const [planeCutZMm, setPlaneCutZMm] = useState(1);
@@ -167,28 +138,8 @@ export default function ModelPreview(props: ModelPreviewProps) {
   scadCodeRef.current = props.scadCode;
   const projectIdRef = useRef(props.projectId);
   projectIdRef.current = props.projectId;
-  const sceneBridgeRef = useRef<SceneBridge | null>(null);
+  const sceneBridgeRef = useRef<LaserSceneBridge | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
-  const laserCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const laserStrokesRef = useRef<LaserStroke[]>([]);
-  laserStrokesRef.current = laserStrokes;
-  const activeStrokeRef = useRef<LaserStroke | null>(null);
-  const drawingPointerIdRef = useRef<number | null>(null);
-  const onLaserHighlightsChangeRef = useRef(props.onLaserHighlightsChange);
-  onLaserHighlightsChangeRef.current = props.onLaserHighlightsChange;
-  const shortcutHandlersRef = useRef<{
-    hasModel: boolean;
-    onResetView: () => void;
-    onToggleWireframe: () => void;
-    onToggleMeasure: () => void;
-    onEscape: () => void;
-  }>({
-    hasModel: false,
-    onResetView: () => {},
-    onToggleWireframe: () => {},
-    onToggleMeasure: () => {},
-    onEscape: () => {},
-  });
 
   const laserActive = activeTool === 'laser';
   const edit3dOpen = activeTool === 'edit3d';
@@ -198,21 +149,20 @@ export default function ModelPreview(props: ModelPreviewProps) {
   const layFlatActive = edit3dSubtool === 'layFlat';
   const drillHoleActive = edit3dSubtool === 'drillHole';
 
+  const laser = useLaserOverlay({
+    laserActive,
+    laserClearTick: props.laserClearTick,
+    scadCode: props.scadCode,
+    viewportRef,
+    sceneBridgeRef,
+    onLaserHighlightsChange: props.onLaserHighlightsChange,
+    onRegisterSnapshotCapture: props.onRegisterSnapshotCapture,
+  });
+
   function resetEdit3dSubtools(): void {
     setEdit3dSubtool('none');
     setHoveredIslandId(null);
   }
-
-  const clearLaserStrokesIfPresent = useCallback((): void => {
-    const hadActive = activeStrokeRef.current !== null || drawingPointerIdRef.current !== null;
-    const hadStrokes = laserStrokesRef.current.length > 0;
-    activeStrokeRef.current = null;
-    drawingPointerIdRef.current = null;
-    if (hadActive || hadStrokes) {
-      laserStrokesRef.current = [];
-      setLaserStrokes([]);
-    }
-  }, []);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -234,9 +184,8 @@ export default function ModelPreview(props: ModelPreviewProps) {
   }, [props.projectId]);
 
   useEffect(() => {
-    clearLaserStrokesIfPresent();
     setMeasurePoints(EMPTY_MEASURE_POINTS);
-  }, [props.laserClearTick, props.scadCode, clearLaserStrokesIfPresent]);
+  }, [props.laserClearTick, props.scadCode]);
 
   useEffect(() => {
     if (renderState.status !== 'rendering') {
@@ -288,8 +237,11 @@ export default function ModelPreview(props: ModelPreviewProps) {
     [parsedModel],
   );
   const printability = useMemo(
-    () => (parsedModel === null ? null : analyzePrintability(parsedModel.geometry)),
-    [parsedModel],
+    () =>
+      parsedModel === null || islandAnalysis === null
+        ? null
+        : analyzePrintability(parsedModel.geometry, islandAnalysis),
+    [parsedModel, islandAnalysis],
   );
   const islandCount = islandAnalysis === null ? 0 : islandAnalysis.islandCount;
 
@@ -321,151 +273,6 @@ export default function ModelPreview(props: ModelPreviewProps) {
       resetEdit3dSubtools();
     }
   }, [islandCount, deleteObjectActive]);
-
-  const laserHighlights = useMemo(
-    () => aggregateLaserHighlights(laserStrokes),
-    [laserStrokes],
-  );
-  const hasLaserStrokes = laserStrokes.length > 0;
-
-  useEffect(() => {
-    onLaserHighlightsChangeRef.current(laserHighlights, hasLaserStrokes);
-  }, [laserHighlights, hasLaserStrokes]);
-
-  const redrawLaserOverlay = useCallback((): void => {
-    const canvas = laserCanvasRef.current;
-    if (canvas === null) {
-      return;
-    }
-    const toDraw =
-      activeStrokeRef.current === null
-        ? laserStrokesRef.current
-        : [...laserStrokesRef.current, activeStrokeRef.current];
-    drawLaserCanvas(canvas, toDraw);
-  }, []);
-
-  useEffect(() => {
-    redrawLaserOverlay();
-  }, [laserStrokes, laserActive, redrawLaserOverlay]);
-
-  useEffect(() => {
-    const viewport = viewportRef.current;
-    if (viewport === null) {
-      return;
-    }
-    const syncCanvasSize = (): void => {
-      const canvas = laserCanvasRef.current;
-      if (canvas === null) {
-        return;
-      }
-      const rect = viewport.getBoundingClientRect();
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const nextWidth = Math.max(1, Math.round(rect.width * dpr));
-      const nextHeight = Math.max(1, Math.round(rect.height * dpr));
-      if (canvas.width !== nextWidth || canvas.height !== nextHeight) {
-        canvas.width = nextWidth;
-        canvas.height = nextHeight;
-        clearLaserStrokesIfPresent();
-      }
-      redrawLaserOverlay();
-    };
-
-    syncCanvasSize();
-    const observer = new ResizeObserver(syncCanvasSize);
-    observer.observe(viewport);
-    return () => observer.disconnect();
-  }, [redrawLaserOverlay, clearLaserStrokesIfPresent]);
-
-  const registerSnapshotCapture = props.onRegisterSnapshotCapture;
-  useEffect(() => {
-    registerSnapshotCapture((includeLaserOverlay: boolean): string | null => {
-      const bridge = sceneBridgeRef.current;
-      if (bridge === null) {
-        return null;
-      }
-      const overlay =
-        includeLaserOverlay && laserStrokesRef.current.length > 0
-          ? laserCanvasRef.current
-          : null;
-      return bridge.captureSnapshot(overlay);
-    });
-    return () => registerSnapshotCapture(null);
-  }, [registerSnapshotCapture]);
-
-  function getNormalizedPointer(event: ReactPointerEvent<HTMLCanvasElement>): LaserPoint2d | null {
-    const canvas = laserCanvasRef.current;
-    if (canvas === null) {
-      return null;
-    }
-    const rect = canvas.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) {
-      return null;
-    }
-    return {
-      nx: Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width)),
-      ny: Math.min(1, Math.max(0, (event.clientY - rect.top) / rect.height)),
-    };
-  }
-
-  function raycastSurfaceHit(point: LaserPoint2d): LaserHit3d | null {
-    const bridge = sceneBridgeRef.current;
-    return bridge === null ? null : bridge.raycastSurfacePoint(point.nx, point.ny);
-  }
-
-  function handleLaserPointerDown(event: ReactPointerEvent<HTMLCanvasElement>): void {
-    if (!laserActive || event.button !== 0) {
-      return;
-    }
-    const point = getNormalizedPointer(event);
-    if (point === null) {
-      return;
-    }
-    event.currentTarget.setPointerCapture(event.pointerId);
-    drawingPointerIdRef.current = event.pointerId;
-    const hit = raycastSurfaceHit(point);
-    activeStrokeRef.current = {
-      color: laserColor,
-      points2d: [point],
-      hits3d: hit === null ? [] : [hit],
-    };
-    redrawLaserOverlay();
-  }
-
-  function handleLaserPointerMove(event: ReactPointerEvent<HTMLCanvasElement>): void {
-    const activeStroke = activeStrokeRef.current;
-    if (!laserActive || activeStroke === null || drawingPointerIdRef.current !== event.pointerId) {
-      return;
-    }
-    const point = getNormalizedPointer(event);
-    if (point === null) {
-      return;
-    }
-    const prev = activeStroke.points2d[activeStroke.points2d.length - 1];
-    const dx = point.nx - prev.nx;
-    const dy = point.ny - prev.ny;
-    if (dx * dx + dy * dy < MIN_STROKE_STEP_NORM * MIN_STROKE_STEP_NORM) {
-      return;
-    }
-    activeStroke.points2d.push(point);
-    const hit = raycastSurfaceHit(point);
-    if (hit !== null) {
-      activeStroke.hits3d.push(hit);
-    }
-    redrawLaserOverlay();
-  }
-
-  function finishLaserStroke(event: ReactPointerEvent<HTMLCanvasElement>): void {
-    const activeStroke = activeStrokeRef.current;
-    if (activeStroke === null || drawingPointerIdRef.current !== event.pointerId) {
-      return;
-    }
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId);
-    }
-    activeStrokeRef.current = null;
-    drawingPointerIdRef.current = null;
-    setLaserStrokes((current) => [...current, activeStroke]);
-  }
 
   function toggleTool(tool: 'laser' | 'edit3d' | 'measure'): void {
     if (parsedModel === null) {
@@ -510,7 +317,7 @@ export default function ModelPreview(props: ModelPreviewProps) {
     if (parsedModel === null) {
       return;
     }
-    clearLaserStrokesIfPresent();
+    laser.clearLaserStrokesIfPresent();
     setCameraPreset(preset);
     setResetViewTick((current) => current + 1);
   }
@@ -533,7 +340,7 @@ export default function ModelPreview(props: ModelPreviewProps) {
     setSectionActive(false);
   }
 
-  shortcutHandlersRef.current = {
+  useViewportShortcuts({
     hasModel: parsedModel !== null,
     onResetView: handleResetView,
     onToggleWireframe: () => {
@@ -545,54 +352,7 @@ export default function ModelPreview(props: ModelPreviewProps) {
       toggleTool('measure');
     },
     onEscape: handleExitTools,
-  };
-
-  useEffect(() => {
-    function handleKeyDown(event: KeyboardEvent): void {
-      if (event.ctrlKey || event.metaKey || event.altKey) {
-        return;
-      }
-      if (isEditableShortcutTarget(event.target)) {
-        return;
-      }
-      if (document.querySelector('[role="dialog"]') !== null) {
-        return;
-      }
-      const handlers = shortcutHandlersRef.current;
-      switch (event.key) {
-        case 'f':
-        case 'F':
-          if (handlers.hasModel) {
-            event.preventDefault();
-            handlers.onResetView();
-          }
-          break;
-        case 'w':
-        case 'W':
-          if (handlers.hasModel) {
-            event.preventDefault();
-            handlers.onToggleWireframe();
-          }
-          break;
-        case 'm':
-        case 'M':
-          if (handlers.hasModel) {
-            event.preventDefault();
-            handlers.onToggleMeasure();
-          }
-          break;
-        case 'Escape':
-          handlers.onEscape();
-          break;
-        default:
-          break;
-      }
-    }
-    window.addEventListener('keydown', handleKeyDown);
-    return () => {
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, []);
+  });
 
   async function runEdit3dAction(work: (targetProjectId: number) => Promise<void>): Promise<void> {
     const targetProjectId = props.projectId;
@@ -602,7 +362,7 @@ export default function ModelPreview(props: ModelPreviewProps) {
       await work(targetProjectId);
     } catch (caught) {
       if (mountedRef.current && projectIdRef.current === targetProjectId) {
-        setEditError(getApiErrorMessage(caught));
+        setEditError(formatActionError(caught, 'Unable to apply 3D edit.'));
       }
     } finally {
       if (mountedRef.current) {
@@ -630,12 +390,12 @@ export default function ModelPreview(props: ModelPreviewProps) {
     setEditError('');
     let nextCode: string;
     try {
-      nextCode = applyScadLayFlat(props.committedScadCode, faceNormal);
+      nextCode = applyScadLayFlat(props.scadCode, faceNormal);
     } catch (caught) {
       setEditError(caught instanceof Error ? caught.message : 'Unable to lay face flat.');
       return;
     }
-    if (nextCode === props.committedScadCode) {
+    if (nextCode === props.scadCode) {
       setEditError('Selected face is already flat on the build plate.');
       return;
     }
@@ -649,7 +409,7 @@ export default function ModelPreview(props: ModelPreviewProps) {
     setEditError('');
     let nextCode: string;
     try {
-      nextCode = applyScadDrillHole(props.committedScadCode, rawHitPoint, drillDiameterMm, {
+      nextCode = applyScadDrillHole(props.scadCode, rawHitPoint, drillDiameterMm, {
         minZ: parsedModel.rawMinZ,
         maxZ: parsedModel.rawMaxZ,
       });
@@ -717,7 +477,7 @@ export default function ModelPreview(props: ModelPreviewProps) {
       if (!mountedRef.current || scadCodeRef.current !== targetCode || isAbortError(caught)) {
         return;
       }
-      setShowFixSettingsLink(needsAiSettingsLink(caught));
+      setShowFixSettingsLink(shouldShowAiSettingsLink(caught));
       setFixError(getApiErrorMessage(caught));
     } finally {
       if (mountedRef.current) {
@@ -729,6 +489,9 @@ export default function ModelPreview(props: ModelPreviewProps) {
   const canCaptureThumbnail =
     renderState.status === 'success'
     && renderState.renderedCode === props.scadCode
+    && !backlit
+    && !wireframe
+    && !sectionActive
     && props.thumbnailVersionId !== null
     && props.onThumbnailCaptured !== null;
 
@@ -737,11 +500,6 @@ export default function ModelPreview(props: ModelPreviewProps) {
     && renderState.renderedCode === props.scadCode
     && successfulRender !== null
     && parsedModel !== null;
-
-  let highlightedPointCount = 0;
-  for (const highlight of laserHighlights) {
-    highlightedPointCount += highlight.pointCount;
-  }
 
   const planeCutVisible =
     edit3dOpen && planeCutOpen && parsedModel !== null && parsedModel.dimensions.z >= 1;
@@ -798,18 +556,18 @@ export default function ModelPreview(props: ModelPreviewProps) {
 
       {laserActive && props.isOwner ? (
         <LaserControls
-          activeColor={laserColor}
-          strokeCount={laserStrokes.length}
-          highlightedPointCount={highlightedPointCount}
-          onSelectColor={setLaserColor}
-          onUndo={() => setLaserStrokes((current) => current.slice(0, -1))}
-          onClear={clearLaserStrokesIfPresent}
+          activeColor={laser.laserColor}
+          strokeCount={laser.strokeCount}
+          highlightedPointCount={laser.highlightedPointCount}
+          onSelectColor={laser.setLaserColor}
+          onUndo={laser.undoLaserStroke}
+          onClear={laser.clearLaserStrokesIfPresent}
         />
       ) : null}
 
       {edit3dOpen && props.isOwner && parsedModel !== null ? (
         <Edit3dToolbar
-          currentCode={props.committedScadCode}
+          currentCode={props.scadCode}
           modelDimensions={parsedModel.dimensions}
           rawCenterX={parsedModel.rawCenterX}
           rawCenterY={parsedModel.rawCenterY}
@@ -908,7 +666,7 @@ export default function ModelPreview(props: ModelPreviewProps) {
               measurePointA={measurePoints.pointA}
               measurePointB={measurePoints.pointB}
               onPickMeasurePoint={handlePickMeasurePoint}
-              onCameraInteract={clearLaserStrokesIfPresent}
+              onCameraInteract={laser.clearLaserStrokesIfPresent}
               captureVersionId={canCaptureThumbnail ? props.thumbnailVersionId : null}
               onThumbnailCaptured={canCaptureThumbnail ? props.onThumbnailCaptured : null}
               sceneBridgeRef={sceneBridgeRef}
@@ -917,16 +675,16 @@ export default function ModelPreview(props: ModelPreviewProps) {
         </div>
 
         <canvas
-          ref={laserCanvasRef}
+          ref={laser.laserCanvasRef}
           className={
             laserActive
               ? 'model-preview-laser-canvas model-preview-laser-canvas-active'
               : 'model-preview-laser-canvas'
           }
-          onPointerDown={handleLaserPointerDown}
-          onPointerMove={handleLaserPointerMove}
-          onPointerUp={finishLaserStroke}
-          onPointerCancel={finishLaserStroke}
+          onPointerDown={laser.handleLaserPointerDown}
+          onPointerMove={laser.handleLaserPointerMove}
+          onPointerUp={laser.finishLaserStroke}
+          onPointerCancel={laser.finishLaserStroke}
         />
 
         {parsedModel !== null ? (
@@ -958,6 +716,19 @@ export default function ModelPreview(props: ModelPreviewProps) {
               onClick={renderState.cancelRender}
             >
               Cancel
+            </button>
+          </div>
+        ) : null}
+
+        {renderState.status === 'cancelled' ? (
+          <div className="model-preview-overlay" role="status" aria-live="polite">
+            <span>Compilation cancelled</span>
+            <button
+              type="button"
+              className="btn btn-primary model-preview-cancel-btn"
+              onClick={renderState.retryRender}
+            >
+              Recompile
             </button>
           </div>
         ) : null}

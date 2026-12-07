@@ -3,7 +3,11 @@ import { BadRequestError, NotFoundError } from '../errors';
 import { ProjectModel } from '../models/projectModel';
 import { VersionModel } from '../models/versionModel';
 import { inspectImageBuffer } from '../services/imageHeader';
-import { parsePositiveIntId, requireSessionUserId } from './requestHelpers';
+import {
+  parsePositiveIntId,
+  requireSessionUserId,
+  setBinaryAssetCacheHeaders,
+} from './requestHelpers';
 
 type NewVersionSource = 'manual' | 'lithophane' | 'image_edit' | 'cad_import';
 
@@ -171,8 +175,10 @@ export class VersionController {
       if (record === null) {
         throw new NotFoundError('Thumbnail not found');
       }
+      let visibility: 'private' | 'public';
       try {
-        await this.projectModel.getViewable(record.projectId, req.session.userId);
+        const project = await this.projectModel.getViewable(record.projectId, req.session.userId);
+        visibility = project.visibility;
       } catch (err) {
         // A private project must be indistinguishable from a missing one:
         // distinct 404 messages would act as a version existence oracle.
@@ -187,7 +193,7 @@ export class VersionController {
       res.status(200);
       res.set('Content-Type', 'image/png');
       res.set('X-Content-Type-Options', 'nosniff');
-      res.set('Cache-Control', 'private, max-age=60');
+      setBinaryAssetCacheHeaders(res, visibility, 60);
       res.send(record.thumbnailPng);
     } catch (err) {
       next(err);

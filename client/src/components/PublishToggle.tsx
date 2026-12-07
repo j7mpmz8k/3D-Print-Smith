@@ -1,9 +1,8 @@
 import { useState } from 'react';
 import { getApiErrorMessage } from '../api/httpClient';
+import type { ProjectVisibility } from '../api/projectsApi';
 import ErrorBanner from './ErrorBanner';
 import './PublishToggle.css';
-
-type ProjectVisibility = 'private' | 'public';
 
 interface PublishToggleProps {
   visibility: ProjectVisibility;

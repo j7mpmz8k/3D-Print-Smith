@@ -5,6 +5,7 @@ import { uploadImage } from '../middleware/upload';
 export function createProjectImageRouter(
   imageController: ImageController,
   requireAuth: RequestHandler,
+  writeRateLimit: RequestHandler,
 ): Router {
   const router = Router();
 
@@ -14,6 +15,7 @@ export function createProjectImageRouter(
   router.post(
     '/:projectId/images',
     requireAuth,
+    writeRateLimit,
     imageController.verifyUploadTarget,
     uploadImage,
     imageController.uploadForProject,

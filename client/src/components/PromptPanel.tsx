@@ -3,7 +3,7 @@ import type { ChangeEvent } from 'react';
 import { Link } from 'react-router-dom';
 import type { AiLaserHighlight } from '../api/aiApi';
 import type { CadAssetMeta } from '../api/cadAssetsApi';
-import { ApiError, getApiErrorMessage } from '../api/httpClient';
+import { getApiErrorMessage, isAbortError, shouldShowAiSettingsLink } from '../api/httpClient';
 import type { ImageMeta } from '../api/imagesApi';
 import { formatCadDimensions, hasCadDimensions } from '../lib/cadConverter';
 import { getLaserColorHex, getLaserColorLabel } from '../lib/laserUtils';
@@ -62,25 +62,6 @@ function roleIncludes(role: AttachmentRole, target: 'reference' | 'geometry'): b
     return true;
   }
   return role === target;
-}
-
-function isAbortError(caught: unknown): boolean {
-  if (caught instanceof DOMException) {
-    return caught.name === 'AbortError';
-  }
-  return caught instanceof Error && caught.name === 'AbortError';
-}
-
-// The AI route answers 400 both for unconfigured AI settings and for invalid
-// input; only the settings case gets the direct link to /settings. A 502 whose
-// upstream body reports an LLM 401/403 means the stored API key was rejected
-// or is missing — that also points straight at AI Settings.
-function mentionsAiSettings(message: string): boolean {
-  return message.toLowerCase().includes('settings');
-}
-
-function isRejectedApiKeyError(caught: ApiError): boolean {
-  return caught.status === 502 && /status (401|403)\b/.test(caught.message);
 }
 
 export default function PromptPanel(props: PromptPanelProps) {
@@ -293,11 +274,7 @@ export default function PromptPanel(props: PromptPanelProps) {
         setNotice('Generation cancelled.');
         return;
       }
-      if (
-        caught instanceof ApiError &&
-        ((caught.status === 400 && mentionsAiSettings(caught.message)) ||
-          isRejectedApiKeyError(caught))
-      ) {
+      if (shouldShowAiSettingsLink(caught)) {
         setShowSettingsLink(true);
         setError(getApiErrorMessage(caught));
         return;

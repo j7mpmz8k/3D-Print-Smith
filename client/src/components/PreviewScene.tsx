@@ -8,6 +8,7 @@ import {
 import { useThree, type ThreeEvent } from '@react-three/fiber';
 import { Grid, OrbitControls } from '@react-three/drei';
 import * as THREE from 'three';
+import type { LaserSceneBridge } from '../hooks/useLaserOverlay';
 import type { LaserHit3d, ParsedModel } from '../lib/laserUtils';
 import {
   buildIslandHighlightGeometry,
@@ -28,10 +29,28 @@ const SNAPSHOT_FALLBACK_QUALITY = 0.65;
 const MAX_SNAPSHOT_DATA_URL_LENGTH = 680000;
 const MAX_CLICK_ORBIT_DELTA = 4;
 const MIN_FACE_NORMAL_LEN_SQ = 1e-12;
+const SECTION_RAYCAST_EPSILON = 1e-4;
 const NOOP_RAYCAST = (): void => {
   // Visual overlays (hover highlight, cutting plane) must never intercept
   // pointer hover/click raycasts meant for the model mesh underneath.
 };
+
+function findVisibleIntersection(
+  intersections: THREE.Intersection[],
+  targetMesh: THREE.Mesh,
+  sectionActive: boolean,
+  sectionZMm: number,
+): THREE.Intersection | null {
+  for (const hit of intersections) {
+    if (hit.object !== targetMesh) {
+      continue;
+    }
+    if (!sectionActive || hit.point.y <= sectionZMm + SECTION_RAYCAST_EPSILON) {
+      return hit;
+    }
+  }
+  return null;
+}
 
 export type CameraPreset = 'iso' | 'top' | 'front' | 'side';
 
@@ -64,12 +83,7 @@ interface PreviewSceneProps {
   onCameraInteract: () => void;
   captureVersionId: number | null;
   onThumbnailCaptured: ((versionId: number, pngBlob: Blob) => void) | null;
-  sceneBridgeRef: MutableRefObject<SceneBridge | null>;
-}
-
-export interface SceneBridge {
-  captureSnapshot: (laserCanvas: HTMLCanvasElement | null) => string | null;
-  raycastSurfacePoint: (nx: number, ny: number) => LaserHit3d | null;
+  sceneBridgeRef: MutableRefObject<LaserSceneBridge | null>;
 }
 
 export default function PreviewScene(props: PreviewSceneProps) {
@@ -87,6 +101,10 @@ export default function PreviewScene(props: PreviewSceneProps) {
   modelRef.current = model;
   const backlitRef = useRef(props.backlit);
   backlitRef.current = props.backlit;
+  const sectionActiveRef = useRef(props.sectionActive);
+  sectionActiveRef.current = props.sectionActive;
+  const sectionZMmRef = useRef(props.sectionZMm);
+  sectionZMmRef.current = props.sectionZMm;
   const orbitEnabledRef = useRef(props.orbitEnabled);
   orbitEnabledRef.current = props.orbitEnabled;
   const onCameraInteractRef = useRef(props.onCameraInteract);
@@ -164,10 +182,16 @@ export default function PreviewScene(props: PreviewSceneProps) {
         const ndc = new THREE.Vector2(nx * 2 - 1, -(ny * 2 - 1));
         raycaster.setFromCamera(ndc, camera);
         const hits = raycaster.intersectObject(mesh, false);
-        if (hits.length === 0) {
+        const visibleHit = findVisibleIntersection(
+          hits,
+          mesh,
+          sectionActiveRef.current,
+          sectionZMmRef.current,
+        );
+        if (visibleHit === null) {
           return null;
         }
-        const localPoint = mesh.worldToLocal(hits[0].point.clone());
+        const localPoint = mesh.worldToLocal(visibleHit.point.clone());
         return {
           x: localPoint.x + currentModel.rawCenterX,
           y: localPoint.y + currentModel.rawCenterY,
@@ -388,8 +412,24 @@ export default function PreviewScene(props: PreviewSceneProps) {
     if (!props.deleteObjectActive) {
       return;
     }
+    const mesh = meshRef.current;
+    if (mesh === null) {
+      return;
+    }
+    const hit = findVisibleIntersection(
+      event.intersections,
+      mesh,
+      props.sectionActive,
+      props.sectionZMm,
+    );
+    if (hit === null) {
+      if (props.hoveredIslandId !== null) {
+        props.onHoverIsland(null);
+      }
+      return;
+    }
     event.stopPropagation();
-    const islandId = resolveIslandFromFace(event.faceIndex);
+    const islandId = resolveIslandFromFace(hit.faceIndex);
     if (islandId !== props.hoveredIslandId) {
       props.onHoverIsland(islandId);
     }
@@ -405,24 +445,34 @@ export default function PreviewScene(props: PreviewSceneProps) {
     if (event.delta > MAX_CLICK_ORBIT_DELTA) {
       return;
     }
+    const mesh = meshRef.current;
+    if (mesh === null) {
+      return;
+    }
+    const hit = findVisibleIntersection(
+      event.intersections,
+      mesh,
+      props.sectionActive,
+      props.sectionZMm,
+    );
+    if (hit === null) {
+      return;
+    }
     if (props.measureActive) {
       event.stopPropagation();
-      const mesh = meshRef.current;
-      if (mesh !== null) {
-        mesh.updateMatrixWorld();
-        const localPoint = mesh.worldToLocal(event.point.clone());
-        props.onPickMeasurePoint({
-          x: localPoint.x,
-          y: localPoint.y,
-          z: localPoint.z,
-        });
-      }
+      mesh.updateMatrixWorld();
+      const localPoint = mesh.worldToLocal(hit.point.clone());
+      props.onPickMeasurePoint({
+        x: localPoint.x,
+        y: localPoint.y,
+        z: localPoint.z,
+      });
       return;
     }
     if (props.layFlatActive) {
       event.stopPropagation();
-      if (event.face !== null && event.face !== undefined) {
-        const normal = event.face.normal.clone();
+      if (hit.face !== null && hit.face !== undefined) {
+        const normal = hit.face.normal.clone();
         if (normal.lengthSq() > MIN_FACE_NORMAL_LEN_SQ) {
           normal.normalize();
           props.onPickLayFlatFace({
@@ -436,10 +486,9 @@ export default function PreviewScene(props: PreviewSceneProps) {
     }
     if (props.drillHoleActive) {
       event.stopPropagation();
-      const mesh = meshRef.current;
-      if (mesh !== null && model !== null) {
+      if (model !== null) {
         mesh.updateMatrixWorld();
-        const localPoint = mesh.worldToLocal(event.point.clone());
+        const localPoint = mesh.worldToLocal(hit.point.clone());
         props.onPickDrillHolePoint({
           x: localPoint.x + model.rawCenterX,
           y: localPoint.y + model.rawCenterY,
@@ -452,7 +501,7 @@ export default function PreviewScene(props: PreviewSceneProps) {
       return;
     }
     event.stopPropagation();
-    const islandId = resolveIslandFromFace(event.faceIndex);
+    const islandId = resolveIslandFromFace(hit.faceIndex);
     if (islandId !== null) {
       props.onSelectDeleteIsland(islandId);
     }

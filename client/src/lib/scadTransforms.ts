@@ -8,7 +8,9 @@
 import {
   advanceScadScannerLine,
   createScadScanner,
+  escapeScadString,
   isScadParamLine,
+  stripControlChars,
 } from './scadParams';
 
 const EDIT_MODULE_PATTERN = /\b__ps_edit_(\d+)\b/g;
@@ -71,20 +73,17 @@ function formatPreciseScadNumber(value: number): string {
   return rounded.toString();
 }
 
-function stripControlChars(input: string): string {
+function stripNonBmpForTextStamp(input: string): string {
+  const cleaned = stripControlChars(input);
   let result = '';
-  for (const ch of input) {
-    const code = ch.charCodeAt(0);
-    if (code <= 0x1f || code === 0x7f || (code >= 0x80 && code <= 0x9f)) {
+  for (const ch of cleaned) {
+    const code = ch.codePointAt(0);
+    if (code === undefined || code > 0xffff) {
       continue;
     }
     result += ch;
   }
   return result;
-}
-
-function escapeScadString(input: string): string {
-  return input.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 }
 
 function assertNonEmptyScad(scadCode: string): string {
@@ -535,7 +534,7 @@ export function applyScadTextStamp(
   topZ: number,
 ): string {
   const cleanCode = assertNonEmptyScad(scadCode);
-  const cleanedLabel = stripControlChars(label).trim();
+  const cleanedLabel = stripNonBmpForTextStamp(label).trim();
   if (cleanedLabel.length === 0 || cleanedLabel.length > MAX_STAMP_LABEL_LENGTH) {
     throw new Error(`Text stamp label must be between 1 and ${MAX_STAMP_LABEL_LENGTH} characters.`);
   }

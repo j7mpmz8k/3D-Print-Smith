@@ -1,10 +1,7 @@
 import type { NextFunction, Request, Response } from 'express';
 import { BadRequestError } from '../errors';
-import {
-  containsLoneSurrogate,
-  ProjectModel,
-  type ProjectPatch,
-} from '../models/projectModel';
+import { ProjectModel, type ProjectPatch } from '../models/projectModel';
+import { containsLoneSurrogate } from '../models/textValidation';
 import { parsePositiveIntId, requireSessionUserId } from './requestHelpers';
 
 const MAX_VERSION_ID = 2147483647;

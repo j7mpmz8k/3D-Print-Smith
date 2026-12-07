@@ -1,7 +1,9 @@
-import type { Pool, PoolClient, QueryResult } from 'pg';
-import { BadRequestError, NotFoundError } from '../errors';
+import type { Pool, PoolClient } from 'pg';
+import { BadRequestError, ConflictError, NotFoundError } from '../errors';
 import type { CadStoredFormat } from '../services/cadValidation';
 import { ScadParser, type CadAssetReference } from '../services/scadParser';
+import { DEFAULT_STORAGE_QUOTAS, type StorageQuotas } from './storageQuotas';
+import { containsLoneSurrogate } from './textValidation';
 
 type VersionSource =
   | 'lithophane'
@@ -46,6 +48,7 @@ interface CreateVersionInput {
 
 const MAX_IMAGE_ID = 2147483647;
 const MAX_ANCESTOR_HOPS = 20;
+const MAX_SCAD_CODE_BYTES = 256 * 1024;
 
 interface VersionSummaryRow {
   version_id: number;
@@ -104,6 +107,7 @@ function toVersionSummary(row: VersionSummaryRow): VersionSummary {
 }
 
 interface AncestorPromptRow {
+  version_id: number;
   parent_version_id: number | null;
   source: VersionSource;
   prompt: string | null;
@@ -123,10 +127,12 @@ export interface VersionDetail extends VersionSummary {
 export class VersionModel {
   private pool: Pool;
   private scadParser: ScadParser;
+  private quotas: StorageQuotas;
 
-  constructor(pool: Pool, scadParser: ScadParser) {
+  constructor(pool: Pool, scadParser: ScadParser, quotas?: StorageQuotas) {
     this.pool = pool;
     this.scadParser = scadParser;
+    this.quotas = quotas === undefined ? DEFAULT_STORAGE_QUOTAS : quotas;
   }
 
   async listForProject(projectId: number): Promise<VersionSummary[]> {
@@ -263,6 +269,15 @@ export class VersionModel {
     if (limit <= 0) {
       return [];
     }
+    const result = await this.pool.query<AncestorPromptRow>(
+      'SELECT version_id, parent_version_id, source, prompt FROM versions WHERE project_id = $1',
+      [projectId],
+    );
+    const byId = new Map<number, AncestorPromptRow>();
+    for (const row of result.rows) {
+      byId.set(Number(row.version_id), row);
+    }
+
     const visited = new Set<number>();
     const prompts: string[] = [];
     let currentVersionId: number | null = startVersionId;
@@ -277,15 +292,11 @@ export class VersionModel {
       }
       visited.add(currentVersionId);
 
-      const result: QueryResult<AncestorPromptRow> = await this.pool.query<AncestorPromptRow>(
-        'SELECT parent_version_id, source, prompt FROM versions WHERE project_id = $1 AND version_id = $2',
-        [projectId, currentVersionId],
-      );
-      if (result.rows.length === 0) {
+      const row = byId.get(currentVersionId);
+      if (row === undefined) {
         break;
       }
 
-      const row = result.rows[0];
       if (row.source !== 'restore' && row.source !== 'blank' && row.prompt !== null) {
         const trimmed = row.prompt.trim();
         if (trimmed.length > 0) {
@@ -331,11 +342,23 @@ export class VersionModel {
   }
 
   private async insertVersion(input: CreateVersionInput): Promise<VersionDetail> {
+    if (input.scadCode.trim().length === 0) {
+      throw new BadRequestError('scadCode must not be empty');
+    }
+    if (Buffer.byteLength(input.scadCode, 'utf8') > MAX_SCAD_CODE_BYTES) {
+      throw new BadRequestError('scadCode must be at most 256 KB');
+    }
     if (input.scadCode.includes('\u0000')) {
       throw new BadRequestError('scadCode must not contain NUL characters');
     }
+    if (containsLoneSurrogate(input.scadCode)) {
+      throw new BadRequestError('scadCode contains invalid characters');
+    }
     if (input.prompt !== null && input.prompt.includes('\u0000')) {
       throw new BadRequestError('Prompt must not contain NUL characters');
+    }
+    if (input.prompt !== null && containsLoneSurrogate(input.prompt)) {
+      throw new BadRequestError('Prompt contains invalid characters');
     }
 
     const geometryImageIds = this.scadParser.extractGeometryImageIds(input.scadCode);
@@ -387,6 +410,16 @@ export class VersionModel {
     );
     if (lockedProject.rows.length === 0) {
       throw new NotFoundError('Project not found');
+    }
+
+    const versionCountResult = await db.query<{ count: string }>(
+      'SELECT COUNT(*) AS count FROM versions WHERE project_id = $1',
+      [input.projectId],
+    );
+    if (Number(versionCountResult.rows[0].count) >= this.quotas.maxVersionsPerProject) {
+      throw new ConflictError(
+        `Version limit reached (maximum ${this.quotas.maxVersionsPerProject} versions per project)`,
+      );
     }
 
     const allImageIds: number[] = [];

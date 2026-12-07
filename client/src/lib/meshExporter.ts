@@ -5,11 +5,14 @@ import * as THREE from 'three';
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import { OBJExporter } from 'three/examples/jsm/exporters/OBJExporter.js';
 import { strToU8, zipSync } from 'three/examples/jsm/libs/fflate.module.js';
-import { downloadStl } from './stlDownload';
+import {
+  downloadStl,
+  normalizeExportFileName,
+  triggerBlobDownload,
+} from './stlDownload';
 
 const EXPORT_MESH_NAME = 'PrintSmithModel';
 const EXPORT_COLOR_HEX = 0xc86414;
-const OBJECT_URL_REVOKE_MS = 1000;
 const THREE_MF_ZERO_EPSILON = 1e-9;
 
 const THREE_MF_CONTENT_TYPES_XML = [
@@ -100,17 +103,14 @@ function formatThreeMfCoord(value: number): string {
   return Number(value.toFixed(6)).toString();
 }
 
-function addUniqueThreeMfVertex(
+function registerFormattedThreeMfVertex(
   vertexMap: Map<string, number>,
   vertexLines: string[],
-  x: number,
-  y: number,
-  z: number,
+  sx: string,
+  sy: string,
+  sz: string,
+  key: string,
 ): number {
-  const sx = formatThreeMfCoord(x);
-  const sy = formatThreeMfCoord(y);
-  const sz = formatThreeMfCoord(z);
-  const key = `${sx},${sy},${sz}`;
   const existing = vertexMap.get(key);
   if (existing !== undefined) {
     return existing;
@@ -138,29 +138,25 @@ function buildThreeMfModelXml(geometry: THREE.BufferGeometry): string {
     const i1 = indexAttr !== null ? indexAttr.getX(base + 1) : base + 1;
     const i2 = indexAttr !== null ? indexAttr.getX(base + 2) : base + 2;
 
-    const v0 = addUniqueThreeMfVertex(
-      vertexMap,
-      vertexLines,
-      positionAttr.getX(i0),
-      positionAttr.getY(i0),
-      positionAttr.getZ(i0),
-    );
-    const v1 = addUniqueThreeMfVertex(
-      vertexMap,
-      vertexLines,
-      positionAttr.getX(i1),
-      positionAttr.getY(i1),
-      positionAttr.getZ(i1),
-    );
-    const v2 = addUniqueThreeMfVertex(
-      vertexMap,
-      vertexLines,
-      positionAttr.getX(i2),
-      positionAttr.getY(i2),
-      positionAttr.getZ(i2),
-    );
+    const sx0 = formatThreeMfCoord(positionAttr.getX(i0));
+    const sy0 = formatThreeMfCoord(positionAttr.getY(i0));
+    const sz0 = formatThreeMfCoord(positionAttr.getZ(i0));
+    const key0 = `${sx0},${sy0},${sz0}`;
 
-    if (v0 !== v1 && v1 !== v2 && v2 !== v0) {
+    const sx1 = formatThreeMfCoord(positionAttr.getX(i1));
+    const sy1 = formatThreeMfCoord(positionAttr.getY(i1));
+    const sz1 = formatThreeMfCoord(positionAttr.getZ(i1));
+    const key1 = `${sx1},${sy1},${sz1}`;
+
+    const sx2 = formatThreeMfCoord(positionAttr.getX(i2));
+    const sy2 = formatThreeMfCoord(positionAttr.getY(i2));
+    const sz2 = formatThreeMfCoord(positionAttr.getZ(i2));
+    const key2 = `${sx2},${sy2},${sz2}`;
+
+    if (key0 !== key1 && key1 !== key2 && key2 !== key0) {
+      const v0 = registerFormattedThreeMfVertex(vertexMap, vertexLines, sx0, sy0, sz0, key0);
+      const v1 = registerFormattedThreeMfVertex(vertexMap, vertexLines, sx1, sy1, sz1, key1);
+      const v2 = registerFormattedThreeMfVertex(vertexMap, vertexLines, sx2, sy2, sz2, key2);
       triangleLines.push(`          <triangle v1="${v0}" v2="${v1}" v3="${v2}"/>`);
     }
 
@@ -191,31 +187,6 @@ function buildThreeMfModelXml(geometry: THREE.BufferGeometry): string {
     '  </build>',
     '</model>',
   ].join('\n');
-}
-
-function buildDownloadFileName(
-  baseFileName: string,
-  extension: ExportFormat,
-): string {
-  const trimmed = baseFileName.trim();
-  const stripped = trimmed.replace(/\.(stl|obj|glb|3mf)$/i, '').trim();
-  const stem = stripped.length > 0 ? stripped : 'model';
-  return `${stem}.${extension}`;
-}
-
-function triggerBlobDownload(blob: Blob, fileName: string): void {
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = fileName;
-  link.style.display = 'none';
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-
-  window.setTimeout(() => {
-    URL.revokeObjectURL(url);
-  }, OBJECT_URL_REVOKE_MS);
 }
 
 export type ExportFormat = 'stl' | 'obj' | 'glb' | '3mf';
@@ -290,19 +261,19 @@ export async function exportModelFile(
 ): Promise<void> {
   switch (format) {
     case 'stl': {
-      downloadStl(stlBytes, buildDownloadFileName(baseFileName, 'stl'));
+      downloadStl(stlBytes, normalizeExportFileName(baseFileName, 'stl'));
       return;
     }
     case 'obj': {
       const objText = convertGeometryToObj(geometry);
       const blob = new Blob([objText], { type: 'text/plain;charset=utf-8' });
-      triggerBlobDownload(blob, buildDownloadFileName(baseFileName, 'obj'));
+      triggerBlobDownload(blob, normalizeExportFileName(baseFileName, 'obj'));
       return;
     }
     case 'glb': {
       const glbBuffer = await convertGeometryToGlb(geometry);
       const blob = new Blob([glbBuffer], { type: 'model/gltf-binary' });
-      triggerBlobDownload(blob, buildDownloadFileName(baseFileName, 'glb'));
+      triggerBlobDownload(blob, normalizeExportFileName(baseFileName, 'glb'));
       return;
     }
     case '3mf': {
@@ -310,7 +281,7 @@ export async function exportModelFile(
       const exactCopy = new Uint8Array(threeMfBytes.byteLength);
       exactCopy.set(threeMfBytes);
       const blob = new Blob([exactCopy.buffer], { type: 'model/3mf' });
-      triggerBlobDownload(blob, buildDownloadFileName(baseFileName, '3mf'));
+      triggerBlobDownload(blob, normalizeExportFileName(baseFileName, '3mf'));
       return;
     }
   }

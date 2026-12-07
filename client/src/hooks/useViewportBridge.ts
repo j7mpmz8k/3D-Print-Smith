@@ -65,6 +65,10 @@ function hasFileTransfer(event: DragEvent<HTMLElement>): boolean {
   return false;
 }
 
+function hasOpenDialog(): boolean {
+  return document.querySelector('[role="dialog"]') !== null;
+}
+
 /**
  * Coordinates workspace-level state between ModelPreview, PromptPanel,
  * AssetsPanel, and CodePanel: draft code, debounced live Customizer previews,
@@ -99,8 +103,18 @@ export function useViewportBridge(params: ViewportBridgeParams): ViewportBridgeV
 
   useEffect(() => {
     mountedRef.current = true;
+    function resetDragOverlay(): void {
+      dragDepthRef.current = 0;
+      setDragActive(false);
+    }
+    // Capture-phase drop/dragend clears the workspace overlay even if an inner
+    // dropzone (such as CadPanel) stops propagation on drop.
+    window.addEventListener('drop', resetDragOverlay, true);
+    window.addEventListener('dragend', resetDragOverlay, true);
     return () => {
       mountedRef.current = false;
+      window.removeEventListener('drop', resetDragOverlay, true);
+      window.removeEventListener('dragend', resetDragOverlay, true);
     };
   }, []);
 
@@ -131,7 +145,7 @@ export function useViewportBridge(params: ViewportBridgeParams): ViewportBridgeV
 
   const handleDragEnter = useCallback(
     (event: DragEvent<HTMLElement>): void => {
-      if (!params.isOwner || !hasFileTransfer(event)) {
+      if (!params.isOwner || hasOpenDialog() || !hasFileTransfer(event)) {
         return;
       }
       event.preventDefault();
@@ -143,7 +157,7 @@ export function useViewportBridge(params: ViewportBridgeParams): ViewportBridgeV
 
   const handleDragOver = useCallback(
     (event: DragEvent<HTMLElement>): void => {
-      if (!params.isOwner || !hasFileTransfer(event)) {
+      if (!params.isOwner || hasOpenDialog() || !hasFileTransfer(event)) {
         return;
       }
       event.preventDefault();
@@ -167,7 +181,7 @@ export function useViewportBridge(params: ViewportBridgeParams): ViewportBridgeV
 
   const handleDrop = useCallback(
     (event: DragEvent<HTMLElement>): void => {
-      if (!params.isOwner || !hasFileTransfer(event)) {
+      if (!params.isOwner || hasOpenDialog() || !hasFileTransfer(event)) {
         return;
       }
       event.preventDefault();
@@ -224,7 +238,6 @@ export function useViewportBridge(params: ViewportBridgeParams): ViewportBridgeV
         }
         if (pendingSliderCodeRef.current !== nextCode) {
           clearSliderTimer();
-          setSliderPreviewCode(null);
         }
       });
     },

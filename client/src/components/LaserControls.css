@@ -33,7 +33,7 @@
   width: 0.65rem;
   height: 0.65rem;
   border-radius: 50%;
-  border: 1px solid rgba(45, 40, 34, 0.25);
+  border: 1px solid var(--border-strong);
   flex-shrink: 0;
 }
 

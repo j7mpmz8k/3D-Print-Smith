@@ -1,20 +1,11 @@
 import type { NextFunction, Request, Response } from 'express';
 import { BadRequestError } from '../errors';
 import { ProjectModel } from '../models/projectModel';
+import { containsForbiddenCharacter } from '../models/textValidation';
 
 const MAX_SEARCH_LENGTH = 100;
 const MAX_PAGE = 2147483647;
 const PAGE_PATTERN = /^[1-9]\d*$/;
-
-function containsForbiddenCharacter(value: string): boolean {
-  for (const char of value) {
-    const code = char.charCodeAt(0);
-    if (code <= 0x1f || code === 0x7f || (code >= 0x80 && code <= 0x9f)) {
-      return true;
-    }
-  }
-  return false;
-}
 
 function parseSearchQuery(raw: unknown): string {
   if (raw === undefined) {

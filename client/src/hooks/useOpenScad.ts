@@ -7,7 +7,7 @@ import {
 
 const ELAPSED_UPDATE_INTERVAL_MS = 100;
 
-type OpenScadRenderStatus = 'idle' | 'rendering' | 'success' | 'error';
+type OpenScadRenderStatus = 'idle' | 'rendering' | 'success' | 'error' | 'cancelled';
 
 interface OpenScadState {
   status: OpenScadRenderStatus;
@@ -28,7 +28,7 @@ const INITIAL_STATE: OpenScadState = {
   log: '',
 };
 
-export interface UseOpenScadResult {
+interface UseOpenScadResult {
   status: OpenScadRenderStatus;
   stl: ArrayBuffer | null;
   renderedCode: string | null;
@@ -36,6 +36,7 @@ export interface UseOpenScadResult {
   log: string;
   elapsedMs: number;
   cancelRender: () => void;
+  retryRender: () => void;
 }
 
 /**
@@ -46,6 +47,7 @@ export interface UseOpenScadResult {
 export function useOpenScad(scadCode: string): UseOpenScadResult {
   const [state, setState] = useState<OpenScadState>(INITIAL_STATE);
   const [elapsedMs, setElapsedMs] = useState(0);
+  const [retryTick, setRetryTick] = useState(0);
   const rendererRef = useRef<OpenScadRenderer | null>(null);
 
   useEffect(() => {
@@ -112,7 +114,7 @@ export function useOpenScad(scadCode: string): UseOpenScadResult {
     return () => {
       cancelled = true;
     };
-  }, [scadCode]);
+  }, [scadCode, retryTick]);
 
   useEffect(() => {
     if (state.status !== 'rendering') {
@@ -129,7 +131,7 @@ export function useOpenScad(scadCode: string): UseOpenScadResult {
     return () => {
       clearInterval(intervalId);
     };
-  }, [state.status, scadCode]);
+  }, [state.status, scadCode, retryTick]);
 
   const cancelRender = useCallback((): void => {
     const renderer = rendererRef.current;
@@ -142,13 +144,17 @@ export function useOpenScad(scadCode: string): UseOpenScadResult {
         return current;
       }
       return {
-        status: current.stl !== null ? 'success' : 'idle',
+        status: 'cancelled',
         stl: current.stl,
         renderedCode: current.renderedCode,
         error: null,
         log: current.log,
       };
     });
+  }, []);
+
+  const retryRender = useCallback((): void => {
+    setRetryTick((current) => current + 1);
   }, []);
 
   return {
@@ -159,5 +165,6 @@ export function useOpenScad(scadCode: string): UseOpenScadResult {
     log: state.log,
     elapsedMs,
     cancelRender,
+    retryRender,
   };
 }

@@ -49,6 +49,7 @@ export default function ProjectHeader(props: ProjectHeaderProps) {
     setRenaming(false);
     setEditingDescription(false);
     setSaving(false);
+    setPublishing(false);
     setError('');
   }, [project.projectId]);
 
@@ -221,6 +222,7 @@ export default function ProjectHeader(props: ProjectHeaderProps) {
       <div className="project-header-actions">
         {project.isOwner && (
           <PublishToggle
+            key={project.projectId}
             visibility={project.visibility}
             disabled={saving}
             onToggle={(nextVisibility) => props.onUpdate({ visibility: nextVisibility })}

@@ -3,6 +3,7 @@
 // when the file is executed directly (npm run seed), mirroring migrate.ts,
 // so tests can import seedDatabase safely.
 
+import { randomBytes } from 'node:crypto';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Pool } from 'pg';
@@ -17,6 +18,7 @@ import { ScadParser } from './services/scadParser';
 
 const DEMO_USERNAME = 'demo';
 const DEMO_PASSWORD = 'demo-password-123';
+const MIN_PRODUCTION_DEMO_PASSWORD_LENGTH = 12;
 
 const MOUNTAIN_TITLE = 'Mountain Sunset Lithophane';
 const PHONE_STAND_TITLE = 'Adjustable Phone Stand';
@@ -261,6 +263,25 @@ interface ProjectIdRow {
   project_id: number;
 }
 
+function resolveDemoPassword(): string {
+  if (process.env.NODE_ENV !== 'production') {
+    return DEMO_PASSWORD;
+  }
+  const configured = process.env.DEMO_USER_PASSWORD;
+  if (configured !== undefined && configured.trim().length > 0) {
+    if (
+      configured.length < MIN_PRODUCTION_DEMO_PASSWORD_LENGTH ||
+      configured === DEMO_PASSWORD
+    ) {
+      throw new Error(
+        `DEMO_USER_PASSWORD in production must be at least ${MIN_PRODUCTION_DEMO_PASSWORD_LENGTH} characters and must not use the default dev password`,
+      );
+    }
+    return configured;
+  }
+  return randomBytes(24).toString('base64url');
+}
+
 async function ensureDemoUser(pool: Pool, userModel: UserModel): Promise<number> {
   const existing = await pool.query<UserIdRow>(
     'SELECT user_id FROM users WHERE username = $1',
@@ -270,7 +291,8 @@ async function ensureDemoUser(pool: Pool, userModel: UserModel): Promise<number>
     console.log(`User "${DEMO_USERNAME}" already exists.`);
     return Number(existing.rows[0].user_id);
   }
-  const user = await userModel.createUser(DEMO_USERNAME, DEMO_PASSWORD);
+  const password = resolveDemoPassword();
+  const user = await userModel.createUser(DEMO_USERNAME, password);
   console.log(`Created user "${DEMO_USERNAME}".`);
   return user.userId;
 }

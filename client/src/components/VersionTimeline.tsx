@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { getApiErrorMessage } from '../api/httpClient';
 import type { VersionSummary } from '../api/versionsApi';
 import { getVersionThumbnailUrl } from '../api/versionsApi';
@@ -83,6 +83,16 @@ export default function VersionTimeline(props: VersionTimelineProps) {
   const [failedThumbIds, setFailedThumbIds] = useState(new Set<number>());
   const [comparingVersion, setComparingVersion] = useState<VersionSummary | null>(null);
   const [error, setError] = useState('');
+  const mountedRef = useRef(true);
+  const projectIdRef = useRef(props.projectId);
+  projectIdRef.current = props.projectId;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     setRestoringVersionId(null);
@@ -95,14 +105,19 @@ export default function VersionTimeline(props: VersionTimelineProps) {
     if (restoringVersionId !== null) {
       return;
     }
+    const targetProjectId = props.projectId;
     setRestoringVersionId(versionId);
     setError('');
     try {
       await props.onRestore(versionId);
     } catch (caught) {
-      setError(getApiErrorMessage(caught));
+      if (mountedRef.current && projectIdRef.current === targetProjectId) {
+        setError(getApiErrorMessage(caught));
+      }
     } finally {
-      setRestoringVersionId(null);
+      if (mountedRef.current && projectIdRef.current === targetProjectId) {
+        setRestoringVersionId(null);
+      }
     }
   }
 

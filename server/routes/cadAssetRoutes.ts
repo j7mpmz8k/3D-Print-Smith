@@ -5,6 +5,7 @@ import { cadAssetUpload } from '../middleware/upload';
 export function createProjectCadAssetRouter(
   cadAssetController: CadAssetController,
   requireAuth: RequestHandler,
+  writeRateLimit: RequestHandler,
 ): Router {
   const router = Router();
 
@@ -14,6 +15,7 @@ export function createProjectCadAssetRouter(
   router.post(
     '/:projectId/cad-assets',
     requireAuth,
+    writeRateLimit,
     cadAssetController.verifyCadUploadTarget,
     cadAssetUpload,
     cadAssetController.uploadForProject,

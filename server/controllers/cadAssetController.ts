@@ -8,23 +8,12 @@ import {
   validateCadSourceFormat,
   validateCadStoredFormat,
 } from '../services/cadValidation';
-import { parsePositiveIntId, requireSessionUserId } from './requestHelpers';
-
-// busboy decodes multipart filenames as latin1 by default, which mangles
-// UTF-8 names into Mojibake; re-decode Latin-1 bytes as strict UTF-8 and fall
-// back to the original string if the bytes are genuine Latin-1 rather than UTF-8.
-function decodeMultipartFilename(rawFilename: string): string {
-  for (const [index] of Array.from({ length: rawFilename.length }).entries()) {
-    if (rawFilename.charCodeAt(index) > 0xff) {
-      return rawFilename;
-    }
-  }
-  try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(Buffer.from(rawFilename, 'latin1'));
-  } catch {
-    return rawFilename;
-  }
-}
+import {
+  decodeMultipartFilename,
+  parsePositiveIntId,
+  requireSessionUserId,
+  setBinaryAssetCacheHeaders,
+} from './requestHelpers';
 
 export class CadAssetController {
   private cadAssetModel: CadAssetModel;
@@ -117,8 +106,10 @@ export class CadAssetController {
       // Verify project viewability before loading up to 25 MB of binary bytes,
       // and normalize NotFoundError so private CAD assets cannot be
       // distinguished from nonexistent IDs.
+      let visibility: 'private' | 'public';
       try {
-        await this.projectModel.getViewable(projectId, req.session.userId);
+        const project = await this.projectModel.getViewable(projectId, req.session.userId);
+        visibility = project.visibility;
       } catch (err) {
         if (err instanceof NotFoundError) {
           throw new NotFoundError('CAD asset not found');
@@ -134,7 +125,7 @@ export class CadAssetController {
         `attachment; filename="cad_${asset.cadAssetId}.${asset.storedFormat}"`,
       );
       res.set('X-Content-Type-Options', 'nosniff');
-      res.set('Cache-Control', 'private, max-age=60');
+      setBinaryAssetCacheHeaders(res, visibility, 60);
       res.send(asset.data);
     } catch (err) {
       next(err);

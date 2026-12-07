@@ -7,6 +7,7 @@
     "migrate": "tsx --env-file=.env server/migrate.ts",
     "client-dev": "vite",
     "server-dev": "tsx watch --env-file=.env server/index.ts",
+    "start": "NODE_ENV=production tsx --env-file-if-exists=.env server/index.ts",
     "seed": "tsx --env-file=.env server/seed.ts",
     "typecheck": "tsc --noEmit",
     "lint": "eslint --no-error-on-unmatched-pattern client server",
@@ -15,7 +16,7 @@
     "test:e2e": "tsx --env-file-if-exists=.env server/e2e/smoke.ts"
   },
   "dependencies": {
-    "@lofcz/openscad-wasm": "^0.0.2",
+    "@lofcz/openscad-wasm": "0.0.2",
     "@react-three/drei": "^9.117.3",
     "@react-three/fiber": "^8.17.10",
     "@uiw/react-codemirror": "^4.23.6",
@@ -24,7 +25,7 @@
     "express": "^4.21.2",
     "express-session": "^1.18.1",
     "multer": "^2.5.0",
-    "occt-import-js": "^0.0.23",
+    "occt-import-js": "0.0.23",
     "pg": "^8.13.1",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",

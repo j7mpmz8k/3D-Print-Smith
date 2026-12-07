@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { getCadAssetUrl } from '../api/cadAssetsApi';
 import type { CadAssetMeta } from '../api/cadAssetsApi';
+import { formatActionError } from '../api/httpClient';
 import type { VersionSaveSource } from '../hooks/useProject';
 import {
   formatCadConversionBadge,
   formatCadDimensions,
-  formatCadError,
   generateCadImportScad,
   hasCadDimensions,
 } from '../lib/cadConverter';
@@ -84,7 +84,7 @@ export default function CadAssetList(props: CadAssetListProps) {
       if (projectIdRef.current !== targetProjectId) {
         return;
       }
-      props.onError(formatCadError(caught, 'Unable to use CAD file in the model.'));
+      props.onError(formatActionError(caught, 'Unable to use CAD file in the model.'));
     } finally {
       if (projectIdRef.current === targetProjectId) {
         setApplyingAssetId(null);

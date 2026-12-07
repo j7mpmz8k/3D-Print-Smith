@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import type { ProjectDetail } from '../api/projectsApi';
@@ -15,6 +15,14 @@ export default function NewProjectForm(props: NewProjectFormProps) {
   const [title, setTitle] = useState('');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   async function handleSubmit(formEvent: FormEvent<HTMLFormElement>): Promise<void> {
     formEvent.preventDefault();
@@ -30,11 +38,17 @@ export default function NewProjectForm(props: NewProjectFormProps) {
     setSubmitting(true);
     try {
       const created = await props.onCreate(trimmedTitle);
-      navigate(`/projects/${created.projectId}`);
+      if (mountedRef.current) {
+        navigate(`/projects/${created.projectId}`);
+      }
     } catch (caught) {
-      setError(getApiErrorMessage(caught));
+      if (mountedRef.current) {
+        setError(getApiErrorMessage(caught));
+      }
     } finally {
-      setSubmitting(false);
+      if (mountedRef.current) {
+        setSubmitting(false);
+      }
     }
   }
 

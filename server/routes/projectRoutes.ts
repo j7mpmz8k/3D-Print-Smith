@@ -7,6 +7,7 @@ export function createProjectRouter(
   projectController: ProjectController,
   versionController: VersionController,
   requireAuth: RequestHandler,
+  writeRateLimit: RequestHandler,
 ): Router {
   const router = Router();
 
@@ -15,7 +16,7 @@ export function createProjectRouter(
   router.get('/:projectId', projectController.get);
   router.patch('/:projectId', requireAuth, projectController.patch);
   router.delete('/:projectId', requireAuth, projectController.destroy);
-  router.post('/:projectId/remix', requireAuth, projectController.remix);
+  router.post('/:projectId/remix', requireAuth, writeRateLimit, projectController.remix);
 
   router.get('/:projectId/versions', versionController.list);
   router.get('/:projectId/versions/:versionId', versionController.get);
@@ -24,6 +25,7 @@ export function createProjectRouter(
   router.put(
     '/:projectId/versions/:versionId/thumbnail',
     requireAuth,
+    writeRateLimit,
     versionController.verifyThumbnailTarget,
     thumbnailUpload,
     versionController.uploadThumbnail,

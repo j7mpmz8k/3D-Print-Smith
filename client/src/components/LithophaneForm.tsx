@@ -1,12 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import type { CadAssetMeta, CadStoredFormat } from '../api/cadAssetsApi';
-import { ApiError, fetchBytes, getApiErrorMessage } from '../api/httpClient';
+import { fetchBytes, formatActionError } from '../api/httpClient';
 import type { ImageMeta } from '../api/imagesApi';
 import { generateCadImportScad } from '../lib/cadConverter';
 import { generateCurvedLithophaneStl } from '../lib/curvedLithophane';
 import type { CurvedLithophaneOptions, LithophaneShape } from '../lib/curvedLithophane';
-import { buildDerivedFilename, prepareLithophaneImage } from '../lib/imageUtils';
+import {
+  buildCurvedStlFilename,
+  buildDerivedFilename,
+  prepareLithophaneImage,
+  sampleCurvedLuminanceGrid,
+} from '../lib/imageUtils';
 import { generateLithophaneScad } from '../lib/lithophaneGenerator';
 import type { LithophaneParams } from '../lib/lithophaneGenerator';
 import ErrorBanner from './ErrorBanner';
@@ -29,12 +34,6 @@ interface LithophaneFormProps {
   onClose: () => void;
 }
 
-interface SampledLuminanceGrid {
-  grid: Uint8Array;
-  width: number;
-  height: number;
-}
-
 // Practical millimetre bounds matching lithophaneGenerator and curvedLithophane.
 const MIN_WIDTH_MM = 1;
 const MAX_WIDTH_MM = 10000;
@@ -51,7 +50,6 @@ const CURVED_MAX_BORDER_MM = 10;
 const MIN_ARC_DEGREES = 60;
 const MAX_ARC_DEGREES = 240;
 const DEFAULT_ARC_DEGREES = 120;
-const MAX_FILENAME_LENGTH = 255;
 
 function formatDimension(value: number): string {
   return Number(value.toFixed(1)).toString();
@@ -115,6 +113,8 @@ function parseCurvedLithophaneParams(
   invert: boolean,
   borderInput: string,
   arcDegrees: number,
+  imageWidth: number,
+  imageHeight: number,
 ): CurvedLithophaneOptions {
   const widthMm = parseMmInput(widthInput, shape === 'cylinder' ? 'Circumference' : 'Width');
   const minThicknessMm = parseMmInput(minInput, 'Minimum thickness');
@@ -137,6 +137,15 @@ function parseCurvedLithophaneParams(
   if (borderMm < 0 || borderMm > CURVED_MAX_BORDER_MM) {
     throw new Error(`Border width must be between 0 and ${CURVED_MAX_BORDER_MM} mm.`);
   }
+  if (borderMm > 0 && imageWidth >= 2 && imageHeight >= 2) {
+    const heightMm = widthMm * (imageHeight / imageWidth);
+    const maxAllowedBorder = Math.min(widthMm, heightMm) / 2;
+    if (borderMm >= maxAllowedBorder) {
+      throw new Error(
+        `Border width must be less than half the lithophane dimensions (< ${formatDimension(maxAllowedBorder)} mm).`,
+      );
+    }
+  }
   if (shape === 'arc' && (arcDegrees < MIN_ARC_DEGREES || arcDegrees > MAX_ARC_DEGREES)) {
     throw new Error(`Arc angle must be between ${MIN_ARC_DEGREES} and ${MAX_ARC_DEGREES} degrees.`);
   }
@@ -150,83 +159,6 @@ function parseCurvedLithophaneParams(
     borderMm,
     arcDegrees,
   };
-}
-
-function buildCurvedStlFilename(originalFilename: string, shape: 'arc' | 'cylinder'): string {
-  const trimmed = originalFilename.trim();
-  const dotIndex = trimmed.lastIndexOf('.');
-  const rawStem = dotIndex > 0 ? trimmed.slice(0, dotIndex) : trimmed;
-  const safeStem = rawStem.length > 0 ? rawStem : 'lithophane';
-  const suffix = `-${shape}.stl`;
-  const maxStemLen = MAX_FILENAME_LENGTH - suffix.length;
-  return `${safeStem.slice(0, maxStemLen)}${suffix}`;
-}
-
-async function sampleCurvedLuminanceGrid(
-  sourceBlob: Blob,
-  maxLongSide: number,
-): Promise<SampledLuminanceGrid> {
-  let bitmap: ImageBitmap;
-  try {
-    bitmap = await createImageBitmap(sourceBlob, { imageOrientation: 'from-image' });
-  } catch {
-    throw new Error('Unable to decode image data.');
-  }
-
-  try {
-    const longSide = Math.max(bitmap.width, bitmap.height);
-    const scale = longSide <= maxLongSide ? 1 : maxLongSide / longSide;
-    const width = Math.max(2, Math.round(bitmap.width * scale));
-    const height = Math.max(2, Math.round(bitmap.height * scale));
-
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    const context = canvas.getContext('2d');
-    if (context === null) {
-      throw new Error('Canvas 2D context is unavailable in this browser.');
-    }
-
-    context.fillStyle = '#ffffff';
-    context.fillRect(0, 0, width, height);
-    context.imageSmoothingEnabled = true;
-    context.imageSmoothingQuality = 'high';
-    context.drawImage(bitmap, 0, 0, width, height);
-
-    const pixels = context.getImageData(0, 0, width, height).data;
-    const grid = new Uint8Array(width * height);
-    let minLum = 255;
-    let maxLum = 0;
-
-    for (const pixelIndex of grid.keys()) {
-      const offset = pixelIndex * 4;
-      const lum = Math.round(
-        0.299 * pixels[offset] + 0.587 * pixels[offset + 1] + 0.114 * pixels[offset + 2],
-      );
-      grid[pixelIndex] = lum;
-      if (lum < minLum) {
-        minLum = lum;
-      }
-      if (lum > maxLum) {
-        maxLum = lum;
-      }
-    }
-
-    if (maxLum === minLum) {
-      throw new Error(
-        'Image has no contrast — choose an image with light and dark areas to create a lithophane.',
-      );
-    }
-
-    const lumRange = maxLum - minLum;
-    for (const pixelIndex of grid.keys()) {
-      grid[pixelIndex] = Math.round(((grid[pixelIndex] - minLum) * 255) / lumRange);
-    }
-
-    return { grid, width, height };
-  } finally {
-    bitmap.close();
-  }
 }
 
 function formatEstimatedSize(
@@ -409,6 +341,8 @@ export default function LithophaneForm(props: LithophaneFormProps) {
           invert,
           borderWidthInput,
           arcDegrees,
+          props.image.width,
+          props.image.height,
         );
       }
     } catch (caught) {
@@ -439,13 +373,7 @@ export default function LithophaneForm(props: LithophaneFormProps) {
       if (controller.signal.aborted) {
         return;
       }
-      if (caught instanceof ApiError) {
-        setError(getApiErrorMessage(caught));
-      } else if (caught instanceof Error) {
-        setError(caught.message);
-      } else {
-        setError('Unable to generate lithophane.');
-      }
+      setError(formatActionError(caught, 'Unable to generate lithophane.'));
     } finally {
       if (abortControllerRef.current === controller) {
         abortControllerRef.current = null;

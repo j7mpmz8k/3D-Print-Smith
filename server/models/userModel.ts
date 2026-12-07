@@ -1,6 +1,7 @@
 import bcrypt from 'bcrypt';
 import type { Pool } from 'pg';
 import { BadRequestError, ConflictError, UnauthorizedError } from '../errors';
+import { containsForbiddenUsernameCharacter } from './textValidation';
 
 const BCRYPT_COST = 12;
 // Precomputed cost-12 hash compared on missing-user login attempts so failed
@@ -31,33 +32,6 @@ function toUser(row: UserSummaryRow): User {
   };
 }
 
-// UTF-16 surrogate halves never appear alone in valid text: a high surrogate
-// must be followed by a low surrogate, and a low surrogate must follow one.
-function isLoneSurrogateAt(value: string, index: number): boolean {
-  const code = value.charCodeAt(index);
-  if (code >= 0xd800 && code <= 0xdbff) {
-    const next = index + 1 < value.length ? value.charCodeAt(index + 1) : 0;
-    return next < 0xdc00 || next > 0xdfff;
-  }
-  if (code >= 0xdc00 && code <= 0xdfff) {
-    const prev = index > 0 ? value.charCodeAt(index - 1) : 0;
-    return prev < 0xd800 || prev > 0xdbff;
-  }
-  return false;
-}
-
-function containsForbiddenCharacter(username: string): boolean {
-  for (const [index] of Array.from({ length: username.length }).entries()) {
-    const code = username.charCodeAt(index);
-    const isControl = code <= 0x1f || code === 0x7f || (code >= 0x80 && code <= 0x9f);
-    const isZeroWidth = (code >= 0x200b && code <= 0x200d) || code === 0xfeff;
-    if (isControl || isZeroWidth || isLoneSurrogateAt(username, index)) {
-      return true;
-    }
-  }
-  return false;
-}
-
 function normalizeUsername(rawUsername: string): string {
   return rawUsername.normalize('NFC').trim();
 }
@@ -85,7 +59,7 @@ export class UserModel {
     if (normalizedUsername.length < 3 || normalizedUsername.length > 30) {
       throw new BadRequestError('Username must be between 3 and 30 characters');
     }
-    if (containsForbiddenCharacter(normalizedUsername)) {
+    if (containsForbiddenUsernameCharacter(normalizedUsername)) {
       throw new BadRequestError('Username contains invalid characters');
     }
     if (password.length < 8) {
@@ -123,7 +97,7 @@ export class UserModel {
     if (normalizedUsername.length === 0 || password.length === 0) {
       throw new UnauthorizedError('Invalid username or password');
     }
-    if (containsForbiddenCharacter(normalizedUsername) || exceedsBcryptByteLimit(password)) {
+    if (containsForbiddenUsernameCharacter(normalizedUsername) || exceedsBcryptByteLimit(password)) {
       throw new UnauthorizedError('Invalid username or password');
     }
 

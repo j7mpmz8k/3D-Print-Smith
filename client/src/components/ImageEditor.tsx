@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import type { ImageMeta } from '../api/imagesApi';
-import { ApiError, getApiErrorMessage } from '../api/httpClient';
+import { formatActionError } from '../api/httpClient';
 import { buildDerivedFilename } from '../lib/imageUtils';
 import { ImageCanvasSession } from '../lib/imageCanvasSession';
 import type {
@@ -41,16 +41,6 @@ function createDefaultAdjustments(): ImageAdjustments {
     invert: DEFAULT_ADJUSTMENTS.invert,
     grayscale: DEFAULT_ADJUSTMENTS.grayscale,
   };
-}
-
-function formatEditorError(caught: unknown, fallback: string): string {
-  if (caught instanceof ApiError) {
-    return getApiErrorMessage(caught);
-  }
-  if (caught instanceof Error && caught.message.length > 0) {
-    return caught.message;
-  }
-  return fallback;
 }
 
 function toCanvasPoint(event: ReactPointerEvent<HTMLCanvasElement>, canvas: HTMLCanvasElement): Point {
@@ -394,7 +384,7 @@ export default function ImageEditor(props: ImageEditorProps) {
       await props.onSaveNewImage(pngBlob, filename, props.image.imageId);
       onClose();
     } catch (caught) {
-      setError(formatEditorError(caught, 'Unable to save edited image.'));
+      setError(formatActionError(caught, 'Unable to save edited image.'));
     } finally {
       setSaving(false);
     }

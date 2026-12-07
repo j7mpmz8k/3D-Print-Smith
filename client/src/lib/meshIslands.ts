@@ -4,98 +4,12 @@
 // group reliably without recursion. Zero React imports.
 
 import * as THREE from 'three';
+import { writeStlHeaderLabel } from './curvedLithophane';
 
 const VERTEX_QUANTIZE_SCALE = 1000;
 const STL_HEADER_BYTES = 84;
 const STL_TRIANGLE_BYTES = 50;
 const STL_HEADER_LABEL = 'PrintSmith binary STL';
-
-interface TriangleAccess {
-  positionAttr: THREE.BufferAttribute | THREE.InterleavedBufferAttribute;
-  indexAttr: THREE.BufferAttribute | null;
-  vertexCount: number;
-  triangleCount: number;
-}
-
-function getTriangleAccess(geometry: THREE.BufferGeometry): TriangleAccess | null {
-  const positionAttr = geometry.getAttribute('position');
-  if (positionAttr === undefined || positionAttr.count < 3) {
-    return null;
-  }
-
-  const indexAttr = geometry.getIndex();
-  const vertexCount = positionAttr.count;
-  const triangleCount =
-    indexAttr !== null ? Math.floor(indexAttr.count / 3) : Math.floor(vertexCount / 3);
-
-  if (triangleCount < 1) {
-    return null;
-  }
-
-  return {
-    positionAttr,
-    indexAttr,
-    vertexCount,
-    triangleCount,
-  };
-}
-
-interface TriangleVertices {
-  x0: number;
-  y0: number;
-  z0: number;
-  x1: number;
-  y1: number;
-  z1: number;
-  x2: number;
-  y2: number;
-  z2: number;
-}
-
-function readFiniteTriangle(access: TriangleAccess, triIndex: number): TriangleVertices | null {
-  const { positionAttr, indexAttr, vertexCount } = access;
-  const base = triIndex * 3;
-  const i0 = indexAttr !== null ? indexAttr.getX(base) : base;
-  const i1 = indexAttr !== null ? indexAttr.getX(base + 1) : base + 1;
-  const i2 = indexAttr !== null ? indexAttr.getX(base + 2) : base + 2;
-
-  if (
-    i0 < 0
-    || i0 >= vertexCount
-    || i1 < 0
-    || i1 >= vertexCount
-    || i2 < 0
-    || i2 >= vertexCount
-  ) {
-    return null;
-  }
-
-  const x0 = positionAttr.getX(i0);
-  const y0 = positionAttr.getY(i0);
-  const z0 = positionAttr.getZ(i0);
-  const x1 = positionAttr.getX(i1);
-  const y1 = positionAttr.getY(i1);
-  const z1 = positionAttr.getZ(i1);
-  const x2 = positionAttr.getX(i2);
-  const y2 = positionAttr.getY(i2);
-  const z2 = positionAttr.getZ(i2);
-
-  if (
-    !Number.isFinite(x0)
-    || !Number.isFinite(y0)
-    || !Number.isFinite(z0)
-    || !Number.isFinite(x1)
-    || !Number.isFinite(y1)
-    || !Number.isFinite(z1)
-    || !Number.isFinite(x2)
-    || !Number.isFinite(y2)
-    || !Number.isFinite(z2)
-  ) {
-    return null;
-  }
-
-  return { x0, y0, z0, x1, y1, z1, x2, y2, z2 };
-}
 
 function quantizeCoord(coord: number): number {
   const rounded = Math.round(coord * VERTEX_QUANTIZE_SCALE);
@@ -103,10 +17,6 @@ function quantizeCoord(coord: number): number {
     return 0;
   }
   return rounded;
-}
-
-function makeVertexKey(x: number, y: number, z: number): string {
-  return `${quantizeCoord(x)},${quantizeCoord(y)},${quantizeCoord(z)}`;
 }
 
 function findRoot(parent: Int32Array, start: number): number {
@@ -154,18 +64,104 @@ function linkTriangleVertex(
   }
 }
 
-function writeHeaderLabel(bytes: Uint8Array): void {
-  let index = 0;
-  while (index < STL_HEADER_LABEL.length && index < 80) {
-    bytes[index] = STL_HEADER_LABEL.charCodeAt(index);
-    index += 1;
-  }
+export interface TriangleAccess {
+  positionAttr: THREE.BufferAttribute | THREE.InterleavedBufferAttribute;
+  indexAttr: THREE.BufferAttribute | null;
+  vertexCount: number;
+  triangleCount: number;
+}
+
+export interface TriangleVertices {
+  x0: number;
+  y0: number;
+  z0: number;
+  x1: number;
+  y1: number;
+  z1: number;
+  x2: number;
+  y2: number;
+  z2: number;
 }
 
 export interface MeshIslandAnalysis {
   islandCount: number;
   triangleIslandIds: Int32Array;
   islandTriangleCounts: number[];
+}
+
+export function getTriangleAccess(geometry: THREE.BufferGeometry): TriangleAccess | null {
+  const positionAttr = geometry.getAttribute('position');
+  if (positionAttr === undefined || positionAttr.count < 3) {
+    return null;
+  }
+
+  const indexAttr = geometry.getIndex();
+  const vertexCount = positionAttr.count;
+  const triangleCount =
+    indexAttr !== null ? Math.floor(indexAttr.count / 3) : Math.floor(vertexCount / 3);
+
+  if (triangleCount < 1) {
+    return null;
+  }
+
+  return {
+    positionAttr,
+    indexAttr,
+    vertexCount,
+    triangleCount,
+  };
+}
+
+export function readFiniteTriangle(
+  access: TriangleAccess,
+  triIndex: number,
+): TriangleVertices | null {
+  const { positionAttr, indexAttr, vertexCount } = access;
+  const base = triIndex * 3;
+  const i0 = indexAttr !== null ? indexAttr.getX(base) : base;
+  const i1 = indexAttr !== null ? indexAttr.getX(base + 1) : base + 1;
+  const i2 = indexAttr !== null ? indexAttr.getX(base + 2) : base + 2;
+
+  if (
+    i0 < 0
+    || i0 >= vertexCount
+    || i1 < 0
+    || i1 >= vertexCount
+    || i2 < 0
+    || i2 >= vertexCount
+  ) {
+    return null;
+  }
+
+  const x0 = positionAttr.getX(i0);
+  const y0 = positionAttr.getY(i0);
+  const z0 = positionAttr.getZ(i0);
+  const x1 = positionAttr.getX(i1);
+  const y1 = positionAttr.getY(i1);
+  const z1 = positionAttr.getZ(i1);
+  const x2 = positionAttr.getX(i2);
+  const y2 = positionAttr.getY(i2);
+  const z2 = positionAttr.getZ(i2);
+
+  if (
+    !Number.isFinite(x0)
+    || !Number.isFinite(y0)
+    || !Number.isFinite(z0)
+    || !Number.isFinite(x1)
+    || !Number.isFinite(y1)
+    || !Number.isFinite(z1)
+    || !Number.isFinite(x2)
+    || !Number.isFinite(y2)
+    || !Number.isFinite(z2)
+  ) {
+    return null;
+  }
+
+  return { x0, y0, z0, x1, y1, z1, x2, y2, z2 };
+}
+
+export function makeVertexKey(x: number, y: number, z: number): string {
+  return `${quantizeCoord(x)},${quantizeCoord(y)},${quantizeCoord(z)}`;
 }
 
 /**
@@ -182,7 +178,7 @@ export function analyzeMeshIslands(geometry: THREE.BufferGeometry): MeshIslandAn
     };
   }
 
-  const { triangleCount } = access;
+  const triangleCount = access.triangleCount;
   const parent = new Int32Array(triangleCount);
   const rank = new Uint8Array(triangleCount);
   const validTriangle = new Uint8Array(triangleCount);
@@ -265,7 +261,7 @@ export function exportGeometryWithoutIsland(
     throw new Error('Selected island index is out of range.');
   }
 
-  const { triangleCount } = access;
+  const triangleCount = access.triangleCount;
   const survivingTriangles: TriangleVertices[] = [];
   let minX = Infinity;
   let minY = Infinity;
@@ -304,7 +300,7 @@ export function exportGeometryWithoutIsland(
   }
 
   const buffer = new ArrayBuffer(STL_HEADER_BYTES + survivingTriangles.length * STL_TRIANGLE_BYTES);
-  writeHeaderLabel(new Uint8Array(buffer));
+  writeStlHeaderLabel(new Uint8Array(buffer), STL_HEADER_LABEL);
   const view = new DataView(buffer);
   view.setUint32(80, survivingTriangles.length, true);
 
@@ -380,7 +376,7 @@ export function buildIslandHighlightGeometry(
     return highlight;
   }
 
-  const { triangleCount } = access;
+  const triangleCount = access.triangleCount;
   const positions = new Float32Array(targetCount * 9);
   let writeFloat = 0;
 

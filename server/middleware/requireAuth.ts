@@ -1,23 +1,16 @@
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import { UnauthorizedError } from '../errors';
 import type { UserModel } from '../models/userModel';
+import {
+  destroySession,
+  getSessionCookieOptions,
+  SESSION_COOKIE_NAME,
+} from '../sessionHelpers';
 
 declare module 'express-session' {
   interface SessionData {
     userId?: number;
   }
-}
-
-function destroySession(req: Request): Promise<void> {
-  return new Promise((resolve, reject) => {
-    req.session.destroy((err) => {
-      if (err) {
-        reject(err);
-        return;
-      }
-      resolve();
-    });
-  });
 }
 
 // Factory injection keeps this middleware SQL-free: the session's userId is
@@ -35,7 +28,7 @@ export function createRequireAuth(userModel: UserModel): RequestHandler {
       const user = await userModel.findById(userId);
       if (user === null) {
         await destroySession(req);
-        res.clearCookie('connect.sid', { httpOnly: true, sameSite: 'lax' });
+        res.clearCookie(SESSION_COOKIE_NAME, getSessionCookieOptions());
         next(new UnauthorizedError('Authentication required'));
         return;
       }

@@ -285,14 +285,6 @@ function buildVertexArrays(
   return { innerX, innerY, outerX, outerY, rowZ };
 }
 
-function writeHeaderLabel(bytes: Uint8Array): void {
-  let index = 0;
-  while (index < STL_HEADER_LABEL.length && index < 80) {
-    bytes[index] = STL_HEADER_LABEL.charCodeAt(index);
-    index += 1;
-  }
-}
-
 function writeTriangle(
   view: DataView,
   offset: number,
@@ -379,6 +371,14 @@ export interface CurvedLithophaneOptions {
   arcDegrees: number;
 }
 
+export function writeStlHeaderLabel(bytes: Uint8Array, label: string): void {
+  let index = 0;
+  while (index < label.length && index < 80) {
+    bytes[index] = label.charCodeAt(index);
+    index += 1;
+  }
+}
+
 /**
  * Generates a closed, watertight canonical binary STL for either a freestanding
  * curved arc ('arc') or 360-degree hollow lamp ('cylinder') lithophane seated
@@ -401,7 +401,7 @@ export function generateCurvedLithophaneStl(
 
   const triangleCount = estimateTriangleCount(options.shape, width, height);
   const buffer = new ArrayBuffer(STL_HEADER_BYTES + triangleCount * STL_TRIANGLE_BYTES);
-  writeHeaderLabel(new Uint8Array(buffer));
+  writeStlHeaderLabel(new Uint8Array(buffer), STL_HEADER_LABEL);
   const view = new DataView(buffer);
   view.setUint32(80, triangleCount, true);
 

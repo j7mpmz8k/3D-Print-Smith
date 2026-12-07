@@ -6,6 +6,8 @@
 // the composite to whatever backing store the target canvas already has.
 // Zero React imports.
 
+import { createCanvas, require2dContext } from './imageUtils';
+
 type StrokeMode = 'none' | 'erase' | 'draw';
 
 interface Point {
@@ -22,21 +24,6 @@ const DEFAULT_ADJUSTMENTS: ImageAdjustments = {
 
 // Bounds memory: each undo entry is a full canvas snapshot of the working image.
 const MAX_UNDO_SNAPSHOTS = 10;
-
-function require2dContext(canvas: HTMLCanvasElement): CanvasRenderingContext2D {
-  const context = canvas.getContext('2d');
-  if (context === null) {
-    throw new Error('Canvas 2D context is unavailable in this browser');
-  }
-  return context;
-}
-
-function createCanvas(width: number, height: number): HTMLCanvasElement {
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-  return canvas;
-}
 
 function cloneCanvas(source: HTMLCanvasElement): HTMLCanvasElement {
   const copy = createCanvas(source.width, source.height);

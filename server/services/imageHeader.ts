@@ -1,6 +1,7 @@
 import { BadRequestError } from '../errors';
 
 const MAX_IMAGE_DIMENSION = 16384;
+const MAX_IMAGE_PIXELS = 16_777_216;
 const INVALID_IMAGE_MESSAGE = 'Invalid or unsupported image file';
 
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
@@ -32,6 +33,9 @@ function toValidatedInfo(mimeType: ImageMimeType, width: number, height: number)
   }
   if (width > MAX_IMAGE_DIMENSION || height > MAX_IMAGE_DIMENSION) {
     throw new BadRequestError(`Image dimensions must not exceed ${MAX_IMAGE_DIMENSION} pixels`);
+  }
+  if (width * height > MAX_IMAGE_PIXELS) {
+    throw new BadRequestError(`Image area must not exceed ${MAX_IMAGE_PIXELS} pixels`);
   }
   return { mimeType, width, height };
 }
@@ -146,43 +150,52 @@ function inspectWebp(buffer: Buffer): ImageHeaderInfo {
       throw new BadRequestError(INVALID_IMAGE_MESSAGE);
     }
 
-    if (fourcc === 'VP8X') {
-      // VP8X payload: flags(1), reserved(3), canvas width-1 (24-bit LE),
-      // canvas height-1 (24-bit LE).
-      if (chunkSize < 10) {
-        throw new BadRequestError(INVALID_IMAGE_MESSAGE);
-      }
-      if (vp8xWidth === null) {
-        vp8xWidth = 1 + readLittleEndian24(buffer, dataOffset + 4);
-        vp8xHeight = 1 + readLittleEndian24(buffer, dataOffset + 7);
-      }
-    } else if (fourcc === 'VP8 ') {
-      // VP8 frame: 3-byte frame tag, 3-byte sync code, then 16-bit LE
-      // width/height whose top 2 bits are scale factors.
-      if (chunkSize < 10) {
-        throw new BadRequestError(INVALID_IMAGE_MESSAGE);
-      }
-      if (streamWidth === null) {
-        if (!hasBytes(buffer, dataOffset + 3, VP8_SYNC_CODE)) {
+    switch (fourcc) {
+      case 'VP8X': {
+        // VP8X payload: flags(1), reserved(3), canvas width-1 (24-bit LE),
+        // canvas height-1 (24-bit LE).
+        if (chunkSize < 10) {
           throw new BadRequestError(INVALID_IMAGE_MESSAGE);
         }
-        streamWidth = buffer.readUInt16LE(dataOffset + 6) & 0x3fff;
-        streamHeight = buffer.readUInt16LE(dataOffset + 8) & 0x3fff;
+        if (vp8xWidth === null) {
+          vp8xWidth = 1 + readLittleEndian24(buffer, dataOffset + 4);
+          vp8xHeight = 1 + readLittleEndian24(buffer, dataOffset + 7);
+        }
+        break;
       }
-    } else if (fourcc === 'VP8L') {
-      // VP8L: signature byte 0x2F, then a 32-bit LE value packing
-      // width-1 (14 bits), height-1 (14 bits), alpha and version bits.
-      if (chunkSize < 5) {
-        throw new BadRequestError(INVALID_IMAGE_MESSAGE);
-      }
-      if (streamWidth === null) {
-        if (buffer[dataOffset] !== 0x2f) {
+      case 'VP8 ': {
+        // VP8 frame: 3-byte frame tag, 3-byte sync code, then 16-bit LE
+        // width/height whose top 2 bits are scale factors.
+        if (chunkSize < 10) {
           throw new BadRequestError(INVALID_IMAGE_MESSAGE);
         }
-        const bits = buffer.readUInt32LE(dataOffset + 1);
-        streamWidth = (bits & 0x3fff) + 1;
-        streamHeight = ((bits >> 14) & 0x3fff) + 1;
+        if (streamWidth === null) {
+          if (!hasBytes(buffer, dataOffset + 3, VP8_SYNC_CODE)) {
+            throw new BadRequestError(INVALID_IMAGE_MESSAGE);
+          }
+          streamWidth = buffer.readUInt16LE(dataOffset + 6) & 0x3fff;
+          streamHeight = buffer.readUInt16LE(dataOffset + 8) & 0x3fff;
+        }
+        break;
       }
+      case 'VP8L': {
+        // VP8L: signature byte 0x2F, then a 32-bit LE value packing
+        // width-1 (14 bits), height-1 (14 bits), alpha and version bits.
+        if (chunkSize < 5) {
+          throw new BadRequestError(INVALID_IMAGE_MESSAGE);
+        }
+        if (streamWidth === null) {
+          if (buffer[dataOffset] !== 0x2f) {
+            throw new BadRequestError(INVALID_IMAGE_MESSAGE);
+          }
+          const bits = buffer.readUInt32LE(dataOffset + 1);
+          streamWidth = (bits & 0x3fff) + 1;
+          streamHeight = ((bits >> 14) & 0x3fff) + 1;
+        }
+        break;
+      }
+      default:
+        break;
     }
 
     offset = dataOffset + chunkSize;

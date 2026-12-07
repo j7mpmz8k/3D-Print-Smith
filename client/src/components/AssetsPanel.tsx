@@ -4,6 +4,7 @@ import type { CadAssetMeta, CadStoredFormat } from '../api/cadAssetsApi';
 import type { ImageMeta } from '../api/imagesApi';
 import type { VersionDetail } from '../api/versionsApi';
 import type { VersionSaveSource } from '../hooks/useProject';
+import { isRasterImageFile } from '../lib/imageUtils';
 import CadPanel from './CadPanel';
 import ImagePanel from './ImagePanel';
 import './AssetsPanel.css';
@@ -40,21 +41,6 @@ interface AssetsPanelProps {
   ) => Promise<CadAssetMeta>;
   droppedFile: File | null;
   onDroppedFileConsumed: () => void;
-}
-
-const RASTER_IMAGE_MIME_TYPES = new Set<string>(['image/png', 'image/jpeg', 'image/webp']);
-const RASTER_IMAGE_EXTENSIONS = new Set<string>(['.png', '.jpg', '.jpeg', '.webp']);
-
-function isRasterImageFile(file: File): boolean {
-  if (RASTER_IMAGE_MIME_TYPES.has(file.type.toLowerCase())) {
-    return true;
-  }
-  const lowerName = file.name.trim().toLowerCase();
-  const lastDot = lowerName.lastIndexOf('.');
-  if (lastDot <= 0) {
-    return false;
-  }
-  return RASTER_IMAGE_EXTENSIONS.has(lowerName.slice(lastDot));
 }
 
 export default function AssetsPanel(props: AssetsPanelProps) {

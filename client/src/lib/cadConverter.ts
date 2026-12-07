@@ -91,12 +91,14 @@ const GLB_CHUNK_TYPE_JSON = 0x4e4f534a;
 
 const ALLOWED_CAD_FILENAME_PATTERN = /^cad_([1-9]\d*)\.(stl|svg|dxf|off)$/;
 const NON_NEGATIVE_INT_PATTERN = /^\d+$/;
-const SVG_ROOT_PATTERN = /^\s*(?:<\?xml[\s\S]*?\?>\s*)?(?:<!--[\s\S]*?-->\s*)*<svg[\s>/]/i;
 const SVG_FORBIDDEN_TAG_PATTERN =
-  /<\s*(?:[a-z0-9_-]+:)?(?:script|foreignobject|iframe|embed|object)\b/i;
+  /<\s*(?:[a-z0-9_-]+:)?(?:script|foreignobject|iframe|embed|object|animate|animatemotion|animatetransform|set|a|audio|video|feimage|style)\b/i;
 const SVG_DOCTYPE_ENTITY_PATTERN = /<!\s*(?:doctype|entity)\b/i;
+const SVG_XML_STYLESHEET_PATTERN = /<\?\s*xml-stylesheet\b/i;
 const SVG_EVENT_HANDLER_PATTERN = /\bon[a-z]+\s*=/i;
 const SVG_HREF_ATTR_PATTERN = /\b(?:[a-z0-9_-]+:)?href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi;
+const SVG_LOCAL_HREF_PATTERN = /^#[A-Za-z0-9_.:-]+$/;
+const SVG_CSS_URL_PATTERN = /\burl\s*\(\s*([^)]*)\)/gi;
 
 const SUPPORTED_FORMATS = new Set<string>([
   'scad',
@@ -667,26 +669,98 @@ async function parseMeshObject(
   }
 }
 
+function skipAsciiWhitespace(text: string, start: number): number {
+  let pos = start;
+  while (pos < text.length) {
+    const code = text.charCodeAt(pos);
+    if (code !== 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d) {
+      break;
+    }
+    pos += 1;
+  }
+  return pos;
+}
+
+function hasSvgRootElement(text: string): boolean {
+  let pos = skipAsciiWhitespace(text, 0);
+  if (text.slice(pos, pos + 5).toLowerCase() === '<?xml') {
+    const nextCode = pos + 5 < text.length ? text.charCodeAt(pos + 5) : 0;
+    if (nextCode === 0x20 || nextCode === 0x09 || nextCode === 0x0a || nextCode === 0x0d) {
+      const piEnd = text.indexOf('?>', pos + 5);
+      if (piEnd === -1) {
+        return false;
+      }
+      pos = piEnd + 2;
+    }
+  }
+  while (pos < text.length) {
+    pos = skipAsciiWhitespace(text, pos);
+    if (!text.startsWith('<!--', pos)) {
+      break;
+    }
+    const commentEnd = text.indexOf('-->', pos + 4);
+    if (commentEnd === -1) {
+      return false;
+    }
+    pos = commentEnd + 3;
+  }
+  pos = skipAsciiWhitespace(text, pos);
+  return /^<svg[\s>/]/i.test(text.slice(pos, pos + 5));
+}
+
+function stripOptionalCssQuotes(rawTarget: string): string {
+  const trimmed = rawTarget.trim();
+  if (
+    trimmed.length >= 2
+    && ((trimmed.startsWith('"') && trimmed.endsWith('"'))
+      || (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
+function hasDisallowedSvgCssUrl(text: string): boolean {
+  for (const match of text.matchAll(SVG_CSS_URL_PATTERN)) {
+    const rawTarget = match[1] !== undefined ? match[1] : '';
+    const target = stripOptionalCssQuotes(decodeXmlEntities(rawTarget));
+    if (!SVG_LOCAL_HREF_PATTERN.test(target)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function validateSvgText(svgText: string): void {
   const withoutBom = svgText.startsWith('\uFEFF') ? svgText.slice(1) : svgText;
-  if (!SVG_ROOT_PATTERN.test(withoutBom)) {
+  if (!hasSvgRootElement(withoutBom)) {
     throw new Error('SVG file is missing a root <svg> element.');
   }
   if (SVG_DOCTYPE_ENTITY_PATTERN.test(withoutBom)) {
     throw new Error('SVG file contains disallowed DOCTYPE or ENTITY declarations.');
   }
-  if (SVG_FORBIDDEN_TAG_PATTERN.test(withoutBom) || SVG_EVENT_HANDLER_PATTERN.test(withoutBom)) {
+  if (
+    SVG_FORBIDDEN_TAG_PATTERN.test(withoutBom)
+    || SVG_EVENT_HANDLER_PATTERN.test(withoutBom)
+    || SVG_XML_STYLESHEET_PATTERN.test(withoutBom)
+  ) {
     throw new Error('SVG file contains disallowed script or embedded HTML content.');
   }
 
   const decoded = decodeXmlEntities(withoutBom);
   const compactDecoded = stripAsciiControlAndWhitespace(decoded).toLowerCase();
   if (
-    compactDecoded.includes('javascript:') ||
-    compactDecoded.includes('vbscript:') ||
-    compactDecoded.includes('data:text/html')
+    compactDecoded.includes('javascript:')
+    || compactDecoded.includes('vbscript:')
+    || compactDecoded.includes('data:text/html')
+    || compactDecoded.includes('data:image/svg+xml')
+    || compactDecoded.includes('data:application/xhtml+xml')
   ) {
     throw new Error('SVG file contains disallowed script or active URI content.');
+  }
+
+  if (hasDisallowedSvgCssUrl(withoutBom) || hasDisallowedSvgCssUrl(decoded)) {
+    throw new Error('SVG file contains disallowed external or active url() references.');
   }
 
   for (const match of withoutBom.matchAll(SVG_HREF_ATTR_PATTERN)) {
@@ -698,17 +772,8 @@ function validateSvgText(svgText: string): void {
     } else if (match[3] !== undefined) {
       rawHref = match[3];
     }
-    const decodedHref = decodeXmlEntities(rawHref);
-    const compactHref = stripAsciiControlAndWhitespace(decodedHref).toLowerCase();
-    if (
-      compactHref.startsWith('http:') ||
-      compactHref.startsWith('https:') ||
-      compactHref.startsWith('//') ||
-      compactHref.startsWith('file:') ||
-      compactHref.startsWith('javascript:') ||
-      compactHref.startsWith('vbscript:') ||
-      compactHref.startsWith('data:text/html')
-    ) {
+    const decodedHref = decodeXmlEntities(rawHref).trim();
+    if (!SVG_LOCAL_HREF_PATTERN.test(decodedHref)) {
       throw new Error('SVG file contains disallowed external or active href references.');
     }
   }
@@ -932,13 +997,6 @@ export function formatCadConversionBadge(sourceFormat: string, storedFormat: str
     return dst;
   }
   return `${src} → ${dst}`;
-}
-
-export function formatCadError(caught: unknown, fallback: string): string {
-  if (caught instanceof Error && caught.message.length > 0) {
-    return caught.message;
-  }
-  return fallback;
 }
 
 /**

@@ -1,15 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ChangeEvent, DragEvent } from 'react';
 import type { CadAssetMeta, CadStoredFormat } from '../api/cadAssetsApi';
+import { formatActionError } from '../api/httpClient';
 import type { VersionSaveSource } from '../hooks/useProject';
 import {
   CAD_FILE_ACCEPT,
   cancelCadConversion,
   convertCadFile,
   detectCadFormat,
-  formatCadError,
 } from '../lib/cadConverter';
 import type { CadConversionResult, CadImportTransform } from '../lib/cadConverter';
+import { isRasterImageFile } from '../lib/imageUtils';
 import CadAssetList from './CadAssetList';
 import CadStagedCard from './CadStagedCard';
 import ErrorBanner from './ErrorBanner';
@@ -45,6 +46,16 @@ const DEFAULT_TRANSFORM: CadImportTransform = {
 };
 const SUPPORTED_FORMATS_HINT =
   'STEP, IGES, BREP, STL, OBJ, PLY, 3MF, GLB/GLTF, AMF, DAE, OFF, SVG, DXF, SCAD';
+
+function hasFileTransfer(event: DragEvent<HTMLElement>): boolean {
+  const types = event.dataTransfer.types;
+  for (const item of types) {
+    if (item === 'Files') {
+      return true;
+    }
+  }
+  return false;
+}
 
 export default function CadPanel(props: CadPanelProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -127,7 +138,7 @@ export default function CadPanel(props: CadPanelProps) {
       if (projectIdRef.current !== targetProjectId || conversionRequestIdRef.current !== requestId) {
         return;
       }
-      setActionError(formatCadError(caught, 'Unable to convert CAD file.'));
+      setActionError(formatActionError(caught, 'Unable to convert CAD file.'));
       setStagedResult(null);
       if (isFreshSelection) {
         setStagedFile(null);
@@ -149,7 +160,7 @@ export default function CadPanel(props: CadPanelProps) {
     try {
       detectedFormat = detectCadFormat(file.name);
     } catch (caught) {
-      setActionError(formatCadError(caught, 'Unsupported CAD format.'));
+      setActionError(formatActionError(caught, 'Unsupported CAD format.'));
       return;
     }
 
@@ -193,6 +204,9 @@ export default function CadPanel(props: CadPanelProps) {
   }
 
   function handleDragOver(event: DragEvent<HTMLDivElement>): void {
+    if (!hasFileTransfer(event)) {
+      return;
+    }
     event.preventDefault();
     if (!dragActive) {
       setDragActive(true);
@@ -200,6 +214,9 @@ export default function CadPanel(props: CadPanelProps) {
   }
 
   function handleDragLeave(event: DragEvent<HTMLDivElement>): void {
+    if (!hasFileTransfer(event)) {
+      return;
+    }
     event.preventDefault();
     if (
       event.relatedTarget instanceof Node &&
@@ -211,13 +228,23 @@ export default function CadPanel(props: CadPanelProps) {
   }
 
   function handleDrop(event: DragEvent<HTMLDivElement>): void {
-    event.preventDefault();
+    if (!hasFileTransfer(event)) {
+      return;
+    }
     setDragActive(false);
     const files = event.dataTransfer.files;
     if (files.length === 0) {
       return;
     }
-    stageSelectedFile(files[0]);
+    const dropped = files[0];
+    if (isRasterImageFile(dropped)) {
+      // Let raster images bubble cleanly to the workspace drop handler so
+      // AssetsPanel switches to the Images tab without flashing a CAD error.
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    stageSelectedFile(dropped);
   }
 
   function handleTransformChange(nextTransform: CadImportTransform): void {

@@ -27,15 +27,18 @@ const ALLOWED_SOURCE_FORMATS = [
 
 const ALLOWED_OFF_HEADERS = ['OFF', 'COFF', 'NOFF', 'STOFF'];
 
-const SVG_ROOT_PATTERN = /^\s*(?:<\?xml\s[\s\S]*?\?>\s*)?(?:<!--[\s\S]*?-->\s*)*<svg[\s>/]/i;
 const SVG_FORBIDDEN_PATTERNS = [
-  /<\s*(?:[a-z0-9_-]+:)?(?:script|foreignobject|iframe|embed|object)\b/i,
+  /<\s*(?:[a-z0-9_-]+:)?(?:script|foreignobject|iframe|embed|object|animate|animatemotion|animatetransform|set|a|audio|video|feimage|style)\b/i,
   /<!\s*(?:doctype|entity)\b/i,
+  /<\?\s*xml-stylesheet\b/i,
   /\bon[a-z]+\s*=/i,
 ];
 const SVG_HREF_ATTRIBUTE_PATTERN =
   /\b(?:[a-z0-9_-]+:)?href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi;
-const SVG_DISALLOWED_SCHEME_PATTERN = /(?:javascript:|vbscript:|data:text\/html)/i;
+const SVG_LOCAL_FRAGMENT_PATTERN = /^#[A-Za-z0-9_.:-]+$/;
+const SVG_CSS_URL_PATTERN = /url\s*\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s]*))/gi;
+const SVG_DISALLOWED_SCHEME_PATTERN =
+  /(?:javascript:|vbscript:|data:text\/html|data:image\/svg\+xml|data:application\/xhtml\+xml|@import)/i;
 
 interface ValidatedCadAsset {
   storedFormat: CadStoredFormat;
@@ -98,6 +101,51 @@ function stripAsciiControlAndWhitespace(text: string): string {
   return chunks.join('');
 }
 
+function isAsciiWhitespaceCode(code: number): boolean {
+  return code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d || code === 0x0c;
+}
+
+function skipAsciiWhitespace(text: string, startIndex: number): number {
+  let pos = startIndex;
+  while (pos < text.length && isAsciiWhitespaceCode(text.charCodeAt(pos))) {
+    pos += 1;
+  }
+  return pos;
+}
+
+// Deterministic O(n) prolog/comment scanner: avoids regex backtracking on
+// adversarial repeated comment sequences while accepting optional <?xml ...?>
+// and <!-- ... --> headers before the <svg> root tag.
+function hasSvgRootElement(text: string): boolean {
+  let pos = skipAsciiWhitespace(text, 0);
+  if (
+    text.slice(pos, pos + 5).toLowerCase() === '<?xml' &&
+    pos + 5 < text.length &&
+    isAsciiWhitespaceCode(text.charCodeAt(pos + 5))
+  ) {
+    const closeIndex = text.indexOf('?>', pos + 5);
+    if (closeIndex === -1) {
+      return false;
+    }
+    pos = closeIndex + 2;
+  }
+
+  while (pos < text.length) {
+    pos = skipAsciiWhitespace(text, pos);
+    if (text.startsWith('<!--', pos)) {
+      const endComment = text.indexOf('-->', pos + 4);
+      if (endComment === -1) {
+        return false;
+      }
+      pos = endComment + 3;
+      continue;
+    }
+    break;
+  }
+
+  return /^<svg[\s>/]/i.test(text.slice(pos, pos + 6));
+}
+
 function hasDisallowedSvgHref(text: string): boolean {
   for (const match of text.matchAll(SVG_HREF_ATTRIBUTE_PATTERN)) {
     let rawHref = '';
@@ -108,16 +156,26 @@ function hasDisallowedSvgHref(text: string): boolean {
     } else if (match[3] !== undefined) {
       rawHref = match[3];
     }
-    const compact = stripAsciiControlAndWhitespace(decodeXmlEntities(rawHref)).toLowerCase();
-    if (
-      compact.startsWith('http:') ||
-      compact.startsWith('https:') ||
-      compact.startsWith('//') ||
-      compact.startsWith('file:') ||
-      compact.startsWith('javascript:') ||
-      compact.startsWith('vbscript:') ||
-      compact.startsWith('data:text/html')
-    ) {
+    const compact = stripAsciiControlAndWhitespace(decodeXmlEntities(rawHref));
+    if (!SVG_LOCAL_FRAGMENT_PATTERN.test(compact)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasDisallowedSvgCssUrl(decodedText: string): boolean {
+  for (const match of decodedText.matchAll(SVG_CSS_URL_PATTERN)) {
+    let rawTarget = '';
+    if (match[1] !== undefined) {
+      rawTarget = match[1];
+    } else if (match[2] !== undefined) {
+      rawTarget = match[2];
+    } else if (match[3] !== undefined) {
+      rawTarget = match[3];
+    }
+    const compact = stripAsciiControlAndWhitespace(rawTarget);
+    if (!SVG_LOCAL_FRAGMENT_PATTERN.test(compact)) {
       return true;
     }
   }
@@ -231,7 +289,7 @@ function validateStlBuffer(buffer: Buffer): ValidatedCadAsset {
 function validateSvgBuffer(buffer: Buffer): ValidatedCadAsset {
   const rawText = decodeStrictUtf8(buffer, 'SVG');
   const text = rawText.startsWith('\uFEFF') ? rawText.slice(1) : rawText;
-  if (!SVG_ROOT_PATTERN.test(text)) {
+  if (!hasSvgRootElement(text)) {
     throw new BadRequestError('Invalid SVG file: missing <svg> root element');
   }
   for (const forbidden of SVG_FORBIDDEN_PATTERNS) {
@@ -239,8 +297,13 @@ function validateSvgBuffer(buffer: Buffer): ValidatedCadAsset {
       throw new BadRequestError('SVG file contains disallowed active content');
     }
   }
-  const compactDecoded = stripAsciiControlAndWhitespace(decodeXmlEntities(text));
-  if (SVG_DISALLOWED_SCHEME_PATTERN.test(compactDecoded) || hasDisallowedSvgHref(text)) {
+  const decodedText = decodeXmlEntities(text);
+  const compactDecoded = stripAsciiControlAndWhitespace(decodedText);
+  if (
+    SVG_DISALLOWED_SCHEME_PATTERN.test(compactDecoded) ||
+    hasDisallowedSvgHref(text) ||
+    hasDisallowedSvgCssUrl(decodedText)
+  ) {
     throw new BadRequestError('SVG file contains disallowed active content');
   }
   return {

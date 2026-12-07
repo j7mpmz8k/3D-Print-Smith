@@ -317,7 +317,7 @@ export default function CustomizeBar(props: CustomizeBarProps) {
   }
 
   const hintText = props.readOnly
-    ? 'Previewing custom values — download STL/3MF above or remix to save.'
+    ? 'Previewing custom values — download STL/3MF above, or remix to edit your own copy.'
     : 'Adjust parameters for live 3D preview; click Save as version to keep changes.';
 
   return (

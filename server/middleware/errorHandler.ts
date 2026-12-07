@@ -1,5 +1,5 @@
 import type { NextFunction, Request, Response } from 'express';
-import { AppError } from '../errors';
+import { AppError, TooManyRequestsError } from '../errors';
 
 const MIN_CLIENT_ERROR_STATUS = 400;
 const MAX_CLIENT_ERROR_STATUS = 499;
@@ -51,6 +51,9 @@ export function errorHandler(err: Error, _req: Request, res: Response, next: Nex
     return;
   }
   if (err instanceof AppError) {
+    if (err instanceof TooManyRequestsError) {
+      res.set('Retry-After', String(err.retryAfterSeconds));
+    }
     res.status(err.statusCode).json({ error: err.message });
     return;
   }

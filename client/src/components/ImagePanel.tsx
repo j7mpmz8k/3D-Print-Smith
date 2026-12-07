@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
 import type { CadAssetMeta, CadStoredFormat } from '../api/cadAssetsApi';
-import { ApiError, getApiErrorMessage } from '../api/httpClient';
+import { formatActionError, getApiErrorMessage } from '../api/httpClient';
 import type { ImageMeta } from '../api/imagesApi';
 import type { VersionDetail } from '../api/versionsApi';
 import type { VersionSaveSource } from '../hooks/useProject';
@@ -123,16 +123,6 @@ function findGeometryAncestorId(
   // image sharing the same root, so sibling derivations (e.g. a second edit
   // of the image the lithophane came from) still offer "Use in model".
   return findSiblingGeometryId(rootId, imageById, geometryImageIds);
-}
-
-function formatActionError(caught: unknown, fallback: string): string {
-  if (caught instanceof ApiError) {
-    return getApiErrorMessage(caught);
-  }
-  if (caught instanceof Error && caught.message.length > 0) {
-    return caught.message;
-  }
-  return fallback;
 }
 
 function confirmDiscardsUnsavedEdits(action: string): boolean {

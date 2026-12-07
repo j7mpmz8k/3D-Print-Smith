@@ -57,31 +57,21 @@ function cleanNumber(value: number): number {
   return rounded;
 }
 
+function clampParamNumber(value: number): number {
+  const clamped = Math.max(-MAX_PARAM_ABS_VALUE, Math.min(MAX_PARAM_ABS_VALUE, value));
+  return cleanNumber(clamped);
+}
+
 function formatNumberLiteral(value: number): string {
   if (value === 0) {
     return '0';
   }
-  const fixed = value.toFixed(6).replace(/(\.\d*?[1-9])0+$/, '$1').replace(/\.0+$/, '');
+  const decimals = Math.abs(value) < 1e-4 ? 10 : 6;
+  const fixed = value.toFixed(decimals).replace(/(\.\d*?[1-9])0+$/, '$1').replace(/\.0+$/, '');
   if (fixed === '' || fixed === '0' || fixed === '-0') {
     throw new Error('Non-zero parameter value is too small to represent.');
   }
   return fixed;
-}
-
-function stripControlChars(input: string): string {
-  let result = '';
-  for (const ch of input) {
-    const code = ch.charCodeAt(0);
-    if (code <= 0x1f || code === 0x7f || (code >= 0x80 && code <= 0x9f)) {
-      continue;
-    }
-    result += ch;
-  }
-  return result;
-}
-
-function escapeScadString(input: string): string {
-  return input.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 }
 
 function unescapeScadString(raw: string): string {
@@ -203,7 +193,7 @@ function parseNumericEnum(comment: string): ScadEnumOption[] | null {
       return null;
     }
     const numericVal = Number(rawKey);
-    if (!Number.isFinite(numericVal)) {
+    if (!Number.isFinite(numericVal) || Math.abs(numericVal) > MAX_PARAM_ABS_VALUE) {
       return null;
     }
     const cleanVal = Object.is(numericVal, -0) ? 0 : numericVal;
@@ -296,8 +286,8 @@ function parseExplicitRange(comment: string, value: number): SliderBounds | null
       && rawMax > rawMin
       && rawStep > 0
     ) {
-      const min = cleanNumber(Math.min(rawMin, value));
-      const max = cleanNumber(Math.max(rawMax, value));
+      const min = clampParamNumber(Math.min(rawMin, value));
+      const max = clampParamNumber(Math.max(rawMax, value));
       if (max > min) {
         return {
           min,
@@ -313,16 +303,18 @@ function parseExplicitRange(comment: string, value: number): SliderBounds | null
     const rawMin = Number(twoPart[1]);
     const rawMax = Number(twoPart[2]);
     if (Number.isFinite(rawMin) && Number.isFinite(rawMax) && rawMax > rawMin) {
-      const min = cleanNumber(Math.min(rawMin, value));
-      const max = cleanNumber(Math.max(rawMax, value));
-      const span = max - min;
-      const hasFraction =
-        !Number.isInteger(min) || !Number.isInteger(max) || !Number.isInteger(value);
-      return {
-        min,
-        max,
-        step: deriveStepForMagnitude(span / 4, hasFraction),
-      };
+      const min = clampParamNumber(Math.min(rawMin, value));
+      const max = clampParamNumber(Math.max(rawMax, value));
+      if (max > min) {
+        const span = max - min;
+        const hasFraction =
+          !Number.isInteger(min) || !Number.isInteger(max) || !Number.isInteger(value);
+        return {
+          min,
+          max,
+          step: deriveStepForMagnitude(span / 4, hasFraction),
+        };
+      }
     }
   }
 
@@ -348,8 +340,8 @@ function deriveSliderBounds(value: number, comment: string): SliderBounds {
     }
     const max = Math.max(value * 3, value + 10);
     return {
-      min: cleanNumber(min),
-      max: cleanNumber(max),
+      min: clampParamNumber(min),
+      max: clampParamNumber(max),
       step: deriveStepForMagnitude(value, hasFraction),
     };
   }
@@ -366,8 +358,8 @@ function deriveSliderBounds(value: number, comment: string): SliderBounds {
   const min = Math.min(value * 3, value - 10);
   const max = Math.max(absValue * 3, absValue + 10);
   return {
-    min: cleanNumber(min),
-    max: cleanNumber(max),
+    min: clampParamNumber(min),
+    max: clampParamNumber(max),
     step: deriveStepForMagnitude(absValue, hasFraction),
   };
 }
@@ -378,7 +370,7 @@ function parseCustomizerLine(line: string, lineIndex: number): CustomizerParam |
     const name = numMatch[1];
     const value = Number(numMatch[2]);
     const comment = numMatch[3] !== undefined ? numMatch[3].trim() : '';
-    if (!Number.isFinite(value)) {
+    if (!Number.isFinite(value) || Math.abs(value) > MAX_PARAM_ABS_VALUE) {
       return null;
     }
 
@@ -471,12 +463,20 @@ function sanitizeStringParamValue(nextValue: string): string {
   return escapeScadString(cleaned);
 }
 
-export interface ScadEnumOption {
+interface ScadEnumOption {
   value: string | number;
   label: string;
 }
 
-export type ScadParamKind = 'number' | 'string' | 'boolean' | 'enum';
+interface ScadParameter {
+  name: string;
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+  comment: string;
+  lineIndex: number;
+}
 
 export interface ScadNumberParam {
   kind: 'number';
@@ -522,14 +522,49 @@ export type CustomizerParam =
   | ScadBooleanParam
   | ScadEnumParam;
 
-export interface ScadParameter {
-  name: string;
-  value: number;
-  min: number;
-  max: number;
-  step: number;
-  comment: string;
-  lineIndex: number;
+export function stripControlChars(input: string): string {
+  let result = '';
+  for (const ch of input) {
+    const code = ch.codePointAt(0);
+    if (
+      code === undefined
+      || code <= 0x1f
+      || code === 0x7f
+      || (code >= 0x80 && code <= 0x9f)
+      || (code >= 0xd800 && code <= 0xdfff)
+    ) {
+      continue;
+    }
+    result += ch;
+  }
+  return result;
+}
+
+export function escapeScadString(input: string): string {
+  let result = '';
+  let index = 0;
+  while (index < input.length) {
+    const ch = input[index];
+    if (ch === '\\') {
+      const next = index + 1 < input.length ? input[index + 1] : '';
+      if (next === 't' || next === 'n' || next === 'r') {
+        result += `\\${next}`;
+        index += 2;
+        continue;
+      }
+      result += '\\\\';
+      index += 1;
+      continue;
+    }
+    if (ch === '"') {
+      result += '\\"';
+      index += 1;
+      continue;
+    }
+    result += ch;
+    index += 1;
+  }
+  return result;
 }
 
 export function createScadScanner(): ScadScannerState {
@@ -622,9 +657,11 @@ export function extractCustomizerParams(scadCode: string): CustomizerParam[] {
   const scanner = createScadScanner();
 
   for (const [lineIndex, line] of lines.entries()) {
+    if (params.length >= MAX_PARAMETERS) {
+      break;
+    }
     if (
-      params.length < MAX_PARAMETERS
-      && scanner.braceDepth === 0
+      scanner.braceDepth === 0
       && !scanner.inBlockComment
       && !scanner.inString
     ) {
@@ -632,6 +669,9 @@ export function extractCustomizerParams(scadCode: string): CustomizerParam[] {
       if (parsed !== null && !seenNames.has(parsed.name)) {
         seenNames.add(parsed.name);
         params.push(parsed);
+        if (params.length >= MAX_PARAMETERS) {
+          break;
+        }
       }
     }
 

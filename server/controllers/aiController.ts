@@ -1,5 +1,11 @@
 import type { NextFunction, Request, Response } from 'express';
-import { AiGenerationError, BadRequestError, UpstreamError } from '../errors';
+import {
+  AiGenerationError,
+  BadRequestError,
+  PayloadTooLargeError,
+  TooManyRequestsError,
+  UpstreamError,
+} from '../errors';
 import { AiRequestModel } from '../models/aiRequestModel';
 import { AiSettingsModel } from '../models/aiSettingsModel';
 import { CadAssetModel } from '../models/cadAssetModel';
@@ -30,6 +36,9 @@ const MAX_LASER_HIGHLIGHTS = 8;
 const MAX_LASER_POINT_COUNT = 100000;
 const MAX_LASER_COORD_MM = 1000000;
 const MAX_RECENT_PROMPTS = 3;
+const MAX_CONCURRENT_AI_PER_USER = 2;
+const MAX_AI_REFERENCE_IMAGE_BYTES = 2 * 1024 * 1024;
+const MAX_AI_TOTAL_REFERENCE_BYTES = 6 * 1024 * 1024;
 const VIEWPORT_SNAPSHOT_PATTERN = /^data:(image\/png|image\/jpeg);base64,([A-Za-z0-9+/=]+)$/;
 
 interface AiGenerateInput {
@@ -276,6 +285,7 @@ export class AiController {
   private aiSettingsModel: AiSettingsModel;
   private aiRequestModel: AiRequestModel;
   private aiService: AiService;
+  private inFlightByUser: Map<number, number>;
 
   constructor(
     projectModel: ProjectModel,
@@ -293,6 +303,7 @@ export class AiController {
     this.aiSettingsModel = aiSettingsModel;
     this.aiRequestModel = aiRequestModel;
     this.aiService = aiService;
+    this.inFlightByUser = new Map<number, number>();
   }
 
   generate = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
@@ -330,7 +341,15 @@ export class AiController {
       );
 
       const referenceImages: AiReferenceImage[] = [];
+      let totalReferenceBytes = 0;
       for (const image of loadedReferences) {
+        if (image.data.byteLength > MAX_AI_REFERENCE_IMAGE_BYTES) {
+          throw new PayloadTooLargeError('Each AI reference image must not exceed 2 MB');
+        }
+        totalReferenceBytes += image.data.byteLength;
+        if (totalReferenceBytes > MAX_AI_TOTAL_REFERENCE_BYTES) {
+          throw new PayloadTooLargeError('Combined AI reference images must not exceed 6 MB');
+        }
         referenceImages.push({
           imageId: image.imageId,
           mimeType: image.mimeType,
@@ -375,6 +394,16 @@ export class AiController {
         baseVersionId,
         MAX_RECENT_PROMPTS,
       );
+
+      const currentInFlight = this.inFlightByUser.get(userId);
+      const activeCount = currentInFlight === undefined ? 0 : currentInFlight;
+      if (activeCount >= MAX_CONCURRENT_AI_PER_USER) {
+        throw new TooManyRequestsError(
+          'Too many concurrent AI generations in progress; please wait for an active request to finish',
+          5,
+        );
+      }
+      this.inFlightByUser.set(userId, activeCount + 1);
 
       const abortController = new AbortController();
       const onClose = (): void => {
@@ -474,6 +503,14 @@ export class AiController {
         throw err;
       } finally {
         res.off('close', onClose);
+        const remaining = this.inFlightByUser.get(userId);
+        if (remaining !== undefined) {
+          if (remaining <= 1) {
+            this.inFlightByUser.delete(userId);
+          } else {
+            this.inFlightByUser.set(userId, remaining - 1);
+          }
+        }
       }
     } catch (err) {
       next(err);

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { getApiErrorMessage } from '../api/httpClient';
+import { formatActionError } from '../api/httpClient';
 import type { ParsedModel } from '../lib/laserUtils';
 import { exportModelFile, type ExportFormat } from '../lib/meshExporter';
 import type { PrintabilityAnalysis } from '../lib/printabilityCheck';
@@ -101,7 +101,7 @@ export default function ModelPreviewToolbar(props: ModelPreviewToolbarProps) {
       );
     } catch (caught) {
       if (mountedRef.current && projectIdRef.current === targetProjectId) {
-        setExportError(getApiErrorMessage(caught));
+        setExportError(formatActionError(caught, 'Unable to export 3D model.'));
       }
     } finally {
       if (mountedRef.current) {

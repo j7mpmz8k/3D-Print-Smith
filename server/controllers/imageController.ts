@@ -3,7 +3,12 @@ import { BadRequestError, NotFoundError } from '../errors';
 import { ImageModel } from '../models/imageModel';
 import { ProjectModel } from '../models/projectModel';
 import { inspectImageBuffer } from '../services/imageHeader';
-import { parsePositiveIntId, requireSessionUserId } from './requestHelpers';
+import {
+  decodeMultipartFilename,
+  parsePositiveIntId,
+  requireSessionUserId,
+  setBinaryAssetCacheHeaders,
+} from './requestHelpers';
 
 const MAX_FILENAME_LENGTH = 255;
 const MAX_BODY_ID = 2147483647;
@@ -33,16 +38,6 @@ function parseDerivedFromImageId(value: unknown): number | null {
     throw new BadRequestError('derivedFromImageId must be a positive integer');
   }
   return Number(value);
-}
-
-// busboy decodes multipart filenames as latin1 by default, which mangles
-// UTF-8 names into Mojibake; re-decode the bytes as UTF-8 unless they already
-// contain replacement characters (i.e. they were never valid UTF-8).
-function decodeMultipartFilename(rawFilename: string): string {
-  if (rawFilename.includes('\ufffd')) {
-    return rawFilename;
-  }
-  return Buffer.from(rawFilename, 'latin1').toString('utf8');
 }
 
 export class ImageController {
@@ -125,8 +120,10 @@ export class ImageController {
       // Verify project viewability before loading up to 10 MB of image bytes,
       // and normalize NotFoundError so private images cannot be distinguished
       // from nonexistent image IDs.
+      let visibility: 'private' | 'public';
       try {
-        await this.projectModel.getViewable(projectId, req.session.userId);
+        const project = await this.projectModel.getViewable(projectId, req.session.userId);
+        visibility = project.visibility;
       } catch (err) {
         if (err instanceof NotFoundError) {
           throw new NotFoundError('Image not found');
@@ -136,7 +133,7 @@ export class ImageController {
       const image = await this.imageModel.getBinaryById(imageId);
       res.status(200);
       res.set('Content-Type', image.mimeType);
-      res.set('Cache-Control', 'private, max-age=3600');
+      setBinaryAssetCacheHeaders(res, visibility, 3600);
       res.set('X-Content-Type-Options', 'nosniff');
       res.send(image.data);
     } catch (err) {

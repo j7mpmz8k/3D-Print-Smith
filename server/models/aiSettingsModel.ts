@@ -1,6 +1,8 @@
 import type { Pool } from 'pg';
 import { BadRequestError } from '../errors';
 import { CryptoService } from '../services/cryptoService';
+import { validateAndCanonicalizeAiBaseUrl } from '../services/urlSafety';
+import { containsForbiddenCharacter } from './textValidation';
 
 const MAX_BASE_URL_LENGTH = 500;
 const MAX_MODEL_LENGTH = 200;
@@ -20,49 +22,6 @@ interface AiSettingsRow {
 const SUMMARY_COLUMNS = `
   base_url, model, api_key_ciphertext, api_key_iv, api_key_tag, api_key_last4, updated_at`;
 
-function containsForbiddenCharacter(value: string): boolean {
-  for (const char of value) {
-    const code = char.charCodeAt(0);
-    if (code <= 0x1f || code === 0x7f || (code >= 0x80 && code <= 0x9f)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function isForbiddenMetadataHost(rawHostname: string): boolean {
-  let hostname = rawHostname.toLowerCase();
-  while (hostname.endsWith('.')) {
-    hostname = hostname.slice(0, -1);
-  }
-  if (
-    hostname === 'metadata.google.internal' ||
-    hostname.endsWith('.metadata.google.internal')
-  ) {
-    return true;
-  }
-  if (hostname.startsWith('169.254.')) {
-    return true;
-  }
-  if (hostname.startsWith('[') && hostname.endsWith(']')) {
-    const ipv6 = hostname.slice(1, -1);
-    if (ipv6 === 'fd00:ec2::254') {
-      return true;
-    }
-    if (ipv6.startsWith('::ffff:a9fe:') || ipv6.startsWith('::ffff:169.254.')) {
-      return true;
-    }
-    const firstSegment = ipv6.split(':')[0];
-    if (firstSegment.length > 0) {
-      const firstGroup = Number.parseInt(firstSegment, 16);
-      if (!Number.isNaN(firstGroup) && (firstGroup & 0xffc0) === 0xfe80) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
 function validateBaseUrl(rawBaseUrl: string): string {
   const trimmed = rawBaseUrl.trim();
   if (containsForbiddenCharacter(trimmed)) {
@@ -75,34 +34,11 @@ function validateBaseUrl(rawBaseUrl: string): string {
   if (normalized.length < 1 || normalized.length > MAX_BASE_URL_LENGTH) {
     throw new BadRequestError(`baseUrl must be between 1 and ${MAX_BASE_URL_LENGTH} characters`);
   }
-
-  let parsed: URL;
-  try {
-    parsed = new URL(normalized);
-  } catch {
-    throw new BadRequestError('baseUrl must be a valid http:// or https:// URL');
+  const canonical = validateAndCanonicalizeAiBaseUrl(normalized);
+  if (canonical.length > MAX_BASE_URL_LENGTH) {
+    throw new BadRequestError(`baseUrl must be between 1 and ${MAX_BASE_URL_LENGTH} characters`);
   }
-  if (
-    (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
-    parsed.hostname.length === 0
-  ) {
-    throw new BadRequestError('baseUrl must be a valid http:// or https:// URL');
-  }
-  if (
-    /\s/.test(normalized) ||
-    parsed.username.length > 0 ||
-    parsed.password.length > 0 ||
-    parsed.search.length > 0 ||
-    parsed.hash.length > 0
-  ) {
-    throw new BadRequestError(
-      'baseUrl must not contain credentials, query strings, fragments, or whitespace',
-    );
-  }
-  if (isForbiddenMetadataHost(parsed.hostname)) {
-    throw new BadRequestError('baseUrl must not target link-local or cloud metadata addresses');
-  }
-  return normalized;
+  return canonical;
 }
 
 function validateModel(rawModel: string): string {

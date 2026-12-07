@@ -40,6 +40,28 @@
   margin-top: 1.25rem;
 }
 
+.project-drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--modal-backdrop);
+  pointer-events: none;
+}
+
+.project-drop-overlay-card {
+  padding: 1.25rem 1.75rem;
+  background: var(--surface);
+  border: 2px dashed var(--accent);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-elevated);
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
 @media (max-width: 1120px) {
   .project-layout {
     grid-template-columns: 250px minmax(0, 1fr) 250px;

@@ -1,6 +1,12 @@
 import type { Pool } from 'pg';
-import { BadRequestError, NotFoundError } from '../errors';
+import { BadRequestError, ConflictError, NotFoundError } from '../errors';
 import type { CadStoredFormat } from '../services/cadValidation';
+import {
+  assertUserStorageQuota,
+  DEFAULT_STORAGE_QUOTAS,
+  type StorageQuotas,
+} from './storageQuotas';
+import { containsForbiddenCharacter } from './textValidation';
 
 const MAX_CAD_ASSET_ID = 2147483647;
 const MAX_FILENAME_LENGTH = 255;
@@ -57,34 +63,13 @@ interface CadAssetBinaryRow {
   data: Buffer;
 }
 
-function isLoneSurrogateAt(value: string, index: number): boolean {
-  const code = value.charCodeAt(index);
-  if (code >= 0xd800 && code <= 0xdbff) {
-    const next = index + 1 < value.length ? value.charCodeAt(index + 1) : 0;
-    return next < 0xdc00 || next > 0xdfff;
-  }
-  if (code >= 0xdc00 && code <= 0xdfff) {
-    const prev = index > 0 ? value.charCodeAt(index - 1) : 0;
-    return prev < 0xd800 || prev > 0xdbff;
-  }
-  return false;
-}
-
 function validateOriginalFilename(rawFilename: string): string {
   const filename = rawFilename.trim();
   if (filename.length < 1 || filename.length > MAX_FILENAME_LENGTH) {
     throw new BadRequestError('Filename must be between 1 and 255 characters');
   }
-  for (const [index] of Array.from({ length: filename.length }).entries()) {
-    const code = filename.charCodeAt(index);
-    if (
-      code <= 0x1f ||
-      code === 0x7f ||
-      (code >= 0x80 && code <= 0x9f) ||
-      isLoneSurrogateAt(filename, index)
-    ) {
-      throw new BadRequestError('Filename contains invalid characters');
-    }
+  if (containsForbiddenCharacter(filename)) {
+    throw new BadRequestError('Filename contains invalid characters');
   }
   return filename;
 }
@@ -156,9 +141,11 @@ interface CadAssetBinary {
 
 export class CadAssetModel {
   private pool: Pool;
+  private quotas: StorageQuotas;
 
-  constructor(pool: Pool) {
+  constructor(pool: Pool, quotas?: StorageQuotas) {
     this.pool = pool;
+    this.quotas = quotas === undefined ? DEFAULT_STORAGE_QUOTAS : quotas;
   }
 
   async listForProject(projectId: number): Promise<CadAssetMeta[]> {
@@ -178,6 +165,32 @@ export class CadAssetModel {
 
   async create(input: CreateCadAssetInput): Promise<CadAssetMeta> {
     const originalFilename = validateOriginalFilename(input.originalFilename);
+    const ownerResult = await this.pool.query<{ owner_user_id: number }>(
+      'SELECT owner_user_id FROM projects WHERE project_id = $1',
+      [input.projectId],
+    );
+    if (ownerResult.rows.length === 0) {
+      throw new NotFoundError('Project not found');
+    }
+    const ownerUserId = Number(ownerResult.rows[0].owner_user_id);
+
+    const countResult = await this.pool.query<{ count: string }>(
+      'SELECT COUNT(*) AS count FROM cad_assets WHERE project_id = $1',
+      [input.projectId],
+    );
+    if (Number(countResult.rows[0].count) >= this.quotas.maxCadAssetsPerProject) {
+      throw new ConflictError(
+        `CAD asset limit reached (maximum ${this.quotas.maxCadAssetsPerProject} CAD assets per project)`,
+      );
+    }
+
+    await assertUserStorageQuota(
+      this.pool,
+      ownerUserId,
+      input.data.byteLength,
+      this.quotas.maxUserStorageBytes,
+    );
+
     try {
       const result = await this.pool.query<CadAssetMetaRow>(
         `INSERT INTO cad_assets (

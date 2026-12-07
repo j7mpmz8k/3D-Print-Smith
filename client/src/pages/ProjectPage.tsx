@@ -66,8 +66,9 @@ export default function ProjectPage() {
           cadAssets={cadAssets.cadAssets} cadLoading={cadAssets.loading} cadError={cadAssets.error} onUploadCadAsset={cadAssets.uploadCadAsset}
           droppedFile={bridge.droppedFile} onDroppedFileConsumed={bridge.clearDroppedFile} />
         <section className="preview-pane card" aria-label="3D preview">
-          <ModelPreview projectId={project.projectId} scadCode={bridge.previewCode} committedScadCode={bridge.committedCode}
-            downloadFileName={downloadName} isOwner={project.isOwner} editingEnabled={editingEnabled} hasUnsavedCode={bridge.hasUnsavedCode}
+          <ModelPreview projectId={project.projectId} scadCode={bridge.previewCode}
+            downloadFileName={downloadName} isOwner={project.isOwner} editingEnabled={editingEnabled}
+            hasUnsavedCode={bridge.draftCode !== bridge.previewCode}
             thumbnailVersionId={bridge.canCaptureThumb && previewVersion !== null ? previewVersion.versionId : null}
             onThumbnailCaptured={bridge.canCaptureThumb ? bridge.handleThumbnailCaptured : null}
             aiGenerating={workspace.aiGenerating} onFixWithAi={editingEnabled ? bridge.handleFixWithAi : null}

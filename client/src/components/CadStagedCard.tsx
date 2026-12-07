@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
 import type { CadAssetMeta, CadStoredFormat } from '../api/cadAssetsApi';
+import { formatActionError } from '../api/httpClient';
 import type { VersionSaveSource } from '../hooks/useProject';
 import {
   formatCadConversionBadge,
   formatCadDimensions,
-  formatCadError,
   generateCadImportScad,
   hasCadDimensions,
   is2dCadFormat,
@@ -116,7 +116,7 @@ export default function CadStagedCard(props: CadStagedCardProps) {
       const buffer = await props.stagedResult.blob.arrayBuffer();
       downloadStl(buffer, props.stagedResult.uploadFilename);
     } catch (caught) {
-      props.onError(formatCadError(caught, 'Unable to download converted STL.'));
+      props.onError(formatActionError(caught, 'Unable to download converted STL.'));
     }
   }
 
@@ -201,7 +201,7 @@ export default function CadStagedCard(props: CadStagedCardProps) {
       if (projectIdRef.current !== targetProjectId) {
         return;
       }
-      props.onError(formatCadError(caught, 'Unable to import CAD file into the model.'));
+      props.onError(formatActionError(caught, 'Unable to import CAD file into the model.'));
     } finally {
       if (projectIdRef.current === targetProjectId) {
         setSavingState(false);
@@ -237,7 +237,7 @@ export default function CadStagedCard(props: CadStagedCardProps) {
       if (projectIdRef.current !== targetProjectId) {
         return;
       }
-      props.onError(formatCadError(caught, 'Unable to save CAD file.'));
+      props.onError(formatActionError(caught, 'Unable to save CAD file.'));
     } finally {
       if (projectIdRef.current === targetProjectId) {
         setSavingState(false);

@@ -1,6 +1,11 @@
 import type { Pool } from 'pg';
-import { BadRequestError, NotFoundError } from '../errors';
+import { BadRequestError, ConflictError, NotFoundError } from '../errors';
 import type { ImageMimeType } from '../services/imageHeader';
+import {
+  assertUserStorageQuota,
+  DEFAULT_STORAGE_QUOTAS,
+  type StorageQuotas,
+} from './storageQuotas';
 
 interface ImageMeta {
   imageId: number;
@@ -97,9 +102,11 @@ function toProjectImageData(row: ProjectImageRow): ProjectImageData {
 
 export class ImageModel {
   private pool: Pool;
+  private quotas: StorageQuotas;
 
-  constructor(pool: Pool) {
+  constructor(pool: Pool, quotas?: StorageQuotas) {
     this.pool = pool;
+    this.quotas = quotas === undefined ? DEFAULT_STORAGE_QUOTAS : quotas;
   }
 
   async listForProject(projectId: number): Promise<ImageMeta[]> {
@@ -118,6 +125,32 @@ export class ImageModel {
   }
 
   async create(input: CreateImageInput): Promise<ImageMeta> {
+    const ownerResult = await this.pool.query<{ owner_user_id: number }>(
+      'SELECT owner_user_id FROM projects WHERE project_id = $1',
+      [input.projectId],
+    );
+    if (ownerResult.rows.length === 0) {
+      throw new NotFoundError('Project not found');
+    }
+    const ownerUserId = Number(ownerResult.rows[0].owner_user_id);
+
+    const countResult = await this.pool.query<{ count: string }>(
+      'SELECT COUNT(*) AS count FROM images WHERE project_id = $1',
+      [input.projectId],
+    );
+    if (Number(countResult.rows[0].count) >= this.quotas.maxImagesPerProject) {
+      throw new ConflictError(
+        `Image limit reached (maximum ${this.quotas.maxImagesPerProject} images per project)`,
+      );
+    }
+
+    await assertUserStorageQuota(
+      this.pool,
+      ownerUserId,
+      input.data.byteLength,
+      this.quotas.maxUserStorageBytes,
+    );
+
     const result = await this.pool.query<ImageMetaRow>(
       `INSERT INTO images
          (project_id, derived_from_image_id, original_filename, mime_type, width, height, data)

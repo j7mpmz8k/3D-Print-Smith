@@ -45,6 +45,7 @@ export function createTestApp(pool: Pool): Express {
     encryptionKey: TEST_ENCRYPTION_KEY,
     aiTimeoutMs: TEST_AI_TIMEOUT_MS,
     aiFetch: globalThis.fetch,
+    disableRateLimit: true,
   });
 }
 
@@ -59,5 +60,6 @@ export function createTestAppWithAi(
     encryptionKey: TEST_ENCRYPTION_KEY,
     aiTimeoutMs,
     aiFetch,
+    disableRateLimit: true,
   });
 }

@@ -1,12 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { projectsApi } from '../api/projectsApi';
+import { projectsApi, type ProjectVisibility } from '../api/projectsApi';
 import { getApiErrorMessage } from '../api/httpClient';
 import { useAuth } from '../contexts/AuthContext';
 import ErrorBanner from './ErrorBanner';
 import './RemixButton.css';
-
-type ProjectVisibility = 'private' | 'public';
 
 interface RemixButtonProps {
   projectId: number;
@@ -30,6 +28,10 @@ export default function RemixButton(props: RemixButtonProps) {
       isMountedRef.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    setError('');
+  }, [props.projectId]);
 
   if (auth.user === null || props.visibility !== 'public') {
     return null;

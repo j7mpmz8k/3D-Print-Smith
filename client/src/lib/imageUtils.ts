@@ -18,6 +18,8 @@ interface DecodedSource {
 // Matches server/controllers/imageController.ts validateFilename, which
 // rejects any trimmed filename over 255 UTF-16 code units.
 const MAX_FILENAME_LENGTH = 255;
+const RASTER_IMAGE_MIME_TYPES = new Set<string>(['image/png', 'image/jpeg', 'image/webp']);
+const RASTER_IMAGE_EXTENSIONS = new Set<string>(['.png', '.jpg', '.jpeg', '.webp']);
 
 function assertMaxLongSide(maxLongSide: number): void {
   if (!Number.isInteger(maxLongSide) || maxLongSide < 1) {
@@ -25,19 +27,40 @@ function assertMaxLongSide(maxLongSide: number): void {
   }
 }
 
-function require2dContext(canvas: HTMLCanvasElement): CanvasRenderingContext2D {
-  const context = canvas.getContext('2d');
-  if (context === null) {
-    throw new Error('Canvas 2D context is unavailable in this browser');
-  }
-  return context;
-}
+function extractContrastStretchedLuminance(
+  pixels: Uint8ClampedArray,
+  pixelCount: number,
+): Uint8Array {
+  const grid = new Uint8Array(pixelCount);
+  let minLum = 255;
+  let maxLum = 0;
 
-function createCanvas(width: number, height: number): HTMLCanvasElement {
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-  return canvas;
+  for (const pixelIndex of grid.keys()) {
+    const offset = pixelIndex * 4;
+    const luminance = Math.round(
+      0.299 * pixels[offset] + 0.587 * pixels[offset + 1] + 0.114 * pixels[offset + 2],
+    );
+    grid[pixelIndex] = luminance;
+    if (luminance < minLum) {
+      minLum = luminance;
+    }
+    if (luminance > maxLum) {
+      maxLum = luminance;
+    }
+  }
+
+  if (maxLum === minLum) {
+    throw new Error(
+      'Image has no contrast — choose an image with light and dark areas to create a lithophane',
+    );
+  }
+
+  const lumRange = maxLum - minLum;
+  for (const pixelIndex of grid.keys()) {
+    grid[pixelIndex] = Math.round(((grid[pixelIndex] - minLum) * 255) / lumRange);
+  }
+
+  return grid;
 }
 
 function canvasToBlob(canvas: HTMLCanvasElement, mimeType: string, quality: number | null): Promise<Blob> {
@@ -116,6 +139,39 @@ function stripRepeatedSuffix(stem: string, suffix: string): string {
   return result.length > 0 ? result : stem;
 }
 
+export interface SampledLuminanceGrid {
+  grid: Uint8Array;
+  width: number;
+  height: number;
+}
+
+export function isRasterImageFile(file: File): boolean {
+  if (RASTER_IMAGE_MIME_TYPES.has(file.type.toLowerCase())) {
+    return true;
+  }
+  const lowerName = file.name.trim().toLowerCase();
+  const lastDot = lowerName.lastIndexOf('.');
+  if (lastDot <= 0) {
+    return false;
+  }
+  return RASTER_IMAGE_EXTENSIONS.has(lowerName.slice(lastDot));
+}
+
+export function require2dContext(canvas: HTMLCanvasElement): CanvasRenderingContext2D {
+  const context = canvas.getContext('2d');
+  if (context === null) {
+    throw new Error('Canvas 2D context is unavailable in this browser');
+  }
+  return context;
+}
+
+export function createCanvas(width: number, height: number): HTMLCanvasElement {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  return canvas;
+}
+
 /**
  * Builds the filename for a derived image (`suffix` + ".png", e.g.
  * "-edited.png") that never exceeds the server's 255-character limit.
@@ -128,6 +184,23 @@ export function buildDerivedFilename(originalFilename: string, suffix: string): 
   const strippedStem = stripRepeatedSuffix(safeStem, suffix);
   const maxStemLength = MAX_FILENAME_LENGTH - suffix.length - '.png'.length;
   return `${strippedStem.slice(0, maxStemLength)}${suffix}.png`;
+}
+
+/**
+ * Builds a server-safe `.stl` filename for a curved ('arc' or 'cylinder')
+ * lithophane derived from `originalFilename`.
+ */
+export function buildCurvedStlFilename(
+  originalFilename: string,
+  shape: 'arc' | 'cylinder',
+): string {
+  const trimmed = originalFilename.trim();
+  const dotIndex = trimmed.lastIndexOf('.');
+  const rawStem = dotIndex > 0 ? trimmed.slice(0, dotIndex) : trimmed;
+  const safeStem = rawStem.length > 0 ? rawStem : 'lithophane';
+  const suffix = `-${shape}.stl`;
+  const maxStemLen = MAX_FILENAME_LENGTH - suffix.length;
+  return `${safeStem.slice(0, maxStemLen)}${suffix}`;
 }
 
 /**
@@ -227,38 +300,13 @@ export async function prepareLithophaneImage(
 
     const imageData = context.getImageData(0, 0, width, height);
     const pixels = imageData.data;
-    // Pass 1 — grayscale luminance per pixel plus the image's luminance range.
-    const luminances: number[] = [];
-    let minLum = 255;
-    let maxLum = 0;
-    for (const offset of pixels.keys()) {
-      if (offset % 4 !== 0) {
-        continue;
-      }
-      const luminance = Math.round(
-        0.299 * pixels[offset] + 0.587 * pixels[offset + 1] + 0.114 * pixels[offset + 2],
-      );
-      luminances.push(luminance);
-      if (luminance < minLum) {
-        minLum = luminance;
-      }
-      if (luminance > maxLum) {
-        maxLum = luminance;
-      }
-    }
-    if (maxLum === minLum) {
-      throw new Error(
-        'Image has no contrast — choose an image with light and dark areas to create a lithophane',
-      );
-    }
-
-    // Pass 2 — linearly stretch [minLum..maxLum] onto [0..255] so the darkest
-    // and lightest pixels are always present. OpenSCAD's surface() only grounds
-    // the relief on the base cube when the heightmap spans the full range;
-    // a missing 0 or 255 would leave the mesh floating mid-air (Genus -1).
-    const lumRange = maxLum - minLum;
-    for (const pixelIndex of luminances.keys()) {
-      const stretched = Math.round(((luminances[pixelIndex] - minLum) * 255) / lumRange);
+    // Pass 1 & 2 — Rec.601 grayscale + linear stretch [minLum..maxLum] -> [0..255].
+    // OpenSCAD's surface() only grounds the relief on the base cube when the
+    // heightmap spans the full range; a missing 0 or 255 would leave the mesh
+    // floating mid-air (Genus -1).
+    const stretchedGrid = extractContrastStretchedLuminance(pixels, width * height);
+    for (const pixelIndex of stretchedGrid.keys()) {
+      const stretched = stretchedGrid[pixelIndex];
       const offset = pixelIndex * 4;
       pixels[offset] = stretched;
       pixels[offset + 1] = stretched;
@@ -269,6 +317,39 @@ export async function prepareLithophaneImage(
 
     const pngBlob = await canvasToBlob(canvas, 'image/png', 1);
     return { pngBlob: pngBlob, width: width, height: height };
+  } finally {
+    release(decoded);
+  }
+}
+
+/**
+ * Decodes an image Blob onto an offscreen canvas (white-flattened, high-quality
+ * downscaled to `maxLongSide` with each axis >= 2 px) and returns a
+ * contrast-stretched Rec.601 grayscale luminance grid for curved lithophanes.
+ */
+export async function sampleCurvedLuminanceGrid(
+  sourceBlob: Blob,
+  maxLongSide: number,
+): Promise<SampledLuminanceGrid> {
+  assertMaxLongSide(maxLongSide);
+
+  const decoded = await decodeBlob(sourceBlob);
+  try {
+    const scaled = computeTargetDimensions(decoded.width, decoded.height, maxLongSide);
+    const width = Math.max(2, scaled.width);
+    const height = Math.max(2, scaled.height);
+    const canvas = createCanvas(width, height);
+    const context = require2dContext(canvas);
+
+    context.fillStyle = '#ffffff';
+    context.fillRect(0, 0, width, height);
+    context.imageSmoothingEnabled = true;
+    context.imageSmoothingQuality = 'high';
+    context.drawImage(decoded.drawable, 0, 0, width, height);
+
+    const pixels = context.getImageData(0, 0, width, height).data;
+    const grid = extractContrastStretchedLuminance(pixels, width * height);
+    return { grid, width, height };
   } finally {
     release(decoded);
   }

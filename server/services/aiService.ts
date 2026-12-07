@@ -1,11 +1,16 @@
 import {
   AiGenerationError,
-  BadRequestError,
   GatewayTimeoutError,
   UpstreamError,
 } from '../errors';
 import type { CadStoredFormat } from './cadValidation';
 import type { ImageMimeType } from './imageHeader';
+import {
+  assertSafeAiEndpointUrl,
+  isLocalAiUrlAllowed,
+  resolveAndValidateHost,
+  type DnsLookupFn,
+} from './urlSafety';
 
 const SYSTEM_PROMPT_VERSION = 'v1';
 
@@ -104,58 +109,6 @@ function stripTrailingSlashes(url: string): string {
     cleaned = cleaned.slice(0, -1);
   }
   return cleaned;
-}
-
-function isForbiddenMetadataHost(rawHostname: string): boolean {
-  let hostname = rawHostname.toLowerCase();
-  while (hostname.endsWith('.')) {
-    hostname = hostname.slice(0, -1);
-  }
-  if (
-    hostname === 'metadata.google.internal' ||
-    hostname.endsWith('.metadata.google.internal')
-  ) {
-    return true;
-  }
-  if (hostname.startsWith('169.254.')) {
-    return true;
-  }
-  if (hostname.startsWith('[') && hostname.endsWith(']')) {
-    const ipv6 = hostname.slice(1, -1);
-    if (ipv6 === 'fd00:ec2::254') {
-      return true;
-    }
-    if (ipv6.startsWith('::ffff:a9fe:') || ipv6.startsWith('::ffff:169.254.')) {
-      return true;
-    }
-    const firstSegment = ipv6.split(':')[0];
-    if (firstSegment.length > 0) {
-      const firstGroup = Number.parseInt(firstSegment, 16);
-      if (!Number.isNaN(firstGroup) && (firstGroup & 0xffc0) === 0xfe80) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
-function assertSafeEndpointUrl(endpoint: string): URL {
-  let parsed: URL;
-  try {
-    parsed = new URL(endpoint);
-  } catch {
-    throw new BadRequestError('baseUrl must be a valid http:// or https:// URL');
-  }
-  if (
-    (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
-    parsed.hostname.length === 0
-  ) {
-    throw new BadRequestError('baseUrl must be a valid http:// or https:// URL');
-  }
-  if (isForbiddenMetadataHost(parsed.hostname)) {
-    throw new BadRequestError('baseUrl must not target link-local or cloud metadata addresses');
-  }
-  return parsed;
 }
 
 interface RedactionCandidate {
@@ -571,21 +524,45 @@ function extractParsedErrorMessage(parsed: unknown): string | null {
   return null;
 }
 
-function extractErrorDetail(bodyText: string, apiKey: string | null): string {
+function isJsonContentType(contentType: string | null): boolean {
+  if (contentType === null) {
+    return false;
+  }
+  return /(?:application\/json|\+json)(?:\s*;|$)/i.test(contentType);
+}
+
+function extractErrorDetail(
+  bodyText: string,
+  apiKey: string | null,
+  contentType: string | null,
+): string {
   const trimmed = bodyText.trim();
   if (trimmed.length === 0) {
+    return '';
+  }
+  const isProduction = process.env.NODE_ENV === 'production';
+  if (isProduction && !isJsonContentType(contentType)) {
     return '';
   }
   let parsed: unknown;
   try {
     parsed = JSON.parse(trimmed) as unknown;
   } catch {
-    // Non-JSON upstream error body; fall back to bounded plain text below.
+    if (isProduction) {
+      return '';
+    }
+    // Non-JSON upstream error body in dev/test; fall back to bounded plain text.
     return redactSecret(trimmed, apiKey).slice(0, MAX_ERROR_DETAIL_LENGTH);
   }
   const message = extractParsedErrorMessage(parsed);
-  const detail = message === null ? trimmed : message.trim();
-  return redactSecret(detail, apiKey).slice(0, MAX_ERROR_DETAIL_LENGTH);
+  if (message === null) {
+    if (isProduction) {
+      return '';
+    }
+    return redactSecret(trimmed, apiKey).slice(0, MAX_ERROR_DETAIL_LENGTH);
+  }
+  const cleaned = stripControlChars(message).trim();
+  return redactSecret(cleaned, apiKey).slice(0, MAX_ERROR_DETAIL_LENGTH);
 }
 
 function extractFirstChoiceMessage(parsedBody: unknown): Record<string, unknown> {
@@ -847,13 +824,15 @@ export interface AiGenerateResult {
 export class AiService {
   private fetchFn: AiFetch;
   private timeoutMs: number;
+  private dnsLookup: DnsLookupFn | null;
 
-  constructor(fetchFn: AiFetch, timeoutMs: number) {
+  constructor(fetchFn: AiFetch, timeoutMs: number, dnsLookup: DnsLookupFn | null) {
     if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
       throw new Error('AI_TIMEOUT_MS must be a positive number');
     }
     this.fetchFn = fetchFn;
     this.timeoutMs = timeoutMs;
+    this.dnsLookup = dnsLookup;
   }
 
   async generateScad(request: AiGenerateRequest): Promise<AiGenerateResult> {
@@ -968,7 +947,10 @@ export class AiService {
 
   async listModels(config: AiListModelsConfig): Promise<AiModelOption[]> {
     const endpoint = `${stripTrailingSlashes(config.baseUrl)}/models`;
-    const parsedUrl = assertSafeEndpointUrl(endpoint);
+    const parsedUrl = assertSafeAiEndpointUrl(endpoint);
+    if (this.dnsLookup !== null) {
+      await resolveAndValidateHost(parsedUrl.hostname, this.dnsLookup, isLocalAiUrlAllowed());
+    }
     const parsedBody = await this.requestJson(
       endpoint,
       'GET',
@@ -987,7 +969,10 @@ export class AiService {
     callerSignal: AbortSignal | null,
   ): Promise<unknown> {
     const endpoint = `${stripTrailingSlashes(baseUrl)}/chat/completions`;
-    assertSafeEndpointUrl(endpoint);
+    const parsedUrl = assertSafeAiEndpointUrl(endpoint);
+    if (this.dnsLookup !== null) {
+      await resolveAndValidateHost(parsedUrl.hostname, this.dnsLookup, isLocalAiUrlAllowed());
+    }
     return this.requestJson(endpoint, 'POST', apiKey, JSON.stringify(payload), callerSignal);
   }
 
@@ -1052,7 +1037,11 @@ export class AiService {
     }
 
     if (!response.ok) {
-      const detail = extractErrorDetail(responseText, apiKey);
+      const detail = extractErrorDetail(
+        responseText,
+        apiKey,
+        response.headers.get('content-type'),
+      );
       const suffix = detail.length > 0 ? `: ${detail}` : '';
       throw new UpstreamError(`AI provider returned status ${response.status}${suffix}`);
     }

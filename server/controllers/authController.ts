@@ -1,6 +1,11 @@
 import type { NextFunction, Request, Response } from 'express';
 import { BadRequestError } from '../errors';
 import { UserModel } from '../models/userModel';
+import {
+  destroySession,
+  getSessionCookieOptions,
+  SESSION_COOKIE_NAME,
+} from '../sessionHelpers';
 
 interface CredentialsInput {
   username: string;
@@ -33,18 +38,6 @@ function regenerateSession(req: Request): Promise<void> {
 function saveSession(req: Request): Promise<void> {
   return new Promise((resolve, reject) => {
     req.session.save((err) => {
-      if (err) {
-        reject(err);
-        return;
-      }
-      resolve();
-    });
-  });
-}
-
-function destroySession(req: Request): Promise<void> {
-  return new Promise((resolve, reject) => {
-    req.session.destroy((err) => {
       if (err) {
         reject(err);
         return;
@@ -90,7 +83,7 @@ export class AuthController {
   logout = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
       await destroySession(req);
-      res.clearCookie('connect.sid', { httpOnly: true, sameSite: 'lax' });
+      res.clearCookie(SESSION_COOKIE_NAME, getSessionCookieOptions());
       res.status(200).json({ ok: true });
     } catch (err) {
       next(err);
@@ -106,7 +99,7 @@ export class AuthController {
       const user = await this.userModel.findById(req.session.userId);
       if (user === null) {
         await destroySession(req);
-        res.clearCookie('connect.sid', { httpOnly: true, sameSite: 'lax' });
+        res.clearCookie(SESSION_COOKIE_NAME, getSessionCookieOptions());
         res.status(200).json({ user: null });
         return;
       }
