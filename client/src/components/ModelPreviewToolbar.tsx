@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { formatActionError } from '../api/httpClient';
+import type { AiFixRequest } from '../hooks/useViewportBridge';
 import type { ParsedModel } from '../lib/laserUtils';
 import { exportModelFile, type ExportFormat } from '../lib/meshExporter';
 import type { PrintabilityAnalysis } from '../lib/printabilityCheck';
@@ -24,6 +26,11 @@ interface ModelPreviewToolbarProps {
   exportReady: boolean;
   exportStl: ArrayBuffer | null;
   exportFileName: string | null;
+  fixingWithAi: boolean;
+  fixingTarget: AiFixRequest['kind'] | null;
+  fixError: string;
+  showFixSettingsLink: boolean;
+  onFixWithAi: ((request: AiFixRequest) => void) | null;
   onToggleTool: (tool: 'laser' | 'edit3d' | 'measure') => void;
   onResetView: () => void;
   onToggleWireframe: () => void;
@@ -141,6 +148,8 @@ export default function ModelPreviewToolbar(props: ModelPreviewToolbarProps) {
   }
 
   const showMeshHealth = printability !== null && printability.totalTriangleCount > 0;
+  const canFixPrintability =
+    props.isOwner && props.exportReady && props.onFixWithAi !== null;
 
   return (
     <>
@@ -162,17 +171,37 @@ export default function ModelPreviewToolbar(props: ModelPreviewToolbarProps) {
             </div>
           ) : null}
           {showMeshHealth && printability !== null ? (
-            <span
-              className={
-                printability.isWatertight
-                  ? 'model-preview-mesh-badge model-preview-mesh-badge-ok'
-                  : 'model-preview-mesh-badge model-preview-mesh-badge-warn'
-              }
-              role="status"
-            >
-              {printability.isWatertight
-                ? 'Watertight'
-                : `Open edges (${printability.openEdgeCount})`}
+            <span className="model-preview-badge-group">
+              <span
+                className={
+                  printability.isWatertight
+                    ? 'model-preview-mesh-badge model-preview-mesh-badge-ok'
+                    : 'model-preview-mesh-badge model-preview-mesh-badge-warn'
+                }
+                role="status"
+              >
+                {printability.isWatertight
+                  ? 'Watertight'
+                  : `Open edges (${printability.openEdgeCount})`}
+              </span>
+              {canFixPrintability && printability.openEdgeCount > 0 ? (
+                <button
+                  type="button"
+                  className="btn model-preview-warn-fix-btn"
+                  disabled={props.fixingWithAi}
+                  aria-label="Fix non-manifold open edges with AI"
+                  onClick={() => {
+                    if (props.onFixWithAi !== null) {
+                      props.onFixWithAi({
+                        kind: 'openEdges',
+                        openEdgeCount: printability.openEdgeCount,
+                      });
+                    }
+                  }}
+                >
+                  {props.fixingTarget === 'openEdges' ? 'Fixing…' : 'Fix with AI'}
+                </button>
+              ) : null}
             </span>
           ) : null}
           {exceedsBuildPlate ? (
@@ -180,9 +209,29 @@ export default function ModelPreviewToolbar(props: ModelPreviewToolbarProps) {
               Exceeds 220×220 mm plate
             </span>
           ) : null}
-          {floatingWarningLabel.length > 0 ? (
-            <span className="model-preview-floating-warning" role="status">
-              {floatingWarningLabel}
+          {floatingWarningLabel.length > 0 && printability !== null ? (
+            <span className="model-preview-badge-group">
+              <span className="model-preview-floating-warning" role="status">
+                {floatingWarningLabel}
+              </span>
+              {canFixPrintability && printability.floatingIslandCount > 0 ? (
+                <button
+                  type="button"
+                  className="btn model-preview-warn-fix-btn"
+                  disabled={props.fixingWithAi}
+                  aria-label="Fix floating parts with AI"
+                  onClick={() => {
+                    if (props.onFixWithAi !== null) {
+                      props.onFixWithAi({
+                        kind: 'floatingParts',
+                        floatingIslandCount: printability.floatingIslandCount,
+                      });
+                    }
+                  }}
+                >
+                  {props.fixingTarget === 'floatingParts' ? 'Fixing…' : 'Fix with AI'}
+                </button>
+              ) : null}
             </span>
           ) : null}
           {overhangBadgeLabel.length > 0 && printability !== null ? (
@@ -330,6 +379,17 @@ export default function ModelPreviewToolbar(props: ModelPreviewToolbarProps) {
       {exportError.length > 0 ? (
         <div className="model-preview-export-error">
           <ErrorBanner message={exportError} />
+        </div>
+      ) : null}
+
+      {props.fixError.length > 0 ? (
+        <div className="model-preview-toolbar-fix-feedback">
+          <ErrorBanner message={props.fixError} />
+          {props.showFixSettingsLink ? (
+            <Link to="/settings" className="btn btn-ghost model-preview-settings-link">
+              Open AI Settings
+            </Link>
+          ) : null}
         </div>
       ) : null}
     </>

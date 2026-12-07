@@ -1,5 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import type { ChangeEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { Canvas } from '@react-three/fiber';
 import type { AiLaserHighlight } from '../api/aiApi';
@@ -14,9 +13,9 @@ import { useLaserOverlay, type LaserSceneBridge } from '../hooks/useLaserOverlay
 import { useOpenScad } from '../hooks/useOpenScad';
 import type { VersionSaveSource } from '../hooks/useProject';
 import { useViewportShortcuts } from '../hooks/useViewportShortcuts';
+import type { AiFixRequest } from '../hooks/useViewportBridge';
 import { generateCadImportScad } from '../lib/cadConverter';
-import { parseAndCenterStl } from '../lib/laserUtils';
-import type { LaserHit3d, ParsedModel } from '../lib/laserUtils';
+import { parseAndCenterStl, type LaserHit3d, type ParsedModel } from '../lib/laserUtils';
 import { analyzeMeshIslands, exportGeometryWithoutIsland } from '../lib/meshIslands';
 import { analyzePrintability, type MeasurePoint3d } from '../lib/printabilityCheck';
 import {
@@ -51,7 +50,7 @@ interface ModelPreviewProps {
   // wanted (non-owners, versions that already have one, exhausted attempts).
   thumbnailVersionId: number | null;
   onThumbnailCaptured: ((versionId: number, pngBlob: Blob) => void) | null;
-  onFixWithAi: ((compileError: string) => Promise<void>) | null;
+  onFixWithAi: ((request: AiFixRequest) => Promise<void>) | null;
   onSaveVersion: (
     scadCode: string,
     source: VersionSaveSource,
@@ -152,7 +151,7 @@ export default function ModelPreview(props: ModelPreviewProps) {
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>('iso');
   const [resetViewTick, setResetViewTick] = useState(0);
   const [showRenderingOverlay, setShowRenderingOverlay] = useState(false);
-  const [fixing, setFixing] = useState(false);
+  const [fixingTarget, setFixingTarget] = useState<AiFixRequest['kind'] | null>(null);
   const [fixError, setFixError] = useState('');
   const [showFixSettingsLink, setShowFixSettingsLink] = useState(false);
 
@@ -212,6 +211,7 @@ export default function ModelPreview(props: ModelPreviewProps) {
     setSectionActive(false);
     setCameraPreset('iso');
     setMeasurePoints(EMPTY_MEASURE_POINTS);
+    setFixingTarget(null);
   }, [props.projectId]);
 
   useEffect(() => {
@@ -377,14 +377,8 @@ export default function ModelPreview(props: ModelPreviewProps) {
   useViewportShortcuts({
     hasModel: parsedModel !== null,
     onResetView: handleResetView,
-    onToggleWireframe: () => {
-      if (parsedModel !== null) {
-        setWireframe((current) => !current);
-      }
-    },
-    onToggleMeasure: () => {
-      toggleTool('measure');
-    },
+    onToggleWireframe: () => togglePreviewFlag(setWireframe),
+    onToggleMeasure: () => toggleTool('measure'),
     onEscape: handleExitTools,
   });
 
@@ -500,26 +494,42 @@ export default function ModelPreview(props: ModelPreviewProps) {
     });
   }
 
-  async function handleFixWithAi(): Promise<void> {
-    if (fixing || props.aiGenerating || props.onFixWithAi === null || renderState.error === null) {
+  async function runFixWithAi(request: AiFixRequest): Promise<void> {
+    if (fixingTarget !== null || props.aiGenerating || props.onFixWithAi === null) {
       return;
     }
     const targetCode = props.scadCode;
-    setFixing(true);
+    const targetProjectId = props.projectId;
+    setFixingTarget(request.kind);
     setFixError('');
     setShowFixSettingsLink(false);
     try {
-      await props.onFixWithAi(renderState.error);
+      await props.onFixWithAi(request);
     } catch (caught) {
-      if (!mountedRef.current || scadCodeRef.current !== targetCode || isAbortError(caught)) {
+      if (
+        !mountedRef.current
+        || projectIdRef.current !== targetProjectId
+        || scadCodeRef.current !== targetCode
+        || isAbortError(caught)
+      ) {
         return;
       }
       setShowFixSettingsLink(shouldShowAiSettingsLink(caught));
       setFixError(getApiErrorMessage(caught));
     } finally {
-      if (mountedRef.current) {
-        setFixing(false);
+      if (mountedRef.current && projectIdRef.current === targetProjectId) {
+        setFixingTarget(null);
       }
+    }
+  }
+
+  function handleRequestFixWithAi(request: AiFixRequest): void {
+    void runFixWithAi(request);
+  }
+
+  function togglePreviewFlag(setter: (updater: (current: boolean) => boolean) => void): void {
+    if (parsedModel !== null) {
+      setter((current) => !current);
     }
   }
 
@@ -548,6 +558,12 @@ export default function ModelPreview(props: ModelPreviewProps) {
   const maxSectionZ = Math.max(minSectionZ, Number(sectionHeightZ.toFixed(1)));
   const sectionStep = sectionHeightZ < 10 ? 0.1 : 0.5;
   const clampedSectionZ = Math.min(maxSectionZ, Math.max(minSectionZ, sectionZMm));
+  const compileError = renderState.status === 'error' ? renderState.error : null;
+  const fixingWithAi = fixingTarget !== null || props.aiGenerating;
+  const canToolbarFixWithAi =
+    props.onFixWithAi !== null
+    || fixingTarget === 'openEdges'
+    || fixingTarget === 'floatingParts';
 
   return (
     <section className="model-preview" aria-label="3D model preview">
@@ -567,28 +583,17 @@ export default function ModelPreview(props: ModelPreviewProps) {
         exportReady={exportReady}
         exportStl={successfulRender === null ? null : successfulRender.stl}
         exportFileName={successfulRender === null ? null : successfulRender.fileName}
+        fixingWithAi={fixingWithAi}
+        fixingTarget={fixingTarget}
+        fixError={compileError !== null ? '' : fixError}
+        showFixSettingsLink={compileError !== null ? false : showFixSettingsLink}
+        onFixWithAi={canToolbarFixWithAi ? handleRequestFixWithAi : null}
         onToggleTool={toggleTool}
         onResetView={handleResetView}
-        onToggleWireframe={() => {
-          if (parsedModel !== null) {
-            setWireframe((current) => !current);
-          }
-        }}
-        onToggleBacklit={() => {
-          if (parsedModel !== null) {
-            setBacklit((current) => !current);
-          }
-        }}
-        onToggleSection={() => {
-          if (parsedModel !== null) {
-            setSectionActive((current) => !current);
-          }
-        }}
-        onToggleOverhangs={() => {
-          if (parsedModel !== null) {
-            setShowOverhangs((current) => !current);
-          }
-        }}
+        onToggleWireframe={() => togglePreviewFlag(setWireframe)}
+        onToggleBacklit={() => togglePreviewFlag(setBacklit)}
+        onToggleSection={() => togglePreviewFlag(setSectionActive)}
+        onToggleOverhangs={() => togglePreviewFlag(setShowOverhangs)}
       />
 
       {laserActive && props.isOwner ? (
@@ -781,7 +786,7 @@ export default function ModelPreview(props: ModelPreviewProps) {
         ) : null}
       </div>
 
-      {renderState.status === 'error' && renderState.error !== null ? (
+      {compileError !== null ? (
         <div className="model-preview-error" role="alert">
           <div className="model-preview-error-head">
             <div className="model-preview-error-title">OpenSCAD compile error</div>
@@ -789,14 +794,14 @@ export default function ModelPreview(props: ModelPreviewProps) {
               <button
                 type="button"
                 className="btn btn-primary model-preview-fix-btn"
-                disabled={fixing || props.aiGenerating}
-                onClick={handleFixWithAi}
+                disabled={fixingWithAi}
+                onClick={() => handleRequestFixWithAi({ kind: 'compileError', compileError })}
               >
-                {fixing ? 'Fixing…' : 'Fix with AI'}
+                {fixingTarget === 'compileError' ? 'Fixing…' : 'Fix with AI'}
               </button>
             ) : null}
           </div>
-          <pre className="model-preview-stderr">{renderState.error}</pre>
+          <pre className="model-preview-stderr">{compileError}</pre>
           {fixError.length > 0 ? (
             <div className="model-preview-fix-feedback">
               <ErrorBanner message={fixError} />

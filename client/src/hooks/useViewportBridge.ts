@@ -4,6 +4,11 @@ import type { AiLaserHighlight } from '../api/aiApi';
 import type { VersionDetail } from '../api/versionsApi';
 import { buildAiFixPrompt } from '../lib/projectPageUtils';
 
+export type AiFixRequest =
+  | { kind: 'compileError'; compileError: string }
+  | { kind: 'openEdges'; openEdgeCount: number }
+  | { kind: 'floatingParts'; floatingIslandCount: number };
+
 type SnapshotCaptureFn = (includeLaserOverlay: boolean) => string | null;
 
 type GenerateAiFn = (
@@ -48,7 +53,7 @@ interface ViewportBridgeValue {
   registerSnapshotCapture: (fn: SnapshotCaptureFn | null) => void;
   captureViewportSnapshot: (includeLaserOverlay: boolean) => string | null;
   scheduleSliderPreview: (nextCode: string) => void;
-  handleFixWithAi: (compileError: string) => Promise<void>;
+  handleFixWithAi: (request: AiFixRequest) => Promise<void>;
   handleThumbnailCaptured: (capturedVersionId: number, pngBlob: Blob) => void;
   handleGenerateAi: GenerateAiFn;
 }
@@ -67,6 +72,44 @@ function hasFileTransfer(event: DragEvent<HTMLElement>): boolean {
 
 function hasOpenDialog(): boolean {
   return document.querySelector('[role="dialog"]') !== null;
+}
+
+function buildOpenEdgesFixPrompt(openEdgeCount: number): string {
+  const edgeLabel =
+    openEdgeCount === 1
+      ? '1 open (non-manifold) edge'
+      : `${openEdgeCount} open (non-manifold) edges`;
+  return (
+    `Fix the non-manifold mesh geometry in the current OpenSCAD code (the rendered STL currently has ${edgeLabel}) so the exported model is completely closed and watertight under OpenSCAD's Manifold backend, while preserving the intended 3D design and dimensions.\n\n`
+    + 'To fix non-manifold edges in OpenSCAD:\n'
+    + '- Eliminate coplanar or zero-thickness faces in union(), difference(), and intersection() by adding 0.05-0.1 mm overlaps on joined parts and extending subtracted cutouts past surfaces.\n'
+    + '- Avoid self-intersecting 2D polygons, degenerate zero-area faces, and inconsistent face winding in polyhedron().\n'
+    + '- Ensure every solid forms a clean, closed, watertight 3D volume.'
+  );
+}
+
+function buildFloatingPartsFixPrompt(floatingIslandCount: number): string {
+  const partLabel =
+    floatingIslandCount === 1
+      ? '1 disconnected floating part above the build plate'
+      : `${floatingIslandCount} disconnected floating parts above the build plate`;
+  return (
+    `Fix the disconnected floating geometry in the current OpenSCAD code (the rendered model currently has ${partLabel}) so it prints cleanly as a single piece without mid-air islands, while preserving the intended 3D design and dimensions.\n\n`
+    + 'To fix floating parts in OpenSCAD:\n'
+    + '- Connect and fuse each floating part solidly to the main body with a 0.2-0.5 mm overlap (or add sturdy connecting bridges/ribs where appropriate), OR seat every separate part cleanly on the build plate at Z = 0.\n'
+    + '- Keep all joined solids watertight with no zero-thickness gaps.'
+  );
+}
+
+function buildAiFixRequestPrompt(request: AiFixRequest): string {
+  switch (request.kind) {
+    case 'compileError':
+      return buildAiFixPrompt(request.compileError);
+    case 'openEdges':
+      return buildOpenEdgesFixPrompt(request.openEdgeCount);
+    case 'floatingParts':
+      return buildFloatingPartsFixPrompt(request.floatingIslandCount);
+  }
 }
 
 /**
@@ -273,13 +316,13 @@ export function useViewportBridge(params: ViewportBridgeParams): ViewportBridgeV
   }, []);
 
   const handleFixWithAi = useCallback(
-    (compileError: string): Promise<void> => {
+    (request: AiFixRequest): Promise<void> => {
       if (fixAbortRef.current !== null) {
         fixAbortRef.current.abort();
       }
       fixAbortRef.current = new AbortController();
       return params.generateAiVersion(
-        buildAiFixPrompt(compileError),
+        buildAiFixRequestPrompt(request),
         [],
         [],
         [],
