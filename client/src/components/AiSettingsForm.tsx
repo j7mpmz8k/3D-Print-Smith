@@ -70,10 +70,12 @@ export default function AiSettingsForm(props: AiSettingsFormProps) {
   }, []);
 
   const busy = submitting || testing || deleting || loadingModels;
-  const isDirty = props.settings === null
+  const connectionDirty = props.settings === null
     || baseUrl.trim() !== props.settings.baseUrl
-    || model.trim() !== props.settings.model
     || apiKey.trim().length > 0;
+  const isDirty = props.settings === null
+    || connectionDirty
+    || model.trim() !== props.settings.model;
   const trimmedBaseUrl = baseUrl.trim();
   const isGeminiUrl = trimmedBaseUrl === GEMINI_BASE_URL;
   const isVeniceUrl = trimmedBaseUrl === VENICE_BASE_URL;
@@ -190,7 +192,7 @@ export default function AiSettingsForm(props: AiSettingsFormProps) {
   }
 
   async function handleLoadModels(): Promise<void> {
-    if (busy || isDirty) {
+    if (busy || connectionDirty) {
       return;
     }
     const targetBaseUrl = baseUrl.trim();
@@ -266,9 +268,14 @@ export default function AiSettingsForm(props: AiSettingsFormProps) {
       <div className="test-section">
         <div className="test-actions">
           <button type="button" className="btn btn-ghost" onClick={handleTest} disabled={busy || isDirty}>{testing ? 'Testing…' : 'Test Connection'}</button>
-          <button type="button" className="btn btn-ghost" onClick={handleLoadModels} disabled={busy || isDirty}>{loadingModels ? 'Loading models…' : 'Load Available Models'}</button>
+          <button type="button" className="btn btn-ghost" onClick={handleLoadModels} disabled={busy || connectionDirty}>{loadingModels ? 'Loading models…' : 'Load Available Models'}</button>
         </div>
-        {props.settings !== null && isDirty && <p className="muted test-hint">Save your changes first to test or load models.</p>}
+        {props.settings !== null && connectionDirty && (
+          <p className="muted test-hint">Save your Base URL or API key changes first to test or load models.</p>
+        )}
+        {props.settings !== null && !connectionDirty && isDirty && (
+          <p className="muted test-hint">Save your model change to test connection — you can still browse available models.</p>
+        )}
       </div>
       {loadedModels !== null && (
         <div className="model-picker">

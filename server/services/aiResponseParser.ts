@@ -129,10 +129,10 @@ export function stripControlChars(value: string): string {
   return chars.join('');
 }
 
-export async function readBoundedResponseText(
+export async function readBoundedResponseBuffer(
   response: Response,
   maxBytes: number,
-): Promise<string> {
+): Promise<Buffer> {
   const body = response.body;
   const contentLengthHeader = response.headers.get('content-length');
   if (contentLengthHeader !== null) {
@@ -157,11 +157,11 @@ export async function readBoundedResponseText(
   }
 
   if (body === null) {
-    const text = await response.text();
-    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+    const buffer = Buffer.from(await response.arrayBuffer());
+    if (buffer.byteLength > maxBytes) {
       throw new UpstreamError('AI response exceeded maximum allowed size');
     }
-    return text;
+    return buffer;
   }
 
   const reader = body.getReader();
@@ -187,7 +187,15 @@ export async function readBoundedResponseText(
   } finally {
     reader.releaseLock();
   }
-  return Buffer.concat(chunks, totalBytes).toString('utf8');
+  return Buffer.concat(chunks, totalBytes);
+}
+
+export async function readBoundedResponseText(
+  response: Response,
+  maxBytes: number,
+): Promise<string> {
+  const buffer = await readBoundedResponseBuffer(response, maxBytes);
+  return buffer.toString('utf8');
 }
 
 export function isAbortOrTimeoutError(err: unknown): boolean {

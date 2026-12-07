@@ -8,6 +8,7 @@ import { AuthController } from './controllers/authController';
 import { CadAssetController } from './controllers/cadAssetController';
 import { ExploreController } from './controllers/exploreController';
 import { ImageController } from './controllers/imageController';
+import { MeshAiController } from './controllers/meshAiController';
 import { ProjectController } from './controllers/projectController';
 import { SettingsController } from './controllers/settingsController';
 import { VersionController } from './controllers/versionController';
@@ -24,6 +25,7 @@ import { AiRequestModel } from './models/aiRequestModel';
 import { AiSettingsModel } from './models/aiSettingsModel';
 import { CadAssetModel } from './models/cadAssetModel';
 import { ImageModel } from './models/imageModel';
+import { MeshAiSettingsModel } from './models/meshAiSettingsModel';
 import { ProjectModel } from './models/projectModel';
 import type { StorageQuotas } from './models/storageQuotas';
 import { UserModel } from './models/userModel';
@@ -33,11 +35,13 @@ import { createAuthRouter } from './routes/authRoutes';
 import { createCadAssetRouter, createProjectCadAssetRouter } from './routes/cadAssetRoutes';
 import { createExploreRouter } from './routes/exploreRoutes';
 import { createImageAssetRouter, createProjectImageRouter } from './routes/imageRoutes';
+import { createMeshAiSettingsRouter, createProjectMeshAiRouter } from './routes/meshAiRoutes';
 import { createProjectRouter } from './routes/projectRoutes';
 import { createSettingsRouter } from './routes/settingsRoutes';
 import { createThumbnailRouter } from './routes/thumbnailRoutes';
 import { AiService } from './services/aiService';
 import { CryptoService } from './services/cryptoService';
+import { MeshAiService } from './services/meshAiService';
 import { ScadParser } from './services/scadParser';
 import {
   createPinnedSafeFetch,
@@ -50,6 +54,8 @@ const SESSION_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const ONE_MINUTE_MS = 60 * 1000;
 const FIFTEEN_MINUTES_MS = 15 * ONE_MINUTE_MS;
 const ONE_HOUR_MS = 60 * ONE_MINUTE_MS;
+const DEFAULT_MESH_AI_TIMEOUT_MS = 300000;
+const DEFAULT_MESH_AI_POLL_INTERVAL_MS = 2000;
 
 const API_PRODUCTION_CSP = "default-src 'none'; frame-ancestors 'none'; sandbox";
 const SPA_DOCUMENT_CSP =
@@ -61,6 +67,9 @@ interface AppOptions {
   encryptionKey: string;
   aiTimeoutMs: number;
   aiFetch?: typeof fetch;
+  meshAiTimeoutMs?: number;
+  meshAiPollIntervalMs?: number;
+  meshAiFetch?: typeof fetch;
   dnsLookup?: DnsLookupFn;
   trustProxy?: number | boolean;
   disableRateLimit?: boolean;
@@ -215,6 +224,42 @@ export function createManagedApp(options: AppOptions): ManagedApp {
   );
   app.use('/api/settings/ai', createSettingsRouter(settingsController, requireAuth, aiRateLimit));
   app.use('/api/projects', createAiRouter(aiController, requireAuth, aiRateLimit));
+
+  const meshAiSettingsModel = new MeshAiSettingsModel(options.pool, cryptoService);
+  let effectiveMeshAiFetch: typeof fetch;
+  let meshServiceDnsLookup: DnsLookupFn | null;
+  if (options.meshAiFetch === undefined) {
+    effectiveMeshAiFetch = createPinnedSafeFetch(effectiveDnsLookup);
+    meshServiceDnsLookup = effectiveDnsLookup;
+  } else {
+    effectiveMeshAiFetch = options.meshAiFetch;
+    meshServiceDnsLookup = options.dnsLookup === undefined ? null : options.dnsLookup;
+  }
+  const meshAiTimeoutMs =
+    options.meshAiTimeoutMs === undefined ? DEFAULT_MESH_AI_TIMEOUT_MS : options.meshAiTimeoutMs;
+  const meshAiPollIntervalMs =
+    options.meshAiPollIntervalMs === undefined
+      ? DEFAULT_MESH_AI_POLL_INTERVAL_MS
+      : options.meshAiPollIntervalMs;
+  const meshAiService = new MeshAiService(
+    effectiveMeshAiFetch,
+    meshAiTimeoutMs,
+    meshAiPollIntervalMs,
+    meshServiceDnsLookup,
+  );
+  const meshAiController = new MeshAiController(
+    projectModel,
+    versionModel,
+    imageModel,
+    cadAssetModel,
+    meshAiSettingsModel,
+    meshAiService,
+  );
+  app.use(
+    '/api/settings/mesh-ai',
+    createMeshAiSettingsRouter(meshAiController, requireAuth, aiRateLimit),
+  );
+  app.use('/api/projects', createProjectMeshAiRouter(meshAiController, requireAuth, aiRateLimit));
 
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'Not found' });

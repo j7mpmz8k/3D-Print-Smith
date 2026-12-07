@@ -18,7 +18,9 @@ interface UseProjectValue {
   aiGenerating: boolean;
   error: string;
   notFound: boolean;
+  setOrganicGenerating: (busy: boolean) => void;
   selectVersion: (versionId: number) => void;
+  applyCreatedVersion: (created: VersionDetail) => void;
   saveVersion: (scadCode: string, source: VersionSaveSource, prompt: string | null) => Promise<void>;
   saveManualVersion: (scadCode: string) => Promise<void>;
   restoreVersion: (versionId: number) => Promise<void>;
@@ -59,7 +61,8 @@ export function useProject(projectId: number): UseProjectValue {
   // switches so the 3D preview (WebGL canvas + worker) never remounts or blanks.
   const [previewVersion, setPreviewVersion] = useState<VersionDetail | null>(null);
   const [loading, setLoading] = useState(true);
-  const [aiGenerating, setAiGenerating] = useState(false);
+  const [scadGenerating, setScadGenerating] = useState(false);
+  const [organicGenerating, setOrganicGeneratingState] = useState(false);
   const [error, setError] = useState('');
   const [notFound, setNotFound] = useState(false);
   // Bumped on every version selection so re-clicking the currently selected
@@ -82,7 +85,8 @@ export function useProject(projectId: number): UseProjectValue {
     setError('');
     setNotFound(false);
     setVersionLoadAttempt(0);
-    setAiGenerating(false);
+    setScadGenerating(false);
+    setOrganicGeneratingState(false);
     setLoading(true);
 
     // Wait for the initial session probe so viewability is judged with the
@@ -176,6 +180,10 @@ export function useProject(projectId: number): UseProjectValue {
       cancelled = true;
     };
   }, [projectId, selectedVersionId, versionLoadAttempt]);
+
+  const setOrganicGenerating = useCallback((busy: boolean): void => {
+    setOrganicGeneratingState(busy);
+  }, []);
 
   const selectVersion = useCallback((versionId: number): void => {
     const latest = latestVersionRef.current;
@@ -281,7 +289,7 @@ export function useProject(projectId: number): UseProjectValue {
         viewportSnapshot,
         laserHighlights,
       };
-      setAiGenerating(true);
+      setScadGenerating(true);
       try {
         const created = await aiApi.generateScad(projectId, input, signal);
         if (projectIdRef.current !== targetProjectId) {
@@ -290,7 +298,7 @@ export function useProject(projectId: number): UseProjectValue {
         applyCreatedVersion(created);
       } finally {
         if (targetProjectId === projectIdRef.current) {
-          setAiGenerating(false);
+          setScadGenerating(false);
         }
       }
     },
@@ -358,6 +366,8 @@ export function useProject(projectId: number): UseProjectValue {
     [projectId],
   );
 
+  const aiGenerating = scadGenerating || organicGenerating;
+
   return {
     project,
     versions,
@@ -368,7 +378,9 @@ export function useProject(projectId: number): UseProjectValue {
     aiGenerating,
     error,
     notFound,
+    setOrganicGenerating,
     selectVersion,
+    applyCreatedVersion,
     saveVersion,
     saveManualVersion,
     restoreVersion,

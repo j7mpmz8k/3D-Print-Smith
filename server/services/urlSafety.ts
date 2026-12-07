@@ -226,7 +226,7 @@ function isIpAddressAllowed(address: string, allowLoopbackExact: boolean): boole
   return false;
 }
 
-function isAllowedLoopbackHost(rawHostname: string): boolean {
+export function isAllowedLoopbackHost(rawHostname: string): boolean {
   const host = stripTrailingDotsAndBrackets(rawHostname);
   if (host === 'localhost' || host === '127.0.0.1') {
     return true;
@@ -328,7 +328,7 @@ export function validateAndCanonicalizeAiBaseUrl(rawUrl: string): string {
   return canonicalizeUrl(parsed);
 }
 
-export function assertSafeAiEndpointUrl(endpoint: string): URL {
+export function assertSafeAiEndpointUrl(endpoint: string, allowLocal?: boolean): URL {
   let parsed: URL;
   try {
     parsed = new URL(endpoint);
@@ -341,13 +341,16 @@ export function assertSafeAiEndpointUrl(endpoint: string): URL {
   ) {
     throw new BadRequestError('baseUrl must be a valid https:// URL');
   }
-  const allowLocal = isLocalAiUrlAllowed();
-  if (isHostnameStaticBlocked(parsed.hostname, allowLocal)) {
+  const effectiveAllowLocal = allowLocal === undefined ? isLocalAiUrlAllowed() : allowLocal;
+  if (isHostnameStaticBlocked(parsed.hostname, effectiveAllowLocal)) {
     throw new BadRequestError(
       'baseUrl must not target private, loopback, link-local, or cloud metadata addresses',
     );
   }
-  if (parsed.protocol === 'http:' && (!allowLocal || !isAllowedLoopbackHost(parsed.hostname))) {
+  if (
+    parsed.protocol === 'http:' &&
+    (!effectiveAllowLocal || !isAllowedLoopbackHost(parsed.hostname))
+  ) {
     throw new BadRequestError('baseUrl must use https:// for remote providers');
   }
   return parsed;
@@ -451,11 +454,15 @@ function extractRequestUrl(input: string | URL | Request): string {
   return input.url;
 }
 
-export function createPinnedSafeFetch(dnsLookup: DnsLookupFn): typeof fetch {
+export function createPinnedSafeFetch(
+  dnsLookup: DnsLookupFn,
+  allowLocalOverride?: boolean,
+): typeof fetch {
   const pinnedFetch: typeof fetch = async (input, init) => {
     const urlString = extractRequestUrl(input);
-    const parsed = assertSafeAiEndpointUrl(urlString);
-    const allowLocal = isLocalAiUrlAllowed();
+    const allowLocal =
+      allowLocalOverride === undefined ? isLocalAiUrlAllowed() : allowLocalOverride;
+    const parsed = assertSafeAiEndpointUrl(urlString, allowLocal);
     const pinned = await resolveAndValidateHost(parsed.hostname, dnsLookup, allowLocal);
 
     const method = init !== undefined && init.method !== undefined ? init.method : 'GET';

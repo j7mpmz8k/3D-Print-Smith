@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { DragEvent } from 'react';
 import type { AiLaserHighlight } from '../api/aiApi';
+import type { CadAssetMeta } from '../api/cadAssetsApi';
 import type { VersionDetail } from '../api/versionsApi';
 import { buildAiFixPrompt } from '../lib/projectPageUtils';
 
@@ -28,6 +29,8 @@ interface ViewportBridgeParams {
   selectedVersion: VersionDetail | null;
   previewVersion: VersionDetail | null;
   generateAiVersion: GenerateAiFn;
+  applyCreatedVersion: (created: VersionDetail) => void;
+  refreshCadAssets: () => Promise<void>;
   uploadThumbnail: (versionId: number, pngBlob: Blob) => Promise<void>;
 }
 
@@ -56,6 +59,7 @@ interface ViewportBridgeValue {
   handleFixWithAi: (request: AiFixRequest) => Promise<void>;
   handleThumbnailCaptured: (capturedVersionId: number, pngBlob: Blob) => void;
   handleGenerateAi: GenerateAiFn;
+  handleApplyOrganicVersion: (version: VersionDetail, cadAsset: CadAssetMeta) => void;
 }
 
 const SLIDER_PREVIEW_DEBOUNCE_MS = 300;
@@ -369,6 +373,15 @@ export function useViewportBridge(params: ViewportBridgeParams): ViewportBridgeV
     [params.uploadThumbnail],
   );
 
+  const handleApplyOrganicVersion = useCallback(
+    (version: VersionDetail, _cadAsset: CadAssetMeta): void => {
+      params.applyCreatedVersion(version);
+      void params.refreshCadAssets();
+      clearLaserMarks();
+    },
+    [params.applyCreatedVersion, params.refreshCadAssets, clearLaserMarks],
+  );
+
   const hasUnsavedCode = draftCode !== selectedScadCode;
   const activeSliderPreview = hasUnsavedCode ? sliderPreviewCode : null;
   const previewCode = activeSliderPreview !== null ? activeSliderPreview : committedCode;
@@ -404,5 +417,6 @@ export function useViewportBridge(params: ViewportBridgeParams): ViewportBridgeV
     handleFixWithAi,
     handleThumbnailCaptured,
     handleGenerateAi,
+    handleApplyOrganicVersion,
   };
 }

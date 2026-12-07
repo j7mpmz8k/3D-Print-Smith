@@ -1,0 +1,24 @@
+.mesh-settings-title {
+  font-size: 1.25rem;
+  margin-bottom: 0.35rem;
+}
+
+.mesh-settings-loading {
+  font-size: 0.9rem;
+}
+
+.mesh-preset-btn-active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-hover);
+}
+
+.mesh-preset-code {
+  padding: 0.1rem 0.35rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+}

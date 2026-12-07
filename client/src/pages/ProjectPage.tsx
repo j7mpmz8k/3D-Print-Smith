@@ -22,13 +22,10 @@ export default function ProjectPage() {
   const cadAssets = useCadAssets(projectId === 0 ? null : projectId);
   const isOwner = workspace.project !== null && workspace.project.isOwner;
   const bridge = useViewportBridge({
-    projectId,
-    isOwner,
-    selectedVersionId: workspace.selectedVersionId,
-    selectedVersion: workspace.selectedVersion,
-    previewVersion: workspace.previewVersion,
-    generateAiVersion: workspace.generateAiVersion,
-    uploadThumbnail: workspace.uploadThumbnail,
+    projectId, isOwner, selectedVersionId: workspace.selectedVersionId,
+    selectedVersion: workspace.selectedVersion, previewVersion: workspace.previewVersion,
+    generateAiVersion: workspace.generateAiVersion, applyCreatedVersion: workspace.applyCreatedVersion,
+    refreshCadAssets: cadAssets.refresh, uploadThumbnail: workspace.uploadThumbnail,
   });
 
   if (projectId === 0 || workspace.notFound) {
@@ -79,9 +76,11 @@ export default function ProjectPage() {
         <div className="project-right-column">
           {project.isOwner && (
             <PromptPanel projectId={project.projectId} images={images.images} cadAssets={cadAssets.cadAssets}
-              editingEnabled={isViewingLatest} hasUnsavedCode={bridge.hasUnsavedCode}
+              editingEnabled={editingEnabled} aiGenerating={workspace.aiGenerating} hasUnsavedCode={bridge.hasUnsavedCode}
               laserHighlights={bridge.laserHighlights} hasLaserStrokes={bridge.hasLaserStrokes} onClearLaserMarks={bridge.clearLaserMarks}
-              captureViewportSnapshot={bridge.captureViewportSnapshot} onGenerate={bridge.handleGenerateAi} />
+              captureViewportSnapshot={bridge.captureViewportSnapshot} onGenerate={bridge.handleGenerateAi}
+              onApplyOrganicVersion={bridge.handleApplyOrganicVersion} onUploadCadAsset={cadAssets.uploadCadAsset}
+              onSaveVersion={workspace.saveVersion} onOrganicBusyChange={workspace.setOrganicGenerating} />
           )}
           <VersionTimeline projectId={project.projectId} versions={workspace.versions} selectedVersionId={workspace.selectedVersionId}
             latestVersionId={project.latestVersion.versionId} isOwner={project.isOwner && !workspace.aiGenerating}

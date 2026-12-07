@@ -301,4 +301,8 @@ export class CadAssetModel {
     }
     return ordered;
   }
+
+  async deleteById(cadAssetId: number): Promise<void> {
+    await this.pool.query('DELETE FROM cad_assets WHERE cad_asset_id = $1', [cadAssetId]);
+  }
 }

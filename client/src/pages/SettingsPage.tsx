@@ -1,6 +1,7 @@
 import AiSettingsForm from '../components/AiSettingsForm';
 import AiUsageCard from '../components/AiUsageCard';
 import ErrorBanner from '../components/ErrorBanner';
+import MeshAiSettingsForm from '../components/MeshAiSettingsForm';
 import { useAiSettings } from '../hooks/useAiSettings';
 import './SettingsPage.css';
 
@@ -37,6 +38,7 @@ export default function SettingsPage() {
           listModels={listModels}
         />
       </section>
+      <MeshAiSettingsForm />
       <AiUsageCard
         usage={usage}
         loading={usageLoading}

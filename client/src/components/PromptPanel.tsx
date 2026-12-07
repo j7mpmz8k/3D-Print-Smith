@@ -1,27 +1,34 @@
 import { useEffect, useRef, useState } from 'react';
-import type { ChangeEvent } from 'react';
+import type { ChangeEvent, KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { Link } from 'react-router-dom';
 import type { AiLaserHighlight } from '../api/aiApi';
-import type { CadAssetMeta } from '../api/cadAssetsApi';
+import type { CadAssetMeta, CadStoredFormat } from '../api/cadAssetsApi';
 import { getApiErrorMessage, isAbortError, shouldShowAiSettingsLink } from '../api/httpClient';
 import type { ImageMeta } from '../api/imagesApi';
+import type { VersionDetail } from '../api/versionsApi';
+import type { VersionSaveSource } from '../hooks/useProject';
 import { formatCadDimensions, hasCadDimensions } from '../lib/cadConverter';
 import { getLaserColorHex, getLaserColorLabel } from '../lib/laserUtils';
 import ErrorBanner from './ErrorBanner';
+import OrganicMeshPanel from './OrganicMeshPanel';
 import './PromptPanel.css';
 
 type AttachmentRole = 'none' | 'reference' | 'geometry' | 'both';
+type PromptMode = 'parametric' | 'organic';
 
 interface PromptPanelProps {
   projectId: number;
   images: ImageMeta[];
   cadAssets: CadAssetMeta[];
-  // False while viewing a historical version: AI output creates versions, so
-  // generation must not run against anything but the latest one.
+  // False while viewing a historical version or while another AI job runs:
+  // AI output creates versions, so generation must not run concurrently or
+  // against anything other than the latest version.
   editingEnabled: boolean;
+  aiGenerating: boolean;
   // True when the CodePanel holds unsaved edits that a new version would
   // silently wipe; generating confirms first.
   hasUnsavedCode: boolean;
+  onOrganicBusyChange: (busy: boolean) => void;
   laserHighlights: AiLaserHighlight[];
   hasLaserStrokes: boolean;
   onClearLaserMarks: () => void;
@@ -34,6 +41,18 @@ interface PromptPanelProps {
     viewportSnapshot: string | null,
     laserHighlights: AiLaserHighlight[],
     signal: AbortSignal,
+  ) => Promise<void>;
+  onApplyOrganicVersion: (version: VersionDetail, cadAsset: CadAssetMeta) => void;
+  onUploadCadAsset: (
+    file: Blob,
+    filename: string,
+    storedFormat: CadStoredFormat,
+    sourceFormat: string,
+  ) => Promise<CadAssetMeta>;
+  onSaveVersion: (
+    scadCode: string,
+    source: VersionSaveSource,
+    prompt: string | null,
   ) => Promise<void>;
 }
 
@@ -65,6 +84,7 @@ function roleIncludes(role: AttachmentRole, target: 'reference' | 'geometry'): b
 }
 
 export default function PromptPanel(props: PromptPanelProps) {
+  const [mode, setMode] = useState<PromptMode>('parametric');
   const [prompt, setPrompt] = useState('');
   const [roles, setRoles] = useState<Record<number, AttachmentRole>>({});
   const [selectedCadIds, setSelectedCadIds] = useState<number[]>([]);
@@ -79,10 +99,13 @@ export default function PromptPanel(props: PromptPanelProps) {
   const projectIdRef = useRef<number>(props.projectId);
   projectIdRef.current = props.projectId;
   const abortControllerRef = useRef<AbortController | null>(null);
+  const parametricTabRef = useRef<HTMLButtonElement | null>(null);
+  const organicTabRef = useRef<HTMLButtonElement | null>(null);
 
   // Switching projects aborts any in-flight generation and wipes every local
   // input, so attachments picked for the previous project can never be sent.
   useEffect(() => {
+    setMode('parametric');
     setPrompt('');
     setRoles({});
     setSelectedCadIds([]);
@@ -199,7 +222,7 @@ export default function PromptPanel(props: PromptPanelProps) {
   }
 
   async function handleGenerate(): Promise<void> {
-    if (generating || props.editingEnabled === false) {
+    if (generating || props.editingEnabled === false || props.aiGenerating) {
       return;
     }
     const trimmedPrompt = prompt.trim();
@@ -300,10 +323,85 @@ export default function PromptPanel(props: PromptPanelProps) {
     laserHeading = `Laser marks (${props.laserHighlights.length} marked regions)`;
   }
 
+  function handleModeTabKeyDown(event: ReactKeyboardEvent<HTMLDivElement>): void {
+    let nextMode: PromptMode | null = null;
+    switch (event.key) {
+      case 'ArrowLeft':
+      case 'ArrowRight':
+        nextMode = mode === 'parametric' ? 'organic' : 'parametric';
+        break;
+      case 'Home':
+        nextMode = 'parametric';
+        break;
+      case 'End':
+        nextMode = 'organic';
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    setMode(nextMode);
+    if (nextMode === 'parametric' && parametricTabRef.current !== null) {
+      parametricTabRef.current.focus();
+    } else if (nextMode === 'organic' && organicTabRef.current !== null) {
+      organicTabRef.current.focus();
+    }
+  }
+
+  let generateButtonTitle: string | undefined = undefined;
+  if (props.aiGenerating) {
+    generateButtonTitle = 'Wait for the current AI generation to finish';
+  } else if (!props.editingEnabled) {
+    generateButtonTitle = 'Switch to the latest version to generate with AI';
+  }
+
   return (
     <aside className="prompt-panel card" aria-label="AI prompt">
       <h2 className="panel-title">AI Prompt</h2>
-      <ErrorBanner message={error} />
+      <div
+        className="prompt-mode-tabs"
+        role="tablist"
+        aria-label="Generation mode"
+        onKeyDown={handleModeTabKeyDown}
+      >
+        <button
+          ref={parametricTabRef}
+          id="prompt-tab-parametric"
+          type="button"
+          role="tab"
+          tabIndex={mode === 'parametric' ? 0 : -1}
+          aria-selected={mode === 'parametric'}
+          aria-controls="prompt-panel-parametric"
+          className={`prompt-mode-tab${mode === 'parametric' ? ' prompt-mode-tab-active' : ''}`}
+          onClick={() => setMode('parametric')}
+        >
+          <span className="prompt-mode-title">Parametric CAD</span>
+          <span className="prompt-mode-sub">OpenSCAD LLM</span>
+        </button>
+        <button
+          ref={organicTabRef}
+          id="prompt-tab-organic"
+          type="button"
+          role="tab"
+          tabIndex={mode === 'organic' ? 0 : -1}
+          aria-selected={mode === 'organic'}
+          aria-controls="prompt-panel-organic"
+          className={`prompt-mode-tab${mode === 'organic' ? ' prompt-mode-tab-active' : ''}`}
+          onClick={() => setMode('organic')}
+        >
+          <span className="prompt-mode-title">Organic 3D</span>
+          <span className="prompt-mode-sub">Diffusion / Mesh</span>
+        </button>
+      </div>
+
+      <div
+        id="prompt-panel-parametric"
+        role="tabpanel"
+        aria-labelledby="prompt-tab-parametric"
+        className={mode === 'parametric' ? 'prompt-mode-panel' : undefined}
+        hidden={mode !== 'parametric'}
+      >
+        <ErrorBanner message={error} />
       {showSettingsLink && (
         <Link to="/settings" className="btn btn-ghost prompt-settings-link">
           Open AI Settings
@@ -496,14 +594,34 @@ export default function PromptPanel(props: PromptPanelProps) {
             type="button"
             className="btn btn-primary prompt-generate-btn"
             onClick={handleGenerate}
-            disabled={props.editingEnabled === false || trimmedLength === 0}
-            title={
-              props.editingEnabled ? undefined : 'Switch to the latest version to generate with AI'
-            }
+            disabled={props.editingEnabled === false || props.aiGenerating || trimmedLength === 0}
+            title={generateButtonTitle}
           >
             Generate with AI
           </button>
         )}
+      </div>
+      </div>
+
+      <div
+        id="prompt-panel-organic"
+        role="tabpanel"
+        aria-labelledby="prompt-tab-organic"
+        className={mode === 'organic' ? 'prompt-mode-panel' : undefined}
+        hidden={mode !== 'organic'}
+      >
+        <OrganicMeshPanel
+          projectId={props.projectId}
+          images={props.images}
+          editingEnabled={props.editingEnabled}
+          aiGenerating={props.aiGenerating}
+          hasUnsavedCode={props.hasUnsavedCode}
+          onBusyChange={props.onOrganicBusyChange}
+          onApplyOrganicVersion={props.onApplyOrganicVersion}
+          onUploadCadAsset={props.onUploadCadAsset}
+          onSaveVersion={props.onSaveVersion}
+          onClearLaserMarks={props.onClearLaserMarks}
+        />
       </div>
     </aside>
   );

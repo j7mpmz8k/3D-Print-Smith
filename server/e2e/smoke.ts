@@ -1092,41 +1092,45 @@ async function runImageJourney(tracker: FailureTracker, page: Page, baseUrl: str
 // guard, Test Connection against the mock, Remove Key, keyless test, re-save
 // keyed, Live Model Picker with Vision badge + filter, and initial AiUsageCard.
 async function runSettingsJourney(tracker: FailureTracker, page: Page, baseUrl: string, llm: MockLlmServer): Promise<void> {
-  const baseUrlInput = page.locator('#settings-base-url');
-  const modelInput = page.locator('#settings-model');
-  const apiKeyInput = page.locator('#settings-api-key');
-  const testButton = page.getByRole('button', { name: 'Test Connection' });
-  const loadModelsButton = page.getByRole('button', { name: 'Load Available Models' });
-  const statusNote = page.locator('p.action-note');
-  const keyBadge = page.locator('.key-badge');
+  const llmCard = page.locator('section.settings-card').first();
+  const baseUrlInput = llmCard.locator('#settings-base-url');
+  const modelInput = llmCard.locator('#settings-model');
+  const apiKeyInput = llmCard.locator('#settings-api-key');
+  const saveButton = llmCard.getByRole('button', { name: 'Save Settings' });
+  const testButton = llmCard.getByRole('button', { name: 'Test Connection' });
+  const loadModelsButton = llmCard.getByRole('button', { name: 'Load Available Models' });
+  const statusNote = llmCard.locator('p.action-note');
+  const keyBadge = llmCard.locator('.key-badge');
+  const presetNote = llmCard.locator('.preset-note');
+  const testHint = llmCard.locator('.test-hint');
 
   await tracker.run('Settings: Venice AI & Gemini presets show hints, Test & Load Models disabled while unsaved', async () => {
     await page.getByRole('link', { name: 'Settings', exact: true }).click();
     await page.waitForURL(`${baseUrl}/settings`, { timeout: STEP_TIMEOUT_MS });
-    await page.getByRole('heading', { name: 'AI Settings' }).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    await llmCard.getByRole('heading', { name: 'AI Settings' }).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
     await waitForEnabledState(testButton, false, STEP_TIMEOUT_MS);
     await waitForEnabledState(loadModelsButton, false, STEP_TIMEOUT_MS);
 
-    await page.getByRole('button', { name: 'Venice AI' }).click();
+    await llmCard.getByRole('button', { name: 'Venice AI' }).click();
     assert.equal(await baseUrlInput.inputValue(), VENICE_BASE_URL, 'Venice preset must fill the base URL');
     assert.equal(await modelInput.inputValue(), VENICE_MODEL, 'Venice preset must fill the model');
-    await waitForVisibleText(page.locator('.preset-note'), 'Venice AI uses an OpenAI-compatible API key', STEP_TIMEOUT_MS);
-    await waitForVisibleText(page.locator('.preset-note'), 'Load Available Models', STEP_TIMEOUT_MS);
+    await waitForVisibleText(presetNote, 'Venice AI uses an OpenAI-compatible API key', STEP_TIMEOUT_MS);
+    await waitForVisibleText(presetNote, 'Load Available Models', STEP_TIMEOUT_MS);
 
-    await page.getByRole('button', { name: 'Gemini (Free Key)' }).click();
+    await llmCard.getByRole('button', { name: 'Gemini (Free Key)' }).click();
     assert.equal(await baseUrlInput.inputValue(), GEMINI_BASE_URL, 'Gemini preset must fill the base URL');
     assert.equal(await modelInput.inputValue(), 'gemini-2.5-flash', 'Gemini preset must fill the model');
-    await waitForVisibleText(page.locator('.preset-note'), 'aistudio.google.com', STEP_TIMEOUT_MS);
+    await waitForVisibleText(presetNote, 'aistudio.google.com', STEP_TIMEOUT_MS);
     await waitForEnabledState(testButton, false, STEP_TIMEOUT_MS);
     await waitForEnabledState(loadModelsButton, false, STEP_TIMEOUT_MS);
   });
 
   await tracker.run('Settings: save mock provider with API key (key masked)', async () => {
     await baseUrlInput.fill(llm.baseUrl());
-    await page.locator('.preset-note').waitFor({ state: 'hidden', timeout: STEP_TIMEOUT_MS });
+    await presetNote.waitFor({ state: 'hidden', timeout: STEP_TIMEOUT_MS });
     await modelInput.fill(MOCK_MODEL);
     await apiKeyInput.fill(MOCK_API_KEY);
-    await page.getByRole('button', { name: 'Save Settings' }).click();
+    await saveButton.click();
     await waitForVisibleText(statusNote, 'Settings saved.', STEP_TIMEOUT_MS);
     await waitForVisibleText(keyBadge, 'Saved (ends in ••••9876)', STEP_TIMEOUT_MS);
     assert.equal(await apiKeyInput.inputValue(), '', 'API key input must clear after saving');
@@ -1141,13 +1145,22 @@ async function runSettingsJourney(tracker: FailureTracker, page: Page, baseUrl: 
     assert.equal(summary.settings.baseUrl, llm.baseUrl());
   });
 
-  await tracker.run('Settings: unsaved edits disable Test Connection & Load Available Models', async () => {
-    await modelInput.fill('some-other-model');
-    await page.locator('.test-hint').waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+  await tracker.run('Settings: model edits keep Load Available Models enabled; URL edits disable both', async () => {
+    await modelInput.fill('');
+    await testHint.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    await waitForEnabledState(testButton, false, STEP_TIMEOUT_MS);
+    await waitForEnabledState(loadModelsButton, true, STEP_TIMEOUT_MS);
+    await modelInput.fill(MOCK_MODEL);
+    await testHint.waitFor({ state: 'hidden', timeout: STEP_TIMEOUT_MS });
+    await waitForEnabledState(testButton, true, STEP_TIMEOUT_MS);
+    await waitForEnabledState(loadModelsButton, true, STEP_TIMEOUT_MS);
+
+    await baseUrlInput.fill(`${llm.baseUrl()}/changed`);
+    await testHint.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
     await waitForEnabledState(testButton, false, STEP_TIMEOUT_MS);
     await waitForEnabledState(loadModelsButton, false, STEP_TIMEOUT_MS);
-    await modelInput.fill(MOCK_MODEL);
-    await page.locator('.test-hint').waitFor({ state: 'hidden', timeout: STEP_TIMEOUT_MS });
+    await baseUrlInput.fill(llm.baseUrl());
+    await testHint.waitFor({ state: 'hidden', timeout: STEP_TIMEOUT_MS });
     await waitForEnabledState(testButton, true, STEP_TIMEOUT_MS);
     await waitForEnabledState(loadModelsButton, true, STEP_TIMEOUT_MS);
   });
@@ -1168,7 +1181,7 @@ async function runSettingsJourney(tracker: FailureTracker, page: Page, baseUrl: 
       assert.ok(dialog.message().includes('Remove the stored API key'), `Unexpected dialog: ${dialog.message()}`);
       void dialog.accept();
     });
-    await page.getByRole('button', { name: 'Remove Key' }).click();
+    await llmCard.getByRole('button', { name: 'Remove Key' }).click();
     await waitForVisibleText(statusNote, 'API key removed.', STEP_TIMEOUT_MS);
     await keyBadge.waitFor({ state: 'hidden', timeout: STEP_TIMEOUT_MS });
 
@@ -1182,7 +1195,7 @@ async function runSettingsJourney(tracker: FailureTracker, page: Page, baseUrl: 
 
   await tracker.run('Settings: re-save key, load live model picker with Vision badge & verify initial AiUsageCard', async () => {
     await apiKeyInput.fill(MOCK_API_KEY);
-    await page.getByRole('button', { name: 'Save Settings' }).click();
+    await saveButton.click();
     await waitForVisibleText(keyBadge, 'Saved (ends in ••••9876)', STEP_TIMEOUT_MS);
     assert.equal(await apiKeyInput.inputValue(), '', 'API key input must clear after re-saving');
 
@@ -1196,19 +1209,19 @@ async function runSettingsJourney(tracker: FailureTracker, page: Page, baseUrl: 
     llm.takeModelsRequestCount();
     await waitForEnabledState(loadModelsButton, true, STEP_TIMEOUT_MS);
     await loadModelsButton.click();
-    await waitForVisibleText(page.locator('.model-picker-head .field-label'), 'Available Models (2)', STEP_TIMEOUT_MS);
+    await waitForVisibleText(llmCard.locator('.model-picker-head .field-label'), 'Available Models (2)', STEP_TIMEOUT_MS);
     assert.equal(llm.takeModelsRequestCount(), 1, 'Load Available Models must call GET /v1/models once');
 
-    const visionOption = page.locator('button.model-picker-item', { hasText: PICKER_VISION_MODEL_NAME });
-    const textOnlyOption = page.locator('button.model-picker-item', { hasText: PICKER_TEXT_MODEL_NAME });
+    const visionOption = llmCard.locator('button.model-picker-item', { hasText: PICKER_VISION_MODEL_NAME });
+    const textOnlyOption = llmCard.locator('button.model-picker-item', { hasText: PICKER_TEXT_MODEL_NAME });
     await visionOption.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
     await textOnlyOption.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
     await waitForVisibleText(visionOption.locator('.model-vision-badge'), 'Vision', STEP_TIMEOUT_MS);
     await assertAbsent(textOnlyOption.locator('.model-vision-badge'), 'Text-only model must not show Vision badge');
 
-    const filterInput = page.getByLabel('Filter models', { exact: true });
+    const filterInput = llmCard.getByLabel('Filter models', { exact: true });
     await filterInput.fill('Vision');
-    await waitForVisibleText(page.locator('.model-picker-head .field-label'), 'Available Models (1)', STEP_TIMEOUT_MS);
+    await waitForVisibleText(llmCard.locator('.model-picker-head .field-label'), 'Available Models (1)', STEP_TIMEOUT_MS);
     await assertAbsent(textOnlyOption, 'Filter must hide non-matching models');
 
     await visionOption.click();
@@ -1216,8 +1229,8 @@ async function runSettingsJourney(tracker: FailureTracker, page: Page, baseUrl: 
     assert.equal(await visionOption.getAttribute('aria-pressed'), 'true', 'Selected model item must be pressed');
 
     await filterInput.fill('');
-    await waitForVisibleText(page.locator('.model-picker-head .field-label'), 'Available Models (2)', STEP_TIMEOUT_MS);
-    await page.getByRole('button', { name: 'Save Settings' }).click();
+    await waitForVisibleText(llmCard.locator('.model-picker-head .field-label'), 'Available Models (2)', STEP_TIMEOUT_MS);
+    await saveButton.click();
     await waitForVisibleText(statusNote, 'Settings saved.', STEP_TIMEOUT_MS);
   });
 }
@@ -2105,11 +2118,12 @@ async function runM8ToolsJourney(
     assert.equal(await usageRows.count(), expectedRequests, 'Usage table must list all 4 AI generation requests');
     await waitForVisibleText(usageRows.first(), `${MOCK_PROMPT_TOKENS} / ${MOCK_COMPLETION_TOKENS}`, STEP_TIMEOUT_MS);
 
-    const loadModelsButton = page.getByRole('button', { name: 'Load Available Models' });
+    const llmCard = page.locator('section.settings-card').first();
+    const loadModelsButton = llmCard.getByRole('button', { name: 'Load Available Models' });
     await waitForEnabledState(loadModelsButton, true, STEP_TIMEOUT_MS);
     await loadModelsButton.click();
-    await waitForVisibleText(page.locator('.model-picker-head .field-label'), 'Available Models (2)', STEP_TIMEOUT_MS);
-    const visionOption = page.locator('button.model-picker-item', { hasText: PICKER_VISION_MODEL_NAME });
+    await waitForVisibleText(llmCard.locator('.model-picker-head .field-label'), 'Available Models (2)', STEP_TIMEOUT_MS);
+    const visionOption = llmCard.locator('button.model-picker-item', { hasText: PICKER_VISION_MODEL_NAME });
     assert.equal(await visionOption.getAttribute('aria-pressed'), 'true', 'Saved Vision model must be highlighted in picker');
 
     await saveScreenshot(page, 'm8-settings-desktop.png');
@@ -2168,7 +2182,11 @@ function buildAuditTargets(
       page: alicePage,
       path: '/settings',
       waitUntilReady: async () => {
-        await waitForVisibleText(alicePage.locator('.key-badge'), 'Saved (ends in ••••9876)', STEP_TIMEOUT_MS);
+        await waitForVisibleText(
+          alicePage.locator('section.settings-card').first().locator('.key-badge'),
+          'Saved (ends in ••••9876)',
+          STEP_TIMEOUT_MS,
+        );
         await alicePage.locator('section.usage-card').waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
       },
     },
