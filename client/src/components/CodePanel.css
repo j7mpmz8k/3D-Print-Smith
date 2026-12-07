@@ -47,6 +47,7 @@
   font-family: var(--font-mono);
   font-size: 0.88rem;
   background: var(--surface-elevated);
+  color: var(--text);
 }
 
 .code-panel-editor .cm-editor.cm-focused {
@@ -56,4 +57,13 @@
 .code-panel-editor .cm-gutters {
   background: var(--surface-elevated);
   border-color: var(--border);
+  color: var(--text-muted);
+}
+
+.code-panel-editor .cm-cursor {
+  border-left-color: var(--text);
+}
+
+[data-theme="dark"] .code-panel-editor .cm-activeLine {
+  background: rgba(255, 255, 255, 0.04);
 }

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { DragEvent } from 'react';
 import type { AiLaserHighlight } from '../api/aiApi';
 import type { VersionDetail } from '../api/versionsApi';
 import { buildAiFixPrompt } from '../lib/projectPageUtils';
@@ -35,8 +36,15 @@ interface ViewportBridgeValue {
   laserHighlights: AiLaserHighlight[];
   hasLaserStrokes: boolean;
   laserClearTick: number;
+  droppedFile: File | null;
+  dragActive: boolean;
   setLaserHighlights: (next: AiLaserHighlight[], hasStrokes: boolean) => void;
   clearLaserMarks: () => void;
+  clearDroppedFile: () => void;
+  handleDragEnter: (event: DragEvent<HTMLElement>) => void;
+  handleDragOver: (event: DragEvent<HTMLElement>) => void;
+  handleDragLeave: (event: DragEvent<HTMLElement>) => void;
+  handleDrop: (event: DragEvent<HTMLElement>) => void;
   registerSnapshotCapture: (fn: SnapshotCaptureFn | null) => void;
   captureViewportSnapshot: (includeLaserOverlay: boolean) => string | null;
   scheduleSliderPreview: (nextCode: string) => void;
@@ -47,10 +55,21 @@ interface ViewportBridgeValue {
 
 const SLIDER_PREVIEW_DEBOUNCE_MS = 300;
 
+function hasFileTransfer(event: DragEvent<HTMLElement>): boolean {
+  const types = event.dataTransfer.types;
+  for (const item of types) {
+    if (item === 'Files') {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
- * Coordinates workspace-level state between ModelPreview, PromptPanel, and
- * CodePanel: draft code, debounced live parameter slider previews, multi-color
- * 3D laser marks, viewport snapshot capture, and thumbnail/AI-fix helpers.
+ * Coordinates workspace-level state between ModelPreview, PromptPanel,
+ * AssetsPanel, and CodePanel: draft code, debounced live Customizer previews,
+ * multi-color 3D laser marks, viewport snapshot capture, workspace file drops,
+ * and thumbnail/AI-fix helpers.
  */
 export function useViewportBridge(params: ViewportBridgeParams): ViewportBridgeValue {
   const [draftCode, setDraftCodeState] = useState('');
@@ -58,6 +77,8 @@ export function useViewportBridge(params: ViewportBridgeParams): ViewportBridgeV
   const [laserHighlights, setLaserHighlightsState] = useState<AiLaserHighlight[]>([]);
   const [hasLaserStrokes, setHasLaserStrokes] = useState(false);
   const [laserClearTick, setLaserClearTick] = useState(0);
+  const [droppedFile, setDroppedFile] = useState<File | null>(null);
+  const [dragActive, setDragActive] = useState(false);
 
   const loadedSelectedVersionId =
     params.selectedVersion === null ? null : params.selectedVersion.versionId;
@@ -70,6 +91,7 @@ export function useViewportBridge(params: ViewportBridgeParams): ViewportBridgeV
   const snapshotCaptureRef = useRef<SnapshotCaptureFn | null>(null);
   const sliderTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingSliderCodeRef = useRef<string | null>(null);
+  const dragDepthRef = useRef(0);
   const selectedScadCodeRef = useRef(selectedScadCode);
   selectedScadCodeRef.current = selectedScadCode;
   const projectIdRef = useRef(params.projectId);
@@ -103,6 +125,62 @@ export function useViewportBridge(params: ViewportBridgeParams): ViewportBridgeV
     setLaserClearTick((current) => current + 1);
   }, []);
 
+  const clearDroppedFile = useCallback((): void => {
+    setDroppedFile(null);
+  }, []);
+
+  const handleDragEnter = useCallback(
+    (event: DragEvent<HTMLElement>): void => {
+      if (!params.isOwner || !hasFileTransfer(event)) {
+        return;
+      }
+      event.preventDefault();
+      dragDepthRef.current += 1;
+      setDragActive(true);
+    },
+    [params.isOwner],
+  );
+
+  const handleDragOver = useCallback(
+    (event: DragEvent<HTMLElement>): void => {
+      if (!params.isOwner || !hasFileTransfer(event)) {
+        return;
+      }
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'copy';
+    },
+    [params.isOwner],
+  );
+
+  const handleDragLeave = useCallback(
+    (): void => {
+      if (!params.isOwner || dragDepthRef.current === 0) {
+        return;
+      }
+      dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+      if (dragDepthRef.current === 0) {
+        setDragActive(false);
+      }
+    },
+    [params.isOwner],
+  );
+
+  const handleDrop = useCallback(
+    (event: DragEvent<HTMLElement>): void => {
+      if (!params.isOwner || !hasFileTransfer(event)) {
+        return;
+      }
+      event.preventDefault();
+      dragDepthRef.current = 0;
+      setDragActive(false);
+      const files = event.dataTransfer.files;
+      if (files.length > 0) {
+        setDroppedFile(files[0]);
+      }
+    },
+    [params.isOwner],
+  );
+
   // Key on loaded version ID + scadCode rather than the selectedVersion object
   // reference so background thumbnail uploads (which flip hasThumbnail on the
   // same version) never wipe unsaved CodeMirror edits or live slider drags.
@@ -118,6 +196,9 @@ export function useViewportBridge(params: ViewportBridgeParams): ViewportBridgeV
   }, [params.projectId, params.selectedVersionId, clearLaserMarks]);
 
   useEffect(() => {
+    dragDepthRef.current = 0;
+    setDragActive(false);
+    setDroppedFile(null);
     attemptedThumbnailVersionIds.current = new Set();
     return () => {
       clearSliderTimer();
@@ -126,7 +207,7 @@ export function useViewportBridge(params: ViewportBridgeParams): ViewportBridgeV
         fixAbortRef.current = null;
       }
     };
-  }, [params.projectId, clearSliderTimer]);
+  }, [params.projectId, params.isOwner, clearSliderTimer]);
 
   const setDraftCode = useCallback(
     (nextCode: string): void => {
@@ -252,8 +333,15 @@ export function useViewportBridge(params: ViewportBridgeParams): ViewportBridgeV
     laserHighlights,
     hasLaserStrokes,
     laserClearTick,
+    droppedFile,
+    dragActive,
     setLaserHighlights,
     clearLaserMarks,
+    clearDroppedFile,
+    handleDragEnter,
+    handleDragOver,
+    handleDragLeave,
+    handleDrop,
     registerSnapshotCapture,
     captureViewportSnapshot,
     scheduleSliderPreview,

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import type { CadAssetMeta, CadStoredFormat } from '../api/cadAssetsApi';
 import type { ImageMeta } from '../api/imagesApi';
@@ -38,16 +38,64 @@ interface AssetsPanelProps {
     storedFormat: CadStoredFormat,
     sourceFormat: string,
   ) => Promise<CadAssetMeta>;
+  droppedFile: File | null;
+  onDroppedFileConsumed: () => void;
+}
+
+const RASTER_IMAGE_MIME_TYPES = new Set<string>(['image/png', 'image/jpeg', 'image/webp']);
+const RASTER_IMAGE_EXTENSIONS = new Set<string>(['.png', '.jpg', '.jpeg', '.webp']);
+
+function isRasterImageFile(file: File): boolean {
+  if (RASTER_IMAGE_MIME_TYPES.has(file.type.toLowerCase())) {
+    return true;
+  }
+  const lowerName = file.name.trim().toLowerCase();
+  const lastDot = lowerName.lastIndexOf('.');
+  if (lastDot <= 0) {
+    return false;
+  }
+  return RASTER_IMAGE_EXTENSIONS.has(lowerName.slice(lastDot));
 }
 
 export default function AssetsPanel(props: AssetsPanelProps) {
   const [searchParams] = useSearchParams();
   const requestedTab: AssetsTab = searchParams.get('tab') === 'cad' ? 'cad' : 'images';
   const [activeTab, setActiveTab] = useState<AssetsTab>(requestedTab);
+  const [pendingImageFile, setPendingImageFile] = useState<File | null>(null);
+  const [pendingCadFile, setPendingCadFile] = useState<File | null>(null);
 
   useEffect(() => {
     setActiveTab(requestedTab);
+    setPendingImageFile(null);
+    setPendingCadFile(null);
   }, [props.projectId, requestedTab]);
+
+  const onDroppedFileConsumed = props.onDroppedFileConsumed;
+  useEffect(() => {
+    if (props.droppedFile === null) {
+      return;
+    }
+    const file = props.droppedFile;
+    onDroppedFileConsumed();
+    if (!props.isOwner) {
+      return;
+    }
+    if (isRasterImageFile(file)) {
+      setActiveTab('images');
+      setPendingImageFile(file);
+    } else {
+      setActiveTab('cad');
+      setPendingCadFile(file);
+    }
+  }, [props.droppedFile, props.isOwner, onDroppedFileConsumed]);
+
+  const consumePendingImage = useCallback((): void => {
+    setPendingImageFile(null);
+  }, []);
+
+  const consumePendingCad = useCallback((): void => {
+    setPendingCadFile(null);
+  }, []);
 
   const panelId = activeTab === 'images' ? 'assets-panel-images' : 'assets-panel-cad';
   const labelledBy = activeTab === 'images' ? 'assets-tab-images' : 'assets-tab-cad';
@@ -96,6 +144,9 @@ export default function AssetsPanel(props: AssetsPanelProps) {
             hasUnsavedCode={props.hasUnsavedCode}
             currentVersion={props.currentVersion}
             onUploadImage={props.onUploadImage}
+            onUploadCadAsset={props.onUploadCadAsset}
+            droppedImageFile={pendingImageFile}
+            onDroppedImageConsumed={consumePendingImage}
             onSaveVersion={props.onSaveVersion}
           />
         ) : (
@@ -107,6 +158,8 @@ export default function AssetsPanel(props: AssetsPanelProps) {
             isOwner={props.isOwner}
             editingEnabled={props.editingEnabled}
             hasUnsavedCode={props.hasUnsavedCode}
+            droppedCadFile={pendingCadFile}
+            onDroppedCadConsumed={consumePendingCad}
             onUploadCadAsset={props.onUploadCadAsset}
             onSaveVersion={props.onSaveVersion}
           />

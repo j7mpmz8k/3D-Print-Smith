@@ -8,6 +8,7 @@ interface WorkerScope {
 const LOCALIZATION_NOISE = "Could not initialize localization (application path is '/').";
 const ALLOWED_ASSET_FILENAME_PATTERN =
   /^(?:img_[1-9]\d*\.png|cad_[1-9]\d*\.(?:stl|svg|dxf|off))$/;
+const TEXT_CALL_PATTERN = /\btext\s*\(/;
 
 function sanitizeFilename(filename: string): string {
   if (!ALLOWED_ASSET_FILENAME_PATTERN.test(filename)) {
@@ -62,6 +63,11 @@ async function compileScad(request: RenderWorkerRequest): Promise<RenderWorkerRe
     for (const asset of request.assets) {
       const safeName = sanitizeFilename(asset.filename);
       instance.FS.writeFile('/' + safeName, new Uint8Array(asset.bytes));
+    }
+
+    if (TEXT_CALL_PATTERN.test(request.scadCode)) {
+      const fontsModule = await import('@lofcz/openscad-wasm/fonts');
+      fontsModule.addFonts(instance);
     }
 
     instance.FS.writeFile('/input.scad', request.scadCode);

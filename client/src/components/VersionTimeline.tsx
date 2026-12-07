@@ -1,11 +1,13 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { getApiErrorMessage } from '../api/httpClient';
 import type { VersionSummary } from '../api/versionsApi';
 import { getVersionThumbnailUrl } from '../api/versionsApi';
-import { getApiErrorMessage } from '../api/httpClient';
 import ErrorBanner from './ErrorBanner';
+import VersionDiffModal from './VersionDiffModal';
 import './VersionTimeline.css';
 
 interface VersionTimelineProps {
+  projectId: number;
   versions: VersionSummary[];
   selectedVersionId: number | null;
   latestVersionId: number;
@@ -79,7 +81,15 @@ function CubePlaceholder() {
 export default function VersionTimeline(props: VersionTimelineProps) {
   const [restoringVersionId, setRestoringVersionId] = useState<number | null>(null);
   const [failedThumbIds, setFailedThumbIds] = useState(new Set<number>());
+  const [comparingVersion, setComparingVersion] = useState<VersionSummary | null>(null);
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    setRestoringVersionId(null);
+    setFailedThumbIds(new Set<number>());
+    setComparingVersion(null);
+    setError('');
+  }, [props.projectId]);
 
   async function handleRestore(versionId: number): Promise<void> {
     if (restoringVersionId !== null) {
@@ -105,6 +115,15 @@ export default function VersionTimeline(props: VersionTimelineProps) {
     );
   }
 
+  const versionNumberById = new Map<number, number>();
+  let latestVersion: VersionSummary | null = null;
+  for (const version of props.versions) {
+    versionNumberById.set(version.versionId, version.versionNumber);
+    if (version.versionId === props.latestVersionId) {
+      latestVersion = version;
+    }
+  }
+
   return (
     <aside className="version-timeline card">
       <h2 className="panel-title">Versions</h2>
@@ -116,6 +135,15 @@ export default function VersionTimeline(props: VersionTimelineProps) {
           const isRestoring = restoringVersionId === version.versionId;
           const showVersionThumb = version.hasThumbnail && !failedThumbIds.has(version.versionId);
           const itemClasses = `version-item${isSelected ? ' version-item-selected' : ''}`;
+          const parentVersionNumber =
+            version.parentVersionId !== null
+              ? versionNumberById.get(version.parentVersionId)
+              : undefined;
+          const branchedFromNumber =
+            parentVersionNumber !== undefined && parentVersionNumber !== version.versionNumber - 1
+              ? parentVersionNumber
+              : null;
+
           return (
             <li key={version.versionId} className={itemClasses}>
               <button
@@ -147,6 +175,9 @@ export default function VersionTimeline(props: VersionTimelineProps) {
                       {sourceLabel(version.source)}
                     </span>
                     <span className="version-number muted">v{version.versionNumber}</span>
+                    {branchedFromNumber !== null && (
+                      <span className="version-branch-badge">from v{branchedFromNumber}</span>
+                    )}
                     {isLatest && <span className="version-latest-badge">Latest</span>}
                   </span>
                   {version.prompt !== null && (
@@ -155,20 +186,42 @@ export default function VersionTimeline(props: VersionTimelineProps) {
                   <span className="version-time muted">{formatRelativeTime(version.createdAt)}</span>
                 </span>
               </button>
-              {props.isOwner && !isLatest && (
-                <button
-                  type="button"
-                  className="btn btn-ghost version-restore"
-                  onClick={() => handleRestore(version.versionId)}
-                  disabled={restoringVersionId !== null}
-                >
-                  {isRestoring ? 'Restoring…' : 'Restore'}
-                </button>
+              {!isLatest && (latestVersion !== null || props.isOwner) && (
+                <div className="version-item-actions">
+                  {latestVersion !== null && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost version-action-btn"
+                      onClick={() => setComparingVersion(version)}
+                    >
+                      Compare
+                    </button>
+                  )}
+                  {props.isOwner && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost version-action-btn"
+                      onClick={() => handleRestore(version.versionId)}
+                      disabled={restoringVersionId !== null}
+                    >
+                      {isRestoring ? 'Restoring…' : 'Restore'}
+                    </button>
+                  )}
+                </div>
               )}
             </li>
           );
         })}
       </ol>
+
+      {comparingVersion !== null && latestVersion !== null && (
+        <VersionDiffModal
+          projectId={props.projectId}
+          leftVersion={comparingVersion}
+          rightVersion={latestVersion}
+          onClose={() => setComparingVersion(null)}
+        />
+      )}
     </aside>
   );
 }

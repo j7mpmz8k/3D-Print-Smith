@@ -18,6 +18,8 @@ interface ModelPreviewToolbarProps {
   printability: PrintabilityAnalysis | null;
   activeTool: 'none' | 'laser' | 'edit3d' | 'measure';
   wireframe: boolean;
+  backlit: boolean;
+  sectionActive: boolean;
   showOverhangs: boolean;
   exportReady: boolean;
   exportStl: ArrayBuffer | null;
@@ -25,6 +27,8 @@ interface ModelPreviewToolbarProps {
   onToggleTool: (tool: 'laser' | 'edit3d' | 'measure') => void;
   onResetView: () => void;
   onToggleWireframe: () => void;
+  onToggleBacklit: () => void;
+  onToggleSection: () => void;
   onToggleOverhangs: () => void;
 }
 
@@ -136,6 +140,8 @@ export default function ModelPreviewToolbar(props: ModelPreviewToolbarProps) {
         : `Floating parts (${printability.floatingIslandCount}) — needs supports`;
   }
 
+  const showMeshHealth = printability !== null && printability.totalTriangleCount > 0;
+
   return (
     <>
       <div className="model-preview-toolbar">
@@ -154,6 +160,20 @@ export default function ModelPreviewToolbar(props: ModelPreviewToolbarProps) {
             <div className="model-preview-stats">
               {`${formatCompactStat(printStats.volumeCm3)} cm³ · ~${formatCompactStat(printStats.estimatedWeightGrams)}g PLA · ${printStats.triangleCount.toLocaleString()} tris`}
             </div>
+          ) : null}
+          {showMeshHealth && printability !== null ? (
+            <span
+              className={
+                printability.isWatertight
+                  ? 'model-preview-mesh-badge model-preview-mesh-badge-ok'
+                  : 'model-preview-mesh-badge model-preview-mesh-badge-warn'
+              }
+              role="status"
+            >
+              {printability.isWatertight
+                ? 'Watertight'
+                : `Open edges (${printability.openEdgeCount})`}
+            </span>
           ) : null}
           {exceedsBuildPlate ? (
             <span className="model-preview-plate-warning">Exceeds 220×220 mm plate</span>
@@ -203,6 +223,7 @@ export default function ModelPreviewToolbar(props: ModelPreviewToolbarProps) {
             type="button"
             className={controlClassName(props.activeTool === 'measure')}
             aria-pressed={props.activeTool === 'measure'}
+            title="Measure distance (M)"
             disabled={parsedModel === null}
             onClick={() => props.onToggleTool('measure')}
           >
@@ -210,7 +231,28 @@ export default function ModelPreviewToolbar(props: ModelPreviewToolbarProps) {
           </button>
           <button
             type="button"
+            className={controlClassName(props.sectionActive)}
+            aria-pressed={props.sectionActive}
+            title="Inspect horizontal Z cross-section"
+            disabled={parsedModel === null}
+            onClick={props.onToggleSection}
+          >
+            Section
+          </button>
+          <button
+            type="button"
+            className={controlClassName(props.backlit)}
+            aria-pressed={props.backlit}
+            title="Warm backlit lithophane preview"
+            disabled={parsedModel === null}
+            onClick={props.onToggleBacklit}
+          >
+            Backlit
+          </button>
+          <button
+            type="button"
             className="btn btn-ghost model-preview-control"
+            title="Reset camera view (F)"
             disabled={parsedModel === null}
             onClick={props.onResetView}
           >
@@ -220,6 +262,7 @@ export default function ModelPreviewToolbar(props: ModelPreviewToolbarProps) {
             type="button"
             className={controlClassName(props.wireframe)}
             aria-pressed={props.wireframe}
+            title="Toggle wireframe (W)"
             disabled={parsedModel === null}
             onClick={props.onToggleWireframe}
           >
@@ -244,6 +287,17 @@ export default function ModelPreviewToolbar(props: ModelPreviewToolbarProps) {
               }}
             >
               Download STL
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost model-preview-export-btn"
+              title="Download 3MF package (millimeters)"
+              disabled={exportDisabled}
+              onClick={() => {
+                void handleExport('3mf');
+              }}
+            >
+              {exportingFormat === '3mf' ? '3MF…' : '3MF'}
             </button>
             <button
               type="button"

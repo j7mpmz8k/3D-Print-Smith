@@ -35,6 +35,10 @@
   letter-spacing: 0.03em;
 }
 
+.edit3d-unit {
+  font-size: 0.76rem;
+}
+
 .edit3d-btn {
   padding: 0.26rem 0.55rem;
   font-size: 0.79rem;
@@ -52,20 +56,60 @@
   color: var(--danger);
 }
 
-.edit3d-scale-input {
-  width: 4.1rem;
+.edit3d-scale-input,
+.edit3d-mm-input,
+.edit3d-stamp-input {
   padding: 0.24rem 0.4rem;
   background: var(--surface);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   font-family: var(--font-mono);
   font-size: 0.8rem;
+  color: var(--text);
 }
 
-.edit3d-scale-input:focus {
+.edit3d-scale-input {
+  width: 4.1rem;
+}
+
+.edit3d-mm-input {
+  width: 4.3rem;
+}
+
+.edit3d-stamp-input {
+  width: 11rem;
+  font-family: var(--font-sans);
+}
+
+.edit3d-scale-input:focus,
+.edit3d-mm-input:focus,
+.edit3d-stamp-input:focus {
   outline: none;
   border-color: var(--accent);
   box-shadow: 0 0 0 2px var(--accent-ring);
+}
+
+.edit3d-inline-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.edit3d-check-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.78rem;
+  color: var(--text);
+  cursor: pointer;
+  user-select: none;
+}
+
+.edit3d-checkbox {
+  width: 0.92rem;
+  height: 0.92rem;
+  accent-color: var(--accent);
+  cursor: pointer;
 }
 
 .edit3d-island-badge {

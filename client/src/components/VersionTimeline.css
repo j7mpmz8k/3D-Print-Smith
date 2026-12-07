@@ -109,6 +109,18 @@
   font-weight: 600;
 }
 
+.version-branch-badge {
+  display: inline-block;
+  padding: 0.06rem 0.45rem;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  font-weight: 600;
+}
+
 .version-latest-badge {
   display: inline-block;
   padding: 0.08rem 0.5rem;
@@ -132,9 +144,14 @@
   font-size: 0.78rem;
 }
 
-.version-restore {
-  width: calc(100% - 1rem);
-  margin: 0 0.5rem 0.6rem;
-  padding: 0.3rem 0.8rem;
-  font-size: 0.82rem;
+.version-item-actions {
+  display: flex;
+  gap: 0.4rem;
+  padding: 0 0.55rem 0.6rem;
+}
+
+.version-action-btn {
+  flex: 1;
+  padding: 0.3rem 0.65rem;
+  font-size: 0.8rem;
 }

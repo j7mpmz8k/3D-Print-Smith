@@ -27,16 +27,23 @@ const SNAPSHOT_JPEG_QUALITY = 0.85;
 const SNAPSHOT_FALLBACK_QUALITY = 0.65;
 const MAX_SNAPSHOT_DATA_URL_LENGTH = 680000;
 const MAX_CLICK_ORBIT_DELTA = 4;
+const MIN_FACE_NORMAL_LEN_SQ = 1e-12;
 const NOOP_RAYCAST = (): void => {
   // Visual overlays (hover highlight, cutting plane) must never intercept
   // pointer hover/click raycasts meant for the model mesh underneath.
 };
 
+export type CameraPreset = 'iso' | 'top' | 'front' | 'side';
+
 interface PreviewSceneProps {
   model: ParsedModel | null;
   wireframe: boolean;
+  backlit: boolean;
+  sectionActive: boolean;
+  sectionZMm: number;
   showOverhangs: boolean;
   printability: PrintabilityAnalysis | null;
+  cameraPreset: CameraPreset;
   resetViewTick: number;
   orbitEnabled: boolean;
   planeCutVisible: boolean;
@@ -46,6 +53,10 @@ interface PreviewSceneProps {
   hoveredIslandId: number | null;
   onHoverIsland: (islandId: number | null) => void;
   onSelectDeleteIsland: (islandId: number) => void;
+  layFlatActive: boolean;
+  onPickLayFlatFace: (faceNormal: { x: number; y: number; z: number }) => void;
+  drillHoleActive: boolean;
+  onPickDrillHolePoint: (rawHitPoint: LaserHit3d) => void;
   measureActive: boolean;
   measurePointA: MeasurePoint3d | null;
   measurePointB: MeasurePoint3d | null;
@@ -69,10 +80,13 @@ export default function PreviewScene(props: PreviewSceneProps) {
   const gl = useThree().gl;
   const scene = useThree().scene;
   const model = props.model;
+  const cameraPreset = props.cameraPreset;
   const resetViewTick = props.resetViewTick;
   const captureVersionId = props.captureVersionId;
   const modelRef = useRef(model);
   modelRef.current = model;
+  const backlitRef = useRef(props.backlit);
+  backlitRef.current = props.backlit;
   const orbitEnabledRef = useRef(props.orbitEnabled);
   orbitEnabledRef.current = props.orbitEnabled;
   const onCameraInteractRef = useRef(props.onCameraInteract);
@@ -81,6 +95,24 @@ export default function PreviewScene(props: PreviewSceneProps) {
   thumbnailCallbackRef.current = props.onThumbnailCaptured;
   const capturedModelRef = useRef<ParsedModel | null>(null);
   const capturedVersionIdRef = useRef<number | null>(null);
+
+  const sectionPlane = useMemo(
+    () => new THREE.Plane(new THREE.Vector3(0, -1, 0), 0),
+    [],
+  );
+  sectionPlane.constant = props.sectionZMm;
+
+  const clippingPlanes = useMemo(
+    () => (props.sectionActive ? [sectionPlane] : []),
+    [props.sectionActive, sectionPlane],
+  );
+
+  useEffect(() => {
+    gl.localClippingEnabled = props.sectionActive;
+    return () => {
+      gl.localClippingEnabled = false;
+    };
+  }, [gl, props.sectionActive]);
 
   useEffect(() => {
     const bridgeRef = props.sceneBridgeRef;
@@ -106,7 +138,7 @@ export default function PreviewScene(props: PreviewSceneProps) {
           if (context === null) {
             return null;
           }
-          context.fillStyle = '#f4f1ea';
+          context.fillStyle = backlitRef.current ? '#1a1816' : '#f4f1ea';
           context.fillRect(0, 0, outWidth, outHeight);
           context.drawImage(source, 0, 0, outWidth, outHeight);
           if (laserCanvas !== null && laserCanvas.width > 0 && laserCanvas.height > 0) {
@@ -158,7 +190,20 @@ export default function PreviewScene(props: PreviewSceneProps) {
     const distance = maxDim * 1.65;
     const targetY = z / 2;
 
-    camera.position.set(distance * 0.8, targetY + distance * 0.6, distance * 0.85);
+    switch (cameraPreset) {
+      case 'top':
+        camera.position.set(0, targetY + distance * 1.35, 0.01);
+        break;
+      case 'front':
+        camera.position.set(0, targetY, distance * 1.25);
+        break;
+      case 'side':
+        camera.position.set(distance * 1.25, targetY, 0);
+        break;
+      case 'iso':
+        camera.position.set(distance * 0.8, targetY + distance * 0.6, distance * 0.85);
+        break;
+    }
     camera.lookAt(0, targetY, 0);
     camera.updateProjectionMatrix();
 
@@ -167,7 +212,7 @@ export default function PreviewScene(props: PreviewSceneProps) {
       controls.target.set(0, targetY, 0);
       controls.update();
     }
-  }, [model, camera, resetViewTick]);
+  }, [model, camera, cameraPreset, resetViewTick]);
 
   useEffect(() => {
     if (model === null || captureVersionId === null) {
@@ -374,6 +419,35 @@ export default function PreviewScene(props: PreviewSceneProps) {
       }
       return;
     }
+    if (props.layFlatActive) {
+      event.stopPropagation();
+      if (event.face !== null && event.face !== undefined) {
+        const normal = event.face.normal.clone();
+        if (normal.lengthSq() > MIN_FACE_NORMAL_LEN_SQ) {
+          normal.normalize();
+          props.onPickLayFlatFace({
+            x: normal.x,
+            y: normal.y,
+            z: normal.z,
+          });
+        }
+      }
+      return;
+    }
+    if (props.drillHoleActive) {
+      event.stopPropagation();
+      const mesh = meshRef.current;
+      if (mesh !== null && model !== null) {
+        mesh.updateMatrixWorld();
+        const localPoint = mesh.worldToLocal(event.point.clone());
+        props.onPickDrillHolePoint({
+          x: localPoint.x + model.rawCenterX,
+          y: localPoint.y + model.rawCenterY,
+          z: localPoint.z + model.rawMinZ,
+        });
+      }
+      return;
+    }
     if (!props.deleteObjectActive) {
       return;
     }
@@ -394,22 +468,41 @@ export default function PreviewScene(props: PreviewSceneProps) {
     model === null ? 100 : Math.max(model.dimensions.x, model.dimensions.y, 40) * 1.4;
   const measurePinRadius =
     model === null ? 0.6 : Math.max(0.4, model.maxExtent * 0.014);
+  const rearLightY = model === null ? 30 : Math.max(10, model.dimensions.z * 0.5);
+  const rearLightZ = model === null ? -60 : -Math.max(model.maxExtent * 0.9, 35);
+  const meshMaterialKey = `${props.backlit ? 'backlit' : 'std'}-${props.sectionActive ? 'clip' : 'full'}`;
+  const overhangMaterialKey = props.sectionActive ? 'ov-clip' : 'ov-full';
 
   return (
     <>
-      <color attach="background" args={['#f4f1ea']} />
-      <ambientLight intensity={0.65} />
-      <directionalLight position={[120, 180, 140]} intensity={1.05} />
-      <directionalLight position={[-100, 80, -120]} intensity={0.45} />
+      <color attach="background" args={[props.backlit ? '#1a1816' : '#f4f1ea']} />
+      <ambientLight intensity={props.backlit ? 0.35 : 0.65} />
+      <directionalLight
+        position={[120, 180, 140]}
+        intensity={props.backlit ? 0.45 : 1.05}
+      />
+      <directionalLight
+        position={[-100, 80, -120]}
+        intensity={props.backlit ? 0.25 : 0.45}
+      />
+      {props.backlit ? (
+        <pointLight
+          position={[0, rearLightY, rearLightZ]}
+          color="#fde68a"
+          intensity={1.6}
+          distance={0}
+          decay={0}
+        />
+      ) : null}
       <Grid
         args={[220, 220]}
         position={[0, 0, 0]}
         cellSize={10}
         cellThickness={0.6}
-        cellColor="#c9bda6"
+        cellColor={props.backlit ? '#3b342c' : '#c9bda6'}
         sectionSize={50}
         sectionThickness={1.1}
-        sectionColor="#8f3f06"
+        sectionColor={props.backlit ? '#7c4a1d' : '#8f3f06'}
         fadeDistance={420}
         fadeStrength={1}
       />
@@ -423,10 +516,15 @@ export default function PreviewScene(props: PreviewSceneProps) {
           onClick={handleMeshClick}
         >
           <meshStandardMaterial
-            color="#c86414"
-            roughness={0.45}
-            metalness={0.08}
+            key={meshMaterialKey}
+            color={props.backlit ? '#fef3c7' : '#c86414'}
+            emissive={props.backlit ? '#f59e0b' : '#000000'}
+            emissiveIntensity={props.backlit ? 0.45 : 0}
+            roughness={props.backlit ? 0.38 : 0.45}
+            metalness={props.backlit ? 0.02 : 0.08}
             wireframe={props.wireframe}
+            clippingPlanes={clippingPlanes}
+            side={props.sectionActive ? THREE.DoubleSide : THREE.FrontSide}
           />
         </mesh>
       ) : null}
@@ -439,12 +537,14 @@ export default function PreviewScene(props: PreviewSceneProps) {
             raycast={NOOP_RAYCAST}
           >
             <meshStandardMaterial
+              key={overhangMaterialKey}
               color="#f97316"
               emissive="#c2410c"
               emissiveIntensity={0.25}
               roughness={0.45}
               metalness={0.05}
               side={THREE.DoubleSide}
+              clippingPlanes={clippingPlanes}
               polygonOffset
               polygonOffsetFactor={-1}
               polygonOffsetUnits={-2}

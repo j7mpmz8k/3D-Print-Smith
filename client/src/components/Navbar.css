@@ -61,6 +61,17 @@
   background: var(--accent-soft);
 }
 
+.navbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+}
+
+.navbar-theme-toggle {
+  padding: 0.38rem 0.75rem;
+  font-size: 0.88rem;
+}
+
 .navbar-user {
   display: flex;
   align-items: center;
@@ -78,7 +89,7 @@
     padding: 0.6rem 1rem;
   }
 
-  .navbar-user {
+  .navbar-actions {
     margin-left: auto;
   }
 

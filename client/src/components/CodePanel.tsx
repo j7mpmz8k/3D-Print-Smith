@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import CodeMirror from '@uiw/react-codemirror';
 import { getApiErrorMessage } from '../api/httpClient';
-import { extractScadParameters, updateScadParameter } from '../lib/scadParams';
+import { extractCustomizerParams, updateCustomizerParam } from '../lib/scadParams';
 import CustomizeBar from './CustomizeBar';
 import ErrorBanner from './ErrorBanner';
 import './CodePanel.css';
 
 interface CodePanelProps {
   code: string;
+  committedCode: string;
   resetKey: number;
   readOnly: boolean;
   saveDisabled: boolean;
@@ -25,6 +26,7 @@ export default function CodePanel(props: CodePanelProps) {
   const [copyError, setCopyError] = useState('');
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
+  const saveActionRef = useRef<() => void>(() => {});
 
   function clearCopyTimer(): void {
     if (copyTimerRef.current !== null) {
@@ -89,18 +91,51 @@ export default function CodePanel(props: CodePanelProps) {
     }
   }
 
-  const params = useMemo(() => extractScadParameters(props.code), [props.code]);
+  saveActionRef.current = () => {
+    void handleSave();
+  };
 
-  function handleParamChange(name: string, nextValue: number): void {
-    if (props.readOnly || !Number.isFinite(nextValue)) {
+  useEffect(() => {
+    if (props.readOnly) {
       return;
     }
-    const nextCode = updateScadParameter(props.code, name, nextValue);
+    function handleKeyDown(event: KeyboardEvent): void {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+        event.preventDefault();
+        saveActionRef.current();
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [props.readOnly]);
+
+  const params = useMemo(() => extractCustomizerParams(props.code), [props.code]);
+
+  function handleParamChange(name: string, nextValue: number | string | boolean): void {
+    if (typeof nextValue === 'number' && !Number.isFinite(nextValue)) {
+      return;
+    }
+    let nextCode: string;
+    try {
+      nextCode = updateCustomizerParam(props.code, name, nextValue);
+    } catch {
+      return;
+    }
     if (nextCode === props.code) {
       return;
     }
     props.onChange(nextCode);
     props.onSliderPreview(nextCode);
+  }
+
+  function handleResetParams(): void {
+    if (props.code === props.committedCode) {
+      return;
+    }
+    props.onChange(props.committedCode);
+    props.onSliderPreview(props.committedCode);
   }
 
   return (
@@ -139,7 +174,9 @@ export default function CodePanel(props: CodePanelProps) {
           params={params}
           resetKey={props.resetKey}
           readOnly={props.readOnly}
+          canReset={props.code !== props.committedCode}
           onParamChange={handleParamChange}
+          onReset={handleResetParams}
         />
       )}
       <div className="code-panel-editor">

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { PointerEvent as ReactPointerEvent } from 'react';
+import type { ChangeEvent, PointerEvent as ReactPointerEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { Canvas } from '@react-three/fiber';
 import type { AiLaserHighlight, LaserColor } from '../api/aiApi';
@@ -12,17 +12,25 @@ import { aggregateLaserHighlights, drawLaserCanvas, parseAndCenterStl } from '..
 import type { LaserHit3d, LaserPoint2d, LaserStroke, ParsedModel } from '../lib/laserUtils';
 import { analyzeMeshIslands, exportGeometryWithoutIsland } from '../lib/meshIslands';
 import { analyzePrintability, type MeasurePoint3d } from '../lib/printabilityCheck';
-import type { PlaneCutKeep } from '../lib/scadTransforms';
-import Edit3dToolbar from './Edit3dToolbar';
+import {
+  applyScadDrillHole,
+  applyScadLayFlat,
+  type PlaneCutKeep,
+} from '../lib/scadTransforms';
+import Edit3dToolbar, { type Edit3dSubtool } from './Edit3dToolbar';
 import ErrorBanner from './ErrorBanner';
 import LaserControls from './LaserControls';
 import MeasureControls from './MeasureControls';
 import ModelPreviewToolbar from './ModelPreviewToolbar';
-import PreviewScene, { type SceneBridge } from './PreviewScene';
+import PreviewScene, { type CameraPreset, type SceneBridge } from './PreviewScene';
 import './ModelPreview.css';
 
 type PreviewTool = 'none' | 'laser' | 'edit3d' | 'measure';
-type Edit3dSubtool = 'none' | 'planeCut' | 'deleteObject';
+
+interface CameraPresetButton {
+  preset: CameraPreset;
+  label: string;
+}
 
 interface ModelPreviewProps {
   projectId: number;
@@ -77,7 +85,14 @@ interface MeasurePoints {
 
 const RENDER_OVERLAY_DELAY_MS = 150;
 const MIN_STROKE_STEP_NORM = 0.002;
+const DEFAULT_DRILL_DIAMETER_MM = 3.2;
 const EMPTY_MEASURE_POINTS: MeasurePoints = { pointA: null, pointB: null };
+const CAMERA_PRESET_BUTTONS: CameraPresetButton[] = [
+  { preset: 'top', label: 'Top' },
+  { preset: 'front', label: 'Front' },
+  { preset: 'side', label: 'Side' },
+  { preset: 'iso', label: 'Iso' },
+];
 
 function isAbortError(caught: unknown): boolean {
   if (caught instanceof DOMException) {
@@ -105,13 +120,31 @@ function confirmUnsavedDiscard(hasUnsavedCode: boolean): boolean {
   );
 }
 
+function isEditableShortcutTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) {
+    return false;
+  }
+  const tagName = target.tagName;
+  if (tagName === 'INPUT' || tagName === 'TEXTAREA' || tagName === 'SELECT') {
+    return true;
+  }
+  if (target.isContentEditable) {
+    return true;
+  }
+  return target.closest('.cm-content') !== null;
+}
+
 export default function ModelPreview(props: ModelPreviewProps) {
   const renderState = useOpenScad(props.scadCode);
   const [successfulRender, setSuccessfulRender] = useState<SuccessfulRender | null>(null);
   const [activeTool, setActiveTool] = useState<PreviewTool>('none');
   const [wireframe, setWireframe] = useState(false);
+  const [backlit, setBacklit] = useState(false);
+  const [sectionActive, setSectionActive] = useState(false);
+  const [sectionZMm, setSectionZMm] = useState(1);
   const [showOverhangs, setShowOverhangs] = useState(false);
   const [measurePoints, setMeasurePoints] = useState<MeasurePoints>(EMPTY_MEASURE_POINTS);
+  const [cameraPreset, setCameraPreset] = useState<CameraPreset>('iso');
   const [resetViewTick, setResetViewTick] = useState(0);
   const [showRenderingOverlay, setShowRenderingOverlay] = useState(false);
   const [fixing, setFixing] = useState(false);
@@ -124,6 +157,7 @@ export default function ModelPreview(props: ModelPreviewProps) {
   const [edit3dSubtool, setEdit3dSubtool] = useState<Edit3dSubtool>('none');
   const [planeCutKeep, setPlaneCutKeep] = useState<PlaneCutKeep>('below');
   const [planeCutZMm, setPlaneCutZMm] = useState(1);
+  const [drillDiameterMm, setDrillDiameterMm] = useState(DEFAULT_DRILL_DIAMETER_MM);
   const [hoveredIslandId, setHoveredIslandId] = useState<number | null>(null);
   const [editBusy, setEditBusy] = useState(false);
   const [editError, setEditError] = useState('');
@@ -142,12 +176,27 @@ export default function ModelPreview(props: ModelPreviewProps) {
   const drawingPointerIdRef = useRef<number | null>(null);
   const onLaserHighlightsChangeRef = useRef(props.onLaserHighlightsChange);
   onLaserHighlightsChangeRef.current = props.onLaserHighlightsChange;
+  const shortcutHandlersRef = useRef<{
+    hasModel: boolean;
+    onResetView: () => void;
+    onToggleWireframe: () => void;
+    onToggleMeasure: () => void;
+    onEscape: () => void;
+  }>({
+    hasModel: false,
+    onResetView: () => {},
+    onToggleWireframe: () => {},
+    onToggleMeasure: () => {},
+    onEscape: () => {},
+  });
 
   const laserActive = activeTool === 'laser';
   const edit3dOpen = activeTool === 'edit3d';
   const measureActive = activeTool === 'measure';
   const planeCutOpen = edit3dSubtool === 'planeCut';
   const deleteObjectActive = edit3dSubtool === 'deleteObject';
+  const layFlatActive = edit3dSubtool === 'layFlat';
+  const drillHoleActive = edit3dSubtool === 'drillHole';
 
   function resetEdit3dSubtools(): void {
     setEdit3dSubtool('none');
@@ -178,6 +227,9 @@ export default function ModelPreview(props: ModelPreviewProps) {
     resetEdit3dSubtools();
     setEditError('');
     setShowOverhangs(false);
+    setBacklit(false);
+    setSectionActive(false);
+    setCameraPreset('iso');
     setMeasurePoints(EMPTY_MEASURE_POINTS);
   }, [props.projectId]);
 
@@ -245,6 +297,8 @@ export default function ModelPreview(props: ModelPreviewProps) {
     setMeasurePoints(EMPTY_MEASURE_POINTS);
     if (parsedModel === null) {
       setPlaneCutZMm(1);
+      setSectionZMm(1);
+      setSectionActive(false);
       setShowOverhangs(false);
       setActiveTool('none');
       resetEdit3dSubtools();
@@ -252,6 +306,7 @@ export default function ModelPreview(props: ModelPreviewProps) {
     }
     const midZ = Number((parsedModel.dimensions.z / 2).toFixed(1));
     setPlaneCutZMm(Math.max(0.5, midZ));
+    setSectionZMm(Math.max(0.5, midZ));
   }, [parsedModel]);
 
   useEffect(() => {
@@ -433,10 +488,11 @@ export default function ModelPreview(props: ModelPreviewProps) {
     });
   }
 
-  function toggleEdit3dSubtool(subtool: 'planeCut' | 'deleteObject'): void {
+  function toggleEdit3dSubtool(subtool: Exclude<Edit3dSubtool, 'none'>): void {
     if (subtool === 'deleteObject' && islandCount <= 1) {
       return;
     }
+    setEditError('');
     setHoveredIslandId(null);
     setEdit3dSubtool((current) => (current === subtool ? 'none' : subtool));
   }
@@ -450,13 +506,93 @@ export default function ModelPreview(props: ModelPreviewProps) {
     });
   }
 
-  function handleResetView(): void {
+  function handleCameraSnap(preset: CameraPreset): void {
     if (parsedModel === null) {
       return;
     }
     clearLaserStrokesIfPresent();
+    setCameraPreset(preset);
     setResetViewTick((current) => current + 1);
   }
+
+  function handleResetView(): void {
+    handleCameraSnap('iso');
+  }
+
+  function handleSectionSliderChange(event: ChangeEvent<HTMLInputElement>): void {
+    const parsed = Number(event.target.value);
+    if (Number.isFinite(parsed)) {
+      setSectionZMm(parsed);
+    }
+  }
+
+  function handleExitTools(): void {
+    setActiveTool('none');
+    resetEdit3dSubtools();
+    setMeasurePoints(EMPTY_MEASURE_POINTS);
+    setSectionActive(false);
+  }
+
+  shortcutHandlersRef.current = {
+    hasModel: parsedModel !== null,
+    onResetView: handleResetView,
+    onToggleWireframe: () => {
+      if (parsedModel !== null) {
+        setWireframe((current) => !current);
+      }
+    },
+    onToggleMeasure: () => {
+      toggleTool('measure');
+    },
+    onEscape: handleExitTools,
+  };
+
+  useEffect(() => {
+    function handleKeyDown(event: KeyboardEvent): void {
+      if (event.ctrlKey || event.metaKey || event.altKey) {
+        return;
+      }
+      if (isEditableShortcutTarget(event.target)) {
+        return;
+      }
+      if (document.querySelector('[role="dialog"]') !== null) {
+        return;
+      }
+      const handlers = shortcutHandlersRef.current;
+      switch (event.key) {
+        case 'f':
+        case 'F':
+          if (handlers.hasModel) {
+            event.preventDefault();
+            handlers.onResetView();
+          }
+          break;
+        case 'w':
+        case 'W':
+          if (handlers.hasModel) {
+            event.preventDefault();
+            handlers.onToggleWireframe();
+          }
+          break;
+        case 'm':
+        case 'M':
+          if (handlers.hasModel) {
+            event.preventDefault();
+            handlers.onToggleMeasure();
+          }
+          break;
+        case 'Escape':
+          handlers.onEscape();
+          break;
+        default:
+          break;
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, []);
 
   async function runEdit3dAction(work: (targetProjectId: number) => Promise<void>): Promise<void> {
     const targetProjectId = props.projectId;
@@ -485,6 +621,43 @@ export default function ModelPreview(props: ModelPreviewProps) {
         resetEdit3dSubtools();
       }
     });
+  }
+
+  function handlePickLayFlatFace(faceNormal: { x: number; y: number; z: number }): void {
+    if (editBusy || !props.editingEnabled || parsedModel === null) {
+      return;
+    }
+    setEditError('');
+    let nextCode: string;
+    try {
+      nextCode = applyScadLayFlat(props.committedScadCode, faceNormal);
+    } catch (caught) {
+      setEditError(caught instanceof Error ? caught.message : 'Unable to lay face flat.');
+      return;
+    }
+    if (nextCode === props.committedScadCode) {
+      setEditError('Selected face is already flat on the build plate.');
+      return;
+    }
+    void handleApplyScadTransform(nextCode, 'Laid selected face flat on bed');
+  }
+
+  function handlePickDrillHolePoint(rawHitPoint: LaserHit3d): void {
+    if (editBusy || !props.editingEnabled || parsedModel === null) {
+      return;
+    }
+    setEditError('');
+    let nextCode: string;
+    try {
+      nextCode = applyScadDrillHole(props.committedScadCode, rawHitPoint, drillDiameterMm, {
+        minZ: parsedModel.rawMinZ,
+        maxZ: parsedModel.rawMaxZ,
+      });
+    } catch (caught) {
+      setEditError(caught instanceof Error ? caught.message : 'Unable to drill hole.');
+      return;
+    }
+    void handleApplyScadTransform(nextCode, `Drilled ${drillDiameterMm} mm hole`);
   }
 
   async function handleDeleteIsland(islandId: number): Promise<void> {
@@ -572,6 +745,14 @@ export default function ModelPreview(props: ModelPreviewProps) {
 
   const planeCutVisible =
     edit3dOpen && planeCutOpen && parsedModel !== null && parsedModel.dimensions.z >= 1;
+  const pickCursorActive =
+    measureActive || (edit3dOpen && (layFlatActive || drillHoleActive));
+
+  const sectionHeightZ = parsedModel === null ? 1 : parsedModel.dimensions.z;
+  const minSectionZ = sectionHeightZ >= 0.5 ? 0.5 : 0.1;
+  const maxSectionZ = Math.max(minSectionZ, Number(sectionHeightZ.toFixed(1)));
+  const sectionStep = sectionHeightZ < 10 ? 0.1 : 0.5;
+  const clampedSectionZ = Math.min(maxSectionZ, Math.max(minSectionZ, sectionZMm));
 
   return (
     <section className="model-preview" aria-label="3D model preview">
@@ -585,6 +766,8 @@ export default function ModelPreview(props: ModelPreviewProps) {
         printability={printability}
         activeTool={activeTool}
         wireframe={wireframe}
+        backlit={backlit}
+        sectionActive={sectionActive}
         showOverhangs={showOverhangs}
         exportReady={exportReady}
         exportStl={successfulRender === null ? null : successfulRender.stl}
@@ -594,6 +777,16 @@ export default function ModelPreview(props: ModelPreviewProps) {
         onToggleWireframe={() => {
           if (parsedModel !== null) {
             setWireframe((current) => !current);
+          }
+        }}
+        onToggleBacklit={() => {
+          if (parsedModel !== null) {
+            setBacklit((current) => !current);
+          }
+        }}
+        onToggleSection={() => {
+          if (parsedModel !== null) {
+            setSectionActive((current) => !current);
           }
         }}
         onToggleOverhangs={() => {
@@ -617,23 +810,25 @@ export default function ModelPreview(props: ModelPreviewProps) {
       {edit3dOpen && props.isOwner && parsedModel !== null ? (
         <Edit3dToolbar
           currentCode={props.committedScadCode}
-          modelHeightZ={parsedModel.dimensions.z}
+          modelDimensions={parsedModel.dimensions}
+          rawCenterX={parsedModel.rawCenterX}
+          rawCenterY={parsedModel.rawCenterY}
           rawMinZ={parsedModel.rawMinZ}
           rawMaxZ={parsedModel.rawMaxZ}
           maxExtent={parsedModel.maxExtent}
           islandCount={islandCount}
           editingEnabled={props.editingEnabled}
           busy={editBusy}
-          planeCutOpen={planeCutOpen}
+          activeSubtool={edit3dSubtool}
           planeCutKeep={planeCutKeep}
           planeCutZMm={planeCutZMm}
-          deleteObjectActive={deleteObjectActive}
+          drillDiameterMm={drillDiameterMm}
           actionError={editError}
           onApplyScadTransform={handleApplyScadTransform}
-          onTogglePlaneCut={() => toggleEdit3dSubtool('planeCut')}
+          onToggleSubtool={toggleEdit3dSubtool}
           onPlaneCutKeepChange={setPlaneCutKeep}
           onPlaneCutZChange={setPlaneCutZMm}
-          onToggleDeleteObject={() => toggleEdit3dSubtool('deleteObject')}
+          onDrillDiameterChange={setDrillDiameterMm}
         />
       ) : null}
 
@@ -645,10 +840,37 @@ export default function ModelPreview(props: ModelPreviewProps) {
         />
       ) : null}
 
+      {sectionActive && parsedModel !== null ? (
+        <div className="model-preview-section-bar" role="region" aria-label="Cross-section slicer">
+          <label className="model-preview-section-slider-wrap">
+            <span className="model-preview-section-label">Section Z</span>
+            <input
+              type="range"
+              className="model-preview-section-slider"
+              min={minSectionZ}
+              max={maxSectionZ}
+              step={sectionStep}
+              value={clampedSectionZ}
+              onChange={handleSectionSliderChange}
+            />
+            <span className="model-preview-section-readout">
+              {`${clampedSectionZ.toFixed(1)} / ${sectionHeightZ.toFixed(1)} mm`}
+            </span>
+          </label>
+          <button
+            type="button"
+            className="btn btn-ghost model-preview-section-close"
+            onClick={() => setSectionActive(false)}
+          >
+            Close
+          </button>
+        </div>
+      ) : null}
+
       <div
         ref={viewportRef}
         className={
-          measureActive
+          pickCursorActive
             ? 'model-preview-viewport model-preview-viewport-measure'
             : 'model-preview-viewport'
         }
@@ -661,8 +883,12 @@ export default function ModelPreview(props: ModelPreviewProps) {
             <PreviewScene
               model={parsedModel}
               wireframe={wireframe}
+              backlit={backlit}
+              sectionActive={sectionActive}
+              sectionZMm={clampedSectionZ}
               showOverhangs={showOverhangs}
               printability={printability}
+              cameraPreset={cameraPreset}
               resetViewTick={resetViewTick}
               orbitEnabled={!laserActive}
               planeCutVisible={planeCutVisible}
@@ -674,6 +900,10 @@ export default function ModelPreview(props: ModelPreviewProps) {
               onSelectDeleteIsland={(islandId) => {
                 void handleDeleteIsland(islandId);
               }}
+              layFlatActive={edit3dOpen && layFlatActive}
+              onPickLayFlatFace={handlePickLayFlatFace}
+              drillHoleActive={edit3dOpen && drillHoleActive}
+              onPickDrillHolePoint={handlePickDrillHolePoint}
               measureActive={measureActive}
               measurePointA={measurePoints.pointA}
               measurePointB={measurePoints.pointB}
@@ -699,10 +929,36 @@ export default function ModelPreview(props: ModelPreviewProps) {
           onPointerCancel={finishLaserStroke}
         />
 
+        {parsedModel !== null ? (
+          <div className="model-preview-camera-strip" role="group" aria-label="Camera snap views">
+            {CAMERA_PRESET_BUTTONS.map((btn) => (
+              <button
+                key={btn.preset}
+                type="button"
+                className={
+                  cameraPreset === btn.preset
+                    ? 'btn btn-ghost model-preview-camera-btn model-preview-camera-btn-active'
+                    : 'btn btn-ghost model-preview-camera-btn'
+                }
+                onClick={() => handleCameraSnap(btn.preset)}
+              >
+                {btn.label}
+              </button>
+            ))}
+          </div>
+        ) : null}
+
         {showRenderingOverlay ? (
           <div className="model-preview-overlay" role="status" aria-live="polite">
             <span className="model-preview-spinner" aria-hidden="true" />
-            <span>Rendering…</span>
+            <span>{`Compiling… ${(renderState.elapsedMs / 1000).toFixed(1)}s`}</span>
+            <button
+              type="button"
+              className="btn btn-ghost model-preview-cancel-btn"
+              onClick={renderState.cancelRender}
+            >
+              Cancel
+            </button>
           </div>
         ) : null}
 

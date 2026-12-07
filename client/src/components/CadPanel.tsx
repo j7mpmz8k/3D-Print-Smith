@@ -23,6 +23,8 @@ interface CadPanelProps {
   isOwner: boolean;
   editingEnabled: boolean;
   hasUnsavedCode: boolean;
+  droppedCadFile: File | null;
+  onDroppedCadConsumed: () => void;
   onUploadCadAsset: (
     file: Blob,
     filename: string,
@@ -158,6 +160,21 @@ export default function CadPanel(props: CadPanelProps) {
     setStagedFileFormat(detectedFormat);
     void runConversion(file, DEFAULT_TRANSFORM, true);
   }
+
+  const onDroppedCadConsumed = props.onDroppedCadConsumed;
+  const stageSelectedFileRef = useRef(stageSelectedFile);
+  stageSelectedFileRef.current = stageSelectedFile;
+
+  useEffect(() => {
+    if (props.droppedCadFile === null) {
+      return;
+    }
+    const file = props.droppedCadFile;
+    onDroppedCadConsumed();
+    if (props.isOwner) {
+      stageSelectedFileRef.current(file);
+    }
+  }, [props.droppedCadFile, props.isOwner, onDroppedCadConsumed]);
 
   function handleBrowseClick(): void {
     const input = fileInputRef.current;

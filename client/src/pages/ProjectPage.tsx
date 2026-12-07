@@ -53,7 +53,9 @@ export default function ProjectPage() {
   const downloadName = buildDownloadFileName(project.title, previewVersion === null ? 0 : previewVersion.versionNumber);
 
   return (
-    <main className="page project-page">
+    <main className="page project-page" onDragEnter={bridge.handleDragEnter} onDragOver={bridge.handleDragOver}
+      onDragLeave={bridge.handleDragLeave} onDrop={bridge.handleDrop}>
+      {bridge.dragActive && <div className="project-drop-overlay" role="status"><div className="project-drop-overlay-card">Drop CAD or image file to add to project</div></div>}
       <ProjectHeader project={project} onUpdate={workspace.updateProject}
         selectedVersionId={workspace.selectedVersionId === null ? project.latestVersion.versionId : workspace.selectedVersionId} />
       {workspace.error.length > 0 && <ErrorBanner message={workspace.error} />}
@@ -61,7 +63,8 @@ export default function ProjectPage() {
         <AssetsPanel projectId={project.projectId} isOwner={project.isOwner} editingEnabled={editingEnabled}
           hasUnsavedCode={bridge.hasUnsavedCode} currentVersion={project.latestVersion} onSaveVersion={workspace.saveVersion}
           images={images.images} imagesLoading={images.loading} imagesError={images.error} onUploadImage={images.uploadImage}
-          cadAssets={cadAssets.cadAssets} cadLoading={cadAssets.loading} cadError={cadAssets.error} onUploadCadAsset={cadAssets.uploadCadAsset} />
+          cadAssets={cadAssets.cadAssets} cadLoading={cadAssets.loading} cadError={cadAssets.error} onUploadCadAsset={cadAssets.uploadCadAsset}
+          droppedFile={bridge.droppedFile} onDroppedFileConsumed={bridge.clearDroppedFile} />
         <section className="preview-pane card" aria-label="3D preview">
           <ModelPreview projectId={project.projectId} scadCode={bridge.previewCode} committedScadCode={bridge.committedCode}
             downloadFileName={downloadName} isOwner={project.isOwner} editingEnabled={editingEnabled} hasUnsavedCode={bridge.hasUnsavedCode}
@@ -79,15 +82,15 @@ export default function ProjectPage() {
               laserHighlights={bridge.laserHighlights} hasLaserStrokes={bridge.hasLaserStrokes} onClearLaserMarks={bridge.clearLaserMarks}
               captureViewportSnapshot={bridge.captureViewportSnapshot} onGenerate={bridge.handleGenerateAi} />
           )}
-          <VersionTimeline versions={workspace.versions} selectedVersionId={workspace.selectedVersionId}
+          <VersionTimeline projectId={project.projectId} versions={workspace.versions} selectedVersionId={workspace.selectedVersionId}
             latestVersionId={project.latestVersion.versionId} isOwner={project.isOwner && !workspace.aiGenerating}
             onSelect={workspace.selectVersion} onRestore={workspace.restoreVersion} />
         </div>
       </div>
       {workspace.selectedVersion !== null && (
-        <CodePanel code={bridge.draftCode} resetKey={workspace.selectedVersion.versionId} readOnly={!editingEnabled}
-          saveDisabled={saveDisabled} onChange={bridge.setDraftCode} onSliderPreview={bridge.scheduleSliderPreview}
-          onSave={workspace.saveManualVersion} />
+        <CodePanel code={bridge.draftCode} committedCode={bridge.committedCode} resetKey={workspace.selectedVersion.versionId}
+          readOnly={!editingEnabled} saveDisabled={saveDisabled} onChange={bridge.setDraftCode}
+          onSliderPreview={bridge.scheduleSliderPreview} onSave={workspace.saveManualVersion} />
       )}
       {workspace.selectedVersion === null && workspace.error.length === 0 && <p className="muted project-code-loading">Loading version code…</p>}
     </main>

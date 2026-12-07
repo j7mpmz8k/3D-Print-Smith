@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
+import type { CadAssetMeta, CadStoredFormat } from '../api/cadAssetsApi';
 import { ApiError, getApiErrorMessage } from '../api/httpClient';
 import type { ImageMeta } from '../api/imagesApi';
 import type { VersionDetail } from '../api/versionsApi';
@@ -23,6 +24,14 @@ interface ImagePanelProps {
     filename: string,
     derivedFromImageId: number | null,
   ) => Promise<ImageMeta>;
+  onUploadCadAsset: (
+    file: Blob,
+    filename: string,
+    storedFormat: CadStoredFormat,
+    sourceFormat: string,
+  ) => Promise<CadAssetMeta>;
+  droppedImageFile: File | null;
+  onDroppedImageConsumed: () => void;
   isOwner: boolean;
   // True only when the owner is viewing the latest version: "Use in model"
   // and lithophane saves create versions, so they must not run against a
@@ -164,18 +173,8 @@ export default function ImagePanel(props: ImagePanelProps) {
     imageById.set(image.imageId, image);
   }
 
-  function handleUploadClick(): void {
-    const input = fileInputRef.current;
-    if (input !== null && !uploading) {
-      input.click();
-    }
-  }
-
-  async function handleFileSelected(event: ChangeEvent<HTMLInputElement>): Promise<void> {
-    const files = event.target.files;
-    const file = files === null || files.length === 0 ? null : files[0];
-    event.target.value = '';
-    if (file === null || uploading) {
+  async function uploadImageFile(file: File): Promise<void> {
+    if (uploading) {
       return;
     }
 
@@ -198,6 +197,38 @@ export default function ImagePanel(props: ImagePanelProps) {
         setUploading(false);
       }
     }
+  }
+
+  const onDroppedImageConsumed = props.onDroppedImageConsumed;
+  const uploadImageFileRef = useRef(uploadImageFile);
+  uploadImageFileRef.current = uploadImageFile;
+
+  useEffect(() => {
+    if (props.droppedImageFile === null) {
+      return;
+    }
+    const file = props.droppedImageFile;
+    onDroppedImageConsumed();
+    if (props.isOwner) {
+      void uploadImageFileRef.current(file);
+    }
+  }, [props.droppedImageFile, props.isOwner, onDroppedImageConsumed]);
+
+  function handleUploadClick(): void {
+    const input = fileInputRef.current;
+    if (input !== null && !uploading) {
+      input.click();
+    }
+  }
+
+  async function handleFileSelected(event: ChangeEvent<HTMLInputElement>): Promise<void> {
+    const files = event.target.files;
+    const file = files === null || files.length === 0 ? null : files[0];
+    event.target.value = '';
+    if (file === null) {
+      return;
+    }
+    await uploadImageFile(file);
   }
 
   async function handleSaveEditedImage(
@@ -391,6 +422,7 @@ export default function ImagePanel(props: ImagePanelProps) {
         <LithophaneForm
           image={lithophaneImage}
           onUploadImage={props.onUploadImage}
+          onUploadCadAsset={props.onUploadCadAsset}
           onSaveLithophaneVersion={async (scadCode, prompt) => {
             await props.onSaveVersion(scadCode, 'lithophane', prompt);
           }}

@@ -1,6 +1,7 @@
 /* PrintSmith — global workshop theme, reset, and shared UI primitives. */
 
 :root {
+  color-scheme: light;
   --bg: #f4f1ea;
   --surface: #ffffff;
   --surface-elevated: #fffdf8;
@@ -18,6 +19,12 @@
   --danger: #b3261e;
   --danger-bg: #fcebea;
   --danger-border: #ecc8c5;
+  --diff-add-bg: #e7f6ec;
+  --diff-add-text: #166534;
+  --diff-add-border: #b7e3c6;
+  --diff-remove-bg: #fcebea;
+  --diff-remove-text: #991b1b;
+  --diff-remove-border: #ecc8c5;
   --modal-backdrop: rgba(45, 40, 34, 0.56);
   --checkerboard-light: #ffffff;
   --checkerboard-dark: #dcd6ca;
@@ -27,6 +34,38 @@
   --shadow-elevated: 0 10px 30px rgba(45, 40, 34, 0.14);
   --font-sans: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
   --font-mono: ui-monospace, "Cascadia Code", "Source Code Pro", Menlo, Consolas, monospace;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #151311;
+  --surface: #1e1b18;
+  --surface-elevated: #27231f;
+  --border: #38322c;
+  --border-strong: #50473e;
+  --text: #f3ede5;
+  --text-muted: #b3a799;
+  --accent: #e58325;
+  --accent-hover: #f29942;
+  --accent-soft: rgba(229, 131, 37, 0.16);
+  --accent-ring: rgba(229, 131, 37, 0.28);
+  --on-accent: #18130e;
+  --version-badge-bg: #2c2640;
+  --version-badge-text: #c7b8f5;
+  --danger: #e55a52;
+  --danger-bg: #321818;
+  --danger-border: #662d2b;
+  --diff-add-bg: rgba(34, 197, 94, 0.14);
+  --diff-add-text: #86efac;
+  --diff-add-border: rgba(34, 197, 94, 0.35);
+  --diff-remove-bg: rgba(239, 68, 68, 0.16);
+  --diff-remove-text: #fca5a5;
+  --diff-remove-border: rgba(239, 68, 68, 0.35);
+  --modal-backdrop: rgba(10, 9, 8, 0.72);
+  --checkerboard-light: #2b2723;
+  --checkerboard-dark: #1d1a17;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.32), 0 1px 4px rgba(0, 0, 0, 0.4);
+  --shadow-elevated: 0 12px 32px rgba(0, 0, 0, 0.56);
 }
 
 *,
