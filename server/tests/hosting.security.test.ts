@@ -610,6 +610,22 @@ describe('public-hosting security hardening regression suite', () => {
       .set('Content-Type', 'text/plain')
       .send('csrf=1');
     assert.equal(formLogout.status, 403);
+
+    // 5. Legacy browser (no Sec-Fetch-Site) with mismatched Origin -> 403
+    const legacyCrossOrigin = await victim
+      .post('/api/projects')
+      .set('Origin', 'https://evil-sibling.example.com')
+      .send({ title: 'Should Block' });
+    assert.equal(legacyCrossOrigin.status, 403);
+
+    // 6. Browser-guaranteed Sec-Fetch-Site: same-origin through a dev/TLS proxy (Origin differs from backend Host) -> 201
+    const proxiedSameOrigin = await victim
+      .post('/api/projects')
+      .set('Origin', 'http://localhost:5173')
+      .set('Sec-Fetch-Site', 'same-origin')
+      .set('X-Requested-With', '3DPrintSmith')
+      .send({ title: 'Proxied Template' });
+    assert.equal(proxiedSameOrigin.status, 201);
   });
 
   it('[HIGH-3 & HIGH-4] randomizes demo password in production seed and serves SPA with WASM-aware CSP', async () => {

@@ -14,8 +14,7 @@ import {
 } from './scadParams';
 
 const EDIT_MODULE_PATTERN = /\b__ps_edit_(\d+)\b/g;
-const LEADING_DIRECTIVE_PATTERN = /^\s*((?:use|include)\s*<[^>\r\n]+>\s*;?)/;
-const TRAILING_COMMENT_ONLY_PATTERN = /^(?:\s*\/\*[^*]*(?:\*(?!\/)[^*]*)*\*\/)*\s*(?:\/\/.*)?$/;
+const IDENTIFIER_CHAR_PATTERN = /[a-zA-Z0-9_$]/;
 const MIN_SCALE_FACTOR = 0.0001;
 const MIN_PLANE_CUT_MARGIN_MM = 0.001;
 const MIN_VECTOR_LENGTH = 1e-8;
@@ -56,6 +55,12 @@ interface ScadTargetMm {
 interface ScadZBounds {
   minZ: number;
   maxZ: number;
+}
+
+interface RootDirectiveSpan {
+  start: number;
+  end: number;
+  text: string;
 }
 
 function formatScadNumber(value: number): string {
@@ -139,56 +144,253 @@ function indentScadBody(scadBody: string): string {
   return indented.join('\n');
 }
 
-function splitLeadingDirectives(line: string): { directives: string[]; remainder: string } {
-  const found: string[] = [];
-  let rest = line;
+function isWordChar(ch: string): boolean {
+  return ch.length > 0 && IDENTIFIER_CHAR_PATTERN.test(ch);
+}
 
-  while (true) {
-    const match = LEADING_DIRECTIVE_PATTERN.exec(rest);
-    if (match === null) {
-      break;
+function isWhitespaceChar(ch: string): boolean {
+  return ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n';
+}
+
+function skipWhitespaceAndComments(scadCode: string, startIndex: number): number {
+  let index = startIndex;
+  while (index < scadCode.length) {
+    const ch = scadCode[index];
+    const next = index + 1 < scadCode.length ? scadCode[index + 1] : '';
+    if (isWhitespaceChar(ch)) {
+      index += 1;
+      continue;
     }
-    found.push(match[1].trim());
-    rest = rest.slice(match[0].length);
+    if (ch === '/' && next === '/') {
+      index += 2;
+      while (index < scadCode.length && scadCode[index] !== '\n') {
+        index += 1;
+      }
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      const closeIndex = scadCode.indexOf('*/', index + 2);
+      if (closeIndex === -1) {
+        return scadCode.length;
+      }
+      index = closeIndex + 2;
+      continue;
+    }
+    break;
+  }
+  return index;
+}
+
+function matchRootDirectiveAt(scadCode: string, startIndex: number): RootDirectiveSpan | null {
+  const prevChar = startIndex > 0 ? scadCode[startIndex - 1] : '';
+  if (isWordChar(prevChar)) {
+    return null;
   }
 
-  if (found.length === 0) {
-    return { directives: [], remainder: line };
+  let keyword: string;
+  if (scadCode.startsWith('include', startIndex)) {
+    keyword = 'include';
+  } else if (scadCode.startsWith('use', startIndex)) {
+    keyword = 'use';
+  } else {
+    return null;
   }
-  if (TRAILING_COMMENT_ONLY_PATTERN.test(rest)) {
-    return { directives: [line.trim()], remainder: '' };
+
+  const afterKeyword = startIndex + keyword.length;
+  const nextAfterKeyword = afterKeyword < scadCode.length ? scadCode[afterKeyword] : '';
+  if (isWordChar(nextAfterKeyword)) {
+    return null;
   }
-  return { directives: found, remainder: rest.trimStart() };
+
+  const openAngle = skipWhitespaceAndComments(scadCode, afterKeyword);
+  if (openAngle >= scadCode.length || scadCode[openAngle] !== '<') {
+    return null;
+  }
+
+  const closeAngle = scadCode.indexOf('>', openAngle + 1);
+  if (closeAngle === -1) {
+    return null;
+  }
+
+  const normalizedPath = scadCode
+    .slice(openAngle + 1, closeAngle)
+    .replace(/[\t\r\n]+/g, '')
+    .trim();
+  if (normalizedPath.length === 0) {
+    return null;
+  }
+
+  let endIndex = closeAngle + 1;
+  let hasSemicolon = false;
+  let scanSemi = endIndex;
+  while (
+    scanSemi < scadCode.length
+    && (scadCode[scanSemi] === ' ' || scadCode[scanSemi] === '\t')
+  ) {
+    scanSemi += 1;
+  }
+  if (scanSemi < scadCode.length && scadCode[scanSemi] === ';') {
+    hasSemicolon = true;
+    endIndex = scanSemi + 1;
+  }
+
+  let directiveText = `${keyword} <${normalizedPath}>${hasSemicolon ? ';' : ''}`;
+
+  // When a single-line directive is the only code on its line and has a trailing
+  // `//` comment, keep that comment attached to the hoisted directive.
+  const lineStart = startIndex === 0 ? 0 : scadCode.lastIndexOf('\n', startIndex - 1) + 1;
+  const prefixOnLine = scadCode.slice(lineStart, startIndex);
+  if (prefixOnLine.trim().length === 0 && !scadCode.slice(startIndex, endIndex).includes('\n')) {
+    const nextNewline = scadCode.indexOf('\n', endIndex);
+    const lineEnd = nextNewline === -1 ? scadCode.length : nextNewline;
+    const rawTrailing = scadCode.slice(endIndex, lineEnd).replace(/\r$/, '');
+    const trimmedTrailing = rawTrailing.trim();
+    if (trimmedTrailing.startsWith('//')) {
+      directiveText = `${directiveText} ${trimmedTrailing}`;
+      endIndex = lineEnd;
+    }
+  }
+
+  return {
+    start: startIndex,
+    end: endIndex,
+    text: directiveText,
+  };
+}
+
+function extractRootDirectives(scadCode: string): { directives: string[]; remainingCode: string } {
+  const spans: RootDirectiveSpan[] = [];
+  let braceDepth = 0;
+  let inLineComment = false;
+  let inBlockComment = false;
+  let inString = false;
+  let escaped = false;
+  let index = 0;
+
+  while (index < scadCode.length) {
+    const ch = scadCode[index];
+    const next = index + 1 < scadCode.length ? scadCode[index + 1] : '';
+
+    if (inLineComment) {
+      if (ch === '\n') {
+        inLineComment = false;
+      }
+      index += 1;
+      continue;
+    }
+
+    if (inBlockComment) {
+      if (ch === '*' && next === '/') {
+        inBlockComment = false;
+        index += 2;
+        continue;
+      }
+      index += 1;
+      continue;
+    }
+
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      index += 1;
+      continue;
+    }
+
+    if (ch === '/' && next === '/') {
+      inLineComment = true;
+      index += 2;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      inBlockComment = true;
+      index += 2;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      escaped = false;
+      index += 1;
+      continue;
+    }
+    if (ch === '{') {
+      braceDepth += 1;
+      index += 1;
+      continue;
+    }
+    if (ch === '}') {
+      if (braceDepth > 0) {
+        braceDepth -= 1;
+      }
+      index += 1;
+      continue;
+    }
+
+    if (braceDepth === 0 && (ch === 'i' || ch === 'u')) {
+      const matched = matchRootDirectiveAt(scadCode, index);
+      if (matched !== null) {
+        spans.push(matched);
+        index = matched.end;
+        continue;
+      }
+    }
+
+    index += 1;
+  }
+
+  if (spans.length === 0) {
+    return { directives: [], remainingCode: scadCode };
+  }
+
+  const directives: string[] = [];
+  let remainingCode = '';
+  let cursor = 0;
+
+  for (const span of spans) {
+    directives.push(span.text);
+    remainingCode += scadCode.slice(cursor, span.start);
+
+    let nextCursor = span.end;
+    const prevChar = span.start > 0 ? scadCode[span.start - 1] : '';
+    const nextChar = nextCursor < scadCode.length ? scadCode[nextCursor] : '';
+    if (
+      prevChar.length > 0
+      && !isWhitespaceChar(prevChar)
+      && nextChar.length > 0
+      && !isWhitespaceChar(nextChar)
+    ) {
+      remainingCode += ' ';
+    } else if (prevChar === '' || prevChar === '\n' || prevChar === '\r') {
+      while (
+        nextCursor < scadCode.length
+        && (scadCode[nextCursor] === ' ' || scadCode[nextCursor] === '\t')
+      ) {
+        nextCursor += 1;
+      }
+    }
+    cursor = nextCursor;
+  }
+
+  remainingCode += scadCode.slice(cursor);
+  return { directives, remainingCode };
 }
 
 function splitHoistedHeader(scadCode: string): { headerLines: string[]; bodyCode: string } {
-  const lines = scadCode.split(/\r?\n/);
+  const { directives, remainingCode } = extractRootDirectives(scadCode);
+  const lines = remainingCode.split(/\r?\n/);
   const scanner = createScadScanner();
-  const directives: string[] = [];
   const params: string[] = [];
   const bodyLines: string[] = [];
 
   for (const line of lines) {
     const atRootScope =
       scanner.braceDepth === 0 && !scanner.inBlockComment && !scanner.inString;
-    if (atRootScope) {
-      const split = splitLeadingDirectives(line);
-      if (split.directives.length > 0) {
-        for (const directive of split.directives) {
-          directives.push(directive);
-        }
-        if (split.remainder.length > 0) {
-          if (isScadParamLine(split.remainder)) {
-            params.push(split.remainder.trim());
-          } else {
-            bodyLines.push(split.remainder);
-          }
-        }
-      } else if (isScadParamLine(line)) {
-        params.push(line.trim());
-      } else {
-        bodyLines.push(line);
-      }
+    if (atRootScope && isScadParamLine(line)) {
+      params.push(line.trim());
     } else {
       bodyLines.push(line);
     }

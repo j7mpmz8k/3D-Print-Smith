@@ -102,3 +102,11 @@ export async function fetchBytes(path: string, signal: AbortSignal): Promise<Uin
   }
   return new Uint8Array(await response.arrayBuffer());
 }
+
+export async function fetchStaticBytes(url: string): Promise<Uint8Array> {
+  const response = await fetch(url);
+  if (!response.ok) {
+    throw new ApiError(response.status, `Request failed with status ${response.status}`);
+  }
+  return new Uint8Array(await response.arrayBuffer());
+}

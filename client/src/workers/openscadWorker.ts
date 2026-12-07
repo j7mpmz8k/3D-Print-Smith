@@ -1,5 +1,6 @@
 import OpenSCAD from '@lofcz/openscad-wasm';
 import type { FS, OpenSCAD as OpenSCADInstance } from '@lofcz/openscad-wasm';
+import { ApiError, fetchStaticBytes } from '../api/httpClient';
 import {
   detectRequiredScadLibraries,
   mountScadLibraryFiles,
@@ -12,14 +13,14 @@ interface WorkerScope {
   postMessage: (message: RenderWorkerResponse, transfer: Transferable[]) => void;
 }
 
-interface CachedFontFile {
+interface RecordedFsFile {
   path: string;
   bytes: Uint8Array;
 }
 
-interface CachedFontBundle {
+interface RecordedFsWrites {
   directories: string[];
-  files: CachedFontFile[];
+  files: RecordedFsFile[];
 }
 
 const LOCALIZATION_NOISE = "Could not initialize localization (application path is '/').";
@@ -29,7 +30,9 @@ const TEXT_CALL_PATTERN = /\btext\s*\(/;
 const MCAD_MOUNT_PREFIX = '/libraries/MCAD/';
 const BOSL2_ARCHIVE_PATH = '/libraries/bosl2.zip';
 
-let cachedFonts: CachedFontBundle | null = null;
+const workerScope = self as unknown as WorkerScope;
+
+let cachedFontsPromise: Promise<RecordedFsWrites> | null = null;
 let cachedMcadFilesPromise: Promise<Map<string, Uint8Array>> | null = null;
 let cachedBosl2FilesPromise: Promise<Map<string, Uint8Array>> | null = null;
 
@@ -43,14 +46,10 @@ function toUint8Array(data: string | ArrayBufferView): Uint8Array {
   return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
 }
 
-async function getCachedFonts(): Promise<CachedFontBundle> {
-  if (cachedFonts !== null) {
-    return cachedFonts;
-  }
-  const fontsModule = await import('@lofcz/openscad-wasm/fonts');
+function recordVirtualFsWrites(populate: (instance: OpenSCADInstance) => void): RecordedFsWrites {
   const directories: string[] = [];
   const createdDirs = new Set<string>();
-  const files: CachedFontFile[] = [];
+  const files: RecordedFsFile[] = [];
 
   const recorderFs: FS = {
     mkdir(path: string): void {
@@ -80,13 +79,31 @@ async function getCachedFonts(): Promise<CachedFontBundle> {
     },
     FS: recorderFs,
   };
-  fontsModule.addFonts(recorderInstance);
+  populate(recorderInstance);
 
-  cachedFonts = { directories, files };
-  return cachedFonts;
+  return { directories, files };
 }
 
-function mountCachedFonts(fs: FS, bundle: CachedFontBundle): void {
+async function loadFonts(): Promise<RecordedFsWrites> {
+  const fontsModule = await import('@lofcz/openscad-wasm/fonts');
+  return recordVirtualFsWrites((instance) => {
+    fontsModule.addFonts(instance);
+  });
+}
+
+function getCachedFonts(): Promise<RecordedFsWrites> {
+  if (cachedFontsPromise !== null) {
+    return cachedFontsPromise;
+  }
+  const pending = loadFonts().catch((err: unknown) => {
+    cachedFontsPromise = null;
+    throw err;
+  });
+  cachedFontsPromise = pending;
+  return pending;
+}
+
+function mountCachedFonts(fs: FS, bundle: RecordedFsWrites): void {
   for (const dir of bundle.directories) {
     let exists = true;
     try {
@@ -105,40 +122,20 @@ function mountCachedFonts(fs: FS, bundle: CachedFontBundle): void {
 
 async function loadMcadFiles(): Promise<Map<string, Uint8Array>> {
   const mcadModule = await import('@lofcz/openscad-wasm/mcad');
-  const createdDirs = new Set<string>();
+  const recorded = recordVirtualFsWrites((instance) => {
+    mcadModule.addMCAD(instance);
+  });
   const files = new Map<string, Uint8Array>();
 
-  const recorderFs: FS = {
-    mkdir(path: string): void {
-      createdDirs.add(path);
-    },
-    rename(): void {},
-    rmdir(): void {},
-    stat(path: string): unknown {
-      if (createdDirs.has(path)) {
-        return {};
+  for (const entry of recorded.files) {
+    if (entry.path.startsWith(MCAD_MOUNT_PREFIX)) {
+      const relativePath = entry.path.slice(MCAD_MOUNT_PREFIX.length);
+      if (relativePath.length > 0) {
+        files.set(relativePath, entry.bytes);
       }
-      throw new Error('ENOENT');
-    },
-    readFile: ((_path: string) => new Uint8Array(0)) as FS['readFile'],
-    writeFile(path: string, data: string | ArrayBufferView): void {
-      if (path.startsWith(MCAD_MOUNT_PREFIX)) {
-        const relativePath = path.slice(MCAD_MOUNT_PREFIX.length);
-        if (relativePath.length > 0) {
-          files.set(relativePath, toUint8Array(data));
-        }
-      }
-    },
-    unlink(): void {},
-  };
+    }
+  }
 
-  const recorderInstance: OpenSCADInstance = {
-    callMain(): number {
-      return 0;
-    },
-    FS: recorderFs,
-  };
-  mcadModule.addMCAD(recorderInstance);
   return files;
 }
 
@@ -156,11 +153,15 @@ function getCachedMcadFiles(): Promise<Map<string, Uint8Array>> {
 
 async function loadBosl2Files(): Promise<Map<string, Uint8Array>> {
   const archiveUrl = new URL(BOSL2_ARCHIVE_PATH, workerScope.location.origin).href;
-  const response = await fetch(archiveUrl);
-  if (!response.ok) {
-    throw new Error(`Failed to load BOSL2 library archive (HTTP ${response.status}).`);
+  let zipBytes: Uint8Array;
+  try {
+    zipBytes = await fetchStaticBytes(archiveUrl);
+  } catch (err) {
+    if (err instanceof ApiError) {
+      throw new Error(`Failed to load BOSL2 library archive (HTTP ${err.status}).`);
+    }
+    throw err;
   }
-  const zipBytes = new Uint8Array(await response.arrayBuffer());
   return unpackBosl2Archive(zipBytes);
 }
 
@@ -245,7 +246,7 @@ async function compileScad(request: RenderWorkerRequest): Promise<RenderWorkerRe
 
     const requiredLibraries = detectRequiredScadLibraries(request.scadCode);
 
-    if (TEXT_CALL_PATTERN.test(request.scadCode)) {
+    if (requiredLibraries.needsBosl2 || TEXT_CALL_PATTERN.test(request.scadCode)) {
       const fontBundle = await getCachedFonts();
       mountCachedFonts(instance.FS, fontBundle);
     }
@@ -318,6 +319,17 @@ async function compileScad(request: RenderWorkerRequest): Promise<RenderWorkerRe
   }
 }
 
+workerScope.onmessage = (event: MessageEvent<RenderWorkerRequest>) => {
+  const request = event.data;
+  void compileScad(request).then((response) => {
+    if (response.ok) {
+      workerScope.postMessage(response, [response.stl]);
+    } else {
+      workerScope.postMessage(response, []);
+    }
+  });
+};
+
 export interface WorkerAsset {
   filename: string;
   bytes: ArrayBuffer;
@@ -342,16 +354,3 @@ export type RenderWorkerResponse =
       error: string;
       log: string;
     };
-
-const workerScope = self as unknown as WorkerScope;
-
-workerScope.onmessage = (event: MessageEvent<RenderWorkerRequest>) => {
-  const request = event.data;
-  void compileScad(request).then((response) => {
-    if (response.ok) {
-      workerScope.postMessage(response, [response.stl]);
-    } else {
-      workerScope.postMessage(response, []);
-    }
-  });
-};

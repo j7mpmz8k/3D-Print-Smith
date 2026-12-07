@@ -29,10 +29,18 @@ function parseOriginHeader(headerValue: string): string | null {
   }
 }
 
-function resolveExpectedOrigin(req: Request): string | null {
+function resolveConfiguredOrigin(): string | null {
   const configuredOrigin = process.env.APP_ORIGIN;
   if (configuredOrigin !== undefined && configuredOrigin.trim().length > 0) {
     return parseOriginHeader(configuredOrigin);
+  }
+  return null;
+}
+
+function resolveExpectedOrigin(req: Request): string | null {
+  const configuredOrigin = resolveConfiguredOrigin();
+  if (configuredOrigin !== null) {
+    return configuredOrigin;
   }
   const host = req.get('host');
   if (host === undefined || host.trim().length === 0) {
@@ -41,11 +49,18 @@ function resolveExpectedOrigin(req: Request): string | null {
   return `${req.protocol}://${host}`;
 }
 
-function isDisallowedFetchSite(secFetchSite: string | undefined): boolean {
+function normalizeFetchSite(secFetchSite: string | undefined): string | null {
   if (secFetchSite === undefined) {
+    return null;
+  }
+  return secFetchSite.trim().toLowerCase();
+}
+
+function isDisallowedFetchSite(secFetchSite: string | undefined): boolean {
+  const normalized = normalizeFetchSite(secFetchSite);
+  if (normalized === null) {
     return false;
   }
-  const normalized = secFetchSite.trim().toLowerCase();
   return normalized !== 'same-origin' && normalized !== 'none';
 }
 
@@ -55,7 +70,8 @@ export function csrfGuard(req: Request, _res: Response, next: NextFunction): voi
     return;
   }
 
-  if (isDisallowedFetchSite(req.get('sec-fetch-site'))) {
+  const fetchSite = normalizeFetchSite(req.get('sec-fetch-site'));
+  if (fetchSite !== null && fetchSite !== 'same-origin' && fetchSite !== 'none') {
     next(new ForbiddenError('Cross-origin request blocked'));
     return;
   }
@@ -65,10 +81,22 @@ export function csrfGuard(req: Request, _res: Response, next: NextFunction): voi
   const sourceHeader = originHeader !== undefined ? originHeader : refererHeader;
   if (sourceHeader !== undefined) {
     const requestOrigin = parseOriginHeader(sourceHeader);
-    const expectedOrigin = resolveExpectedOrigin(req);
-    if (requestOrigin === null || expectedOrigin === null || requestOrigin !== expectedOrigin) {
+    const configuredOrigin = resolveConfiguredOrigin();
+    if (requestOrigin === null) {
       next(new ForbiddenError('Cross-origin request blocked'));
       return;
+    }
+    if (configuredOrigin !== null) {
+      if (requestOrigin !== configuredOrigin) {
+        next(new ForbiddenError('Cross-origin request blocked'));
+        return;
+      }
+    } else if (fetchSite !== 'same-origin') {
+      const expectedOrigin = resolveExpectedOrigin(req);
+      if (expectedOrigin === null || requestOrigin !== expectedOrigin) {
+        next(new ForbiddenError('Cross-origin request blocked'));
+        return;
+      }
     }
   }
 

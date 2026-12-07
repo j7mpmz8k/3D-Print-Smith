@@ -2,114 +2,74 @@
 // and virtual filesystem mounting helpers. Zero React imports.
 
 import { unzipSync } from 'three/examples/jsm/libs/fflate.module.js';
+import { maskComments } from './scadImageRefs';
+import { stripControlChars } from './scadParams';
 
 const MCAD_DIRECTIVE_PATTERN =
-  /(?:^|[^a-zA-Z0-9_$])(?:include|use)\s*<\s*MCAD\/[^\s>\r\n][^>\r\n]*>/;
+  /(?:^|[^a-zA-Z0-9_$])(?:include|use)\s*<\s*(?:\/libraries\/)?(?:\.\/)*MCAD\/[^\s>][^>\r\n]*\s*>/;
 const BOSL2_DIRECTIVE_PATTERN =
-  /(?:^|[^a-zA-Z0-9_$])(?:include|use)\s*<\s*BOSL2\/[^\s>\r\n][^>\r\n]*>/;
+  /(?:^|[^a-zA-Z0-9_$])(?:include|use)\s*<\s*(?:\/libraries\/)?(?:\.\/)*BOSL2\/[^\s>][^>\r\n]*\s*>/;
 
-function maskCommentsAndStrings(scadCode: string): string {
-  const output: string[] = [];
-  let inLineComment = false;
-  let inBlockComment = false;
-  let inString = false;
-  let escaped = false;
+interface RequiredScadLibraries {
+  needsMcad: boolean;
+  needsBosl2: boolean;
+}
+
+function maskStrings(code: string): string {
+  const chars = code.split('');
   let index = 0;
 
-  while (index < scadCode.length) {
-    const ch = scadCode[index];
-    const next = index + 1 < scadCode.length ? scadCode[index + 1] : '';
-
-    if (inLineComment) {
-      if (ch === '\n') {
-        inLineComment = false;
-        output.push('\n');
-      } else if (ch === '\r') {
-        output.push('\r');
-      } else {
-        output.push(' ');
-      }
+  while (index < chars.length) {
+    if (chars[index] !== '"') {
       index += 1;
       continue;
     }
-
-    if (inBlockComment) {
-      if (ch === '*' && next === '/') {
-        inBlockComment = false;
-        output.push(' ', ' ');
-        index += 2;
-        continue;
-      }
-      if (ch === '\n' || ch === '\r') {
-        output.push(ch);
-      } else {
-        output.push(' ');
+    index += 1;
+    while (index < chars.length && chars[index] !== '"') {
+      if (chars[index] === '\\') {
+        chars[index] = ' ';
+        index += 1;
+        if (index < chars.length && chars[index] !== '\n' && chars[index] !== '\r') {
+          chars[index] = ' ';
+        }
+      } else if (chars[index] !== '\n' && chars[index] !== '\r') {
+        chars[index] = ' ';
       }
       index += 1;
-      continue;
     }
-
-    if (inString) {
-      if (escaped) {
-        escaped = false;
-        output.push(ch === '\n' || ch === '\r' ? ch : ' ');
-      } else if (ch === '\\') {
-        escaped = true;
-        output.push(' ');
-      } else if (ch === '"') {
-        inString = false;
-        output.push('"');
-      } else {
-        output.push(ch === '\n' || ch === '\r' ? ch : ' ');
-      }
-      index += 1;
-      continue;
-    }
-
-    if (ch === '/' && next === '/') {
-      inLineComment = true;
-      output.push(' ', ' ');
-      index += 2;
-      continue;
-    }
-    if (ch === '/' && next === '*') {
-      inBlockComment = true;
-      output.push(' ', ' ');
-      index += 2;
-      continue;
-    }
-    if (ch === '"') {
-      inString = true;
-      escaped = false;
-      output.push('"');
-      index += 1;
-      continue;
-    }
-
-    output.push(ch);
     index += 1;
   }
 
-  return output.join('');
+  return chars.join('');
+}
+
+function maskCommentsAndStrings(scadCode: string): string {
+  return maskStrings(maskComments(scadCode));
 }
 
 function hasControlChars(value: string): boolean {
-  for (const ch of value) {
-    const code = ch.codePointAt(0);
-    if (
-      code === undefined
-      || code <= 0x1f
-      || code === 0x7f
-      || (code >= 0x80 && code <= 0x9f)
-    ) {
-      return true;
-    }
-  }
-  return false;
+  return stripControlChars(value) !== value;
+}
+
+function hasZipLocalFileHeader(bytes: Uint8Array): boolean {
+  return (
+    bytes.byteLength >= 4
+    && bytes[0] === 0x50
+    && bytes[1] === 0x4b
+    && bytes[2] === 0x03
+    && bytes[3] === 0x04
+  );
 }
 
 function isSafePathSegment(segment: string): boolean {
-  if (segment.length === 0 || segment === '.' || segment === '..') {
+  if (
+    segment.length === 0
+    || segment === '.'
+    || segment === '..'
+    || segment === '__proto__'
+    || segment === 'prototype'
+    || segment === 'constructor'
+  ) {
     return false;
   }
   if (
@@ -152,11 +112,6 @@ function ensureDirectory(fs: OpenScadFsLike, dirPath: string): void {
   }
 }
 
-export interface RequiredScadLibraries {
-  needsMcad: boolean;
-  needsBosl2: boolean;
-}
-
 export interface OpenScadFsLike {
   mkdir(path: string): void;
   stat(path: string): unknown;
@@ -185,8 +140,17 @@ export function unpackBosl2Archive(zipBytes: Uint8Array): Map<string, Uint8Array
   if (zipBytes.byteLength === 0) {
     throw new Error('BOSL2 archive is empty.');
   }
+  if (!hasZipLocalFileHeader(zipBytes)) {
+    throw new Error(
+      'BOSL2 archive is not a valid ZIP file (unexpected header bytes; the archive may be missing or corrupted).',
+    );
+  }
 
   const entries = unzipSync(zipBytes);
+  if (Object.getPrototypeOf(entries) !== Object.prototype) {
+    throw new Error('Unsafe entry path in BOSL2 archive: "__proto__".');
+  }
+
   const files = new Map<string, Uint8Array>();
 
   for (const [entryName, bytes] of Object.entries(entries)) {
