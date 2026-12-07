@@ -14,7 +14,8 @@ import {
 } from './scadParams';
 
 const EDIT_MODULE_PATTERN = /\b__ps_edit_(\d+)\b/g;
-const DIRECTIVE_LINE_PATTERN = /^\s*(?:use|include)\s*<[^>\r\n]+>\s*;?(?:\s*\/\/.*)?\s*$/;
+const LEADING_DIRECTIVE_PATTERN = /^\s*((?:use|include)\s*<[^>\r\n]+>\s*;?)/;
+const TRAILING_COMMENT_ONLY_PATTERN = /^(?:\s*\/\*[^*]*(?:\*(?!\/)[^*]*)*\*\/)*\s*(?:\/\/.*)?$/;
 const MIN_SCALE_FACTOR = 0.0001;
 const MIN_PLANE_CUT_MARGIN_MM = 0.001;
 const MIN_VECTOR_LENGTH = 1e-8;
@@ -138,6 +139,28 @@ function indentScadBody(scadBody: string): string {
   return indented.join('\n');
 }
 
+function splitLeadingDirectives(line: string): { directives: string[]; remainder: string } {
+  const found: string[] = [];
+  let rest = line;
+
+  while (true) {
+    const match = LEADING_DIRECTIVE_PATTERN.exec(rest);
+    if (match === null) {
+      break;
+    }
+    found.push(match[1].trim());
+    rest = rest.slice(match[0].length);
+  }
+
+  if (found.length === 0) {
+    return { directives: [], remainder: line };
+  }
+  if (TRAILING_COMMENT_ONLY_PATTERN.test(rest)) {
+    return { directives: [line.trim()], remainder: '' };
+  }
+  return { directives: found, remainder: rest.trimStart() };
+}
+
 function splitHoistedHeader(scadCode: string): { headerLines: string[]; bodyCode: string } {
   const lines = scadCode.split(/\r?\n/);
   const scanner = createScadScanner();
@@ -148,10 +171,24 @@ function splitHoistedHeader(scadCode: string): { headerLines: string[]; bodyCode
   for (const line of lines) {
     const atRootScope =
       scanner.braceDepth === 0 && !scanner.inBlockComment && !scanner.inString;
-    if (atRootScope && DIRECTIVE_LINE_PATTERN.test(line)) {
-      directives.push(line.trim());
-    } else if (atRootScope && isScadParamLine(line)) {
-      params.push(line.trim());
+    if (atRootScope) {
+      const split = splitLeadingDirectives(line);
+      if (split.directives.length > 0) {
+        for (const directive of split.directives) {
+          directives.push(directive);
+        }
+        if (split.remainder.length > 0) {
+          if (isScadParamLine(split.remainder)) {
+            params.push(split.remainder.trim());
+          } else {
+            bodyLines.push(split.remainder);
+          }
+        }
+      } else if (isScadParamLine(line)) {
+        params.push(line.trim());
+      } else {
+        bodyLines.push(line);
+      }
     } else {
       bodyLines.push(line);
     }

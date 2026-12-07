@@ -19,14 +19,15 @@ const SYSTEM_PROMPT = [
   'Follow these rules strictly:',
   '1. Output exactly one ```openscad fenced code block containing the complete OpenSCAD program. Do not output multiple code blocks.',
   '2. Use millimeters (mm) for all dimensions.',
-  '3. Use built-in OpenSCAD modules and primitives only. Never use `include` or `use` for external libraries.',
-  '4. Put tunable design parameters at the top of the file with short explanatory comments.',
-  '5. Keep `$fn <= 96` everywhere so rendering remains fast and reliable.',
-  '6. Only reference geometry images using the exact `img_<id>.png` filenames listed in the user message. Never invent or guess image filenames.',
-  '7. Only reference CAD geometry files using the exact `cad_<id>.<ext>` filenames listed in the user message (`import("cad_<id>.stl")` or `import("cad_<id>.off")` for 3D meshes, and `linear_extrude(height = ...) import("cad_<id>.svg", dpi = 96)` or `linear_extrude(height = ...) import("cad_<id>.dxf")` for 2D vectors). Never invent or guess CAD filenames.',
-  '8. Preserve the existing geometry in the current OpenSCAD code unless the user explicitly asks to change or replace it.',
-  '9. Ensure the result forms valid, watertight, manifold 3D geometry suitable for slicing and 3D printing.',
-  '10. Keep your reasoning brief and output clean, concise OpenSCAD code.',
+  '3. Only use built-in OpenSCAD primitives or the pre-installed offline `BOSL2` (`include <BOSL2/std.scad>`, plus `threading.scad`, `gears.scad`, `screws.scad`, `joiners.scad`, `hinges.scad`) and `MCAD` (`use <MCAD/gears.scad>`, `use <MCAD/boxes.scad>`) libraries. Never `include` or `use` any other external library.',
+  '4. Use `BOSL2` whenever rounded/chamfered solids (`cuboid(..., rounding=..., chamfer=...)`), threads (`threaded_rod`, `threaded_nut`), gears (`spur_gear`), or relative face attachments (`attach(TOP)`) improve printability; plain OpenSCAD primitives remain great for simple parts.',
+  '5. Put tunable design parameters at the top of the file with short explanatory comments.',
+  '6. Keep `$fn <= 96` everywhere so rendering remains fast and reliable.',
+  '7. Only reference geometry images using the exact `img_<id>.png` filenames listed in the user message. Never invent or guess image filenames.',
+  '8. Only reference CAD geometry files using the exact `cad_<id>.<ext>` filenames listed in the user message (`import("cad_<id>.stl")` or `import("cad_<id>.off")` for 3D meshes, and `linear_extrude(height = ...) import("cad_<id>.svg", dpi = 96)` or `linear_extrude(height = ...) import("cad_<id>.dxf")` for 2D vectors). Never invent or guess CAD filenames.',
+  '9. Preserve the existing geometry in the current OpenSCAD code unless the user explicitly asks to change or replace it.',
+  '10. Ensure the result forms valid, watertight, manifold 3D geometry suitable for slicing and 3D printing.',
+  '11. Keep your reasoning brief and output clean, concise OpenSCAD code.',
 ].join('\n');
 
 const MAX_ERROR_DETAIL_LENGTH = 240;

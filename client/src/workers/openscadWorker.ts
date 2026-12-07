@@ -1,7 +1,13 @@
 import OpenSCAD from '@lofcz/openscad-wasm';
 import type { FS, OpenSCAD as OpenSCADInstance } from '@lofcz/openscad-wasm';
+import {
+  detectRequiredScadLibraries,
+  mountScadLibraryFiles,
+  unpackBosl2Archive,
+} from '../lib/scadLibraries';
 
 interface WorkerScope {
+  location: Location;
   onmessage: ((event: MessageEvent<RenderWorkerRequest>) => void) | null;
   postMessage: (message: RenderWorkerResponse, transfer: Transferable[]) => void;
 }
@@ -20,8 +26,22 @@ const LOCALIZATION_NOISE = "Could not initialize localization (application path 
 const ALLOWED_ASSET_FILENAME_PATTERN =
   /^(?:img_[1-9]\d*\.png|cad_[1-9]\d*\.(?:stl|svg|dxf|off))$/;
 const TEXT_CALL_PATTERN = /\btext\s*\(/;
+const MCAD_MOUNT_PREFIX = '/libraries/MCAD/';
+const BOSL2_ARCHIVE_PATH = '/libraries/bosl2.zip';
 
 let cachedFonts: CachedFontBundle | null = null;
+let cachedMcadFilesPromise: Promise<Map<string, Uint8Array>> | null = null;
+let cachedBosl2FilesPromise: Promise<Map<string, Uint8Array>> | null = null;
+
+function toUint8Array(data: string | ArrayBufferView): Uint8Array {
+  if (data instanceof Uint8Array) {
+    return data;
+  }
+  if (typeof data === 'string') {
+    return new TextEncoder().encode(data);
+  }
+  return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+}
 
 async function getCachedFonts(): Promise<CachedFontBundle> {
   if (cachedFonts !== null) {
@@ -49,16 +69,7 @@ async function getCachedFonts(): Promise<CachedFontBundle> {
     },
     readFile: ((_path: string) => new Uint8Array(0)) as FS['readFile'],
     writeFile(path: string, data: string | ArrayBufferView): void {
-      if (data instanceof Uint8Array) {
-        files.push({ path, bytes: data });
-      } else if (typeof data === 'string') {
-        files.push({ path, bytes: new TextEncoder().encode(data) });
-      } else {
-        files.push({
-          path,
-          bytes: new Uint8Array(data.buffer, data.byteOffset, data.byteLength),
-        });
-      }
+      files.push({ path, bytes: toUint8Array(data) });
     },
     unlink(): void {},
   };
@@ -90,6 +101,79 @@ function mountCachedFonts(fs: FS, bundle: CachedFontBundle): void {
   for (const file of bundle.files) {
     fs.writeFile(file.path, file.bytes);
   }
+}
+
+async function loadMcadFiles(): Promise<Map<string, Uint8Array>> {
+  const mcadModule = await import('@lofcz/openscad-wasm/mcad');
+  const createdDirs = new Set<string>();
+  const files = new Map<string, Uint8Array>();
+
+  const recorderFs: FS = {
+    mkdir(path: string): void {
+      createdDirs.add(path);
+    },
+    rename(): void {},
+    rmdir(): void {},
+    stat(path: string): unknown {
+      if (createdDirs.has(path)) {
+        return {};
+      }
+      throw new Error('ENOENT');
+    },
+    readFile: ((_path: string) => new Uint8Array(0)) as FS['readFile'],
+    writeFile(path: string, data: string | ArrayBufferView): void {
+      if (path.startsWith(MCAD_MOUNT_PREFIX)) {
+        const relativePath = path.slice(MCAD_MOUNT_PREFIX.length);
+        if (relativePath.length > 0) {
+          files.set(relativePath, toUint8Array(data));
+        }
+      }
+    },
+    unlink(): void {},
+  };
+
+  const recorderInstance: OpenSCADInstance = {
+    callMain(): number {
+      return 0;
+    },
+    FS: recorderFs,
+  };
+  mcadModule.addMCAD(recorderInstance);
+  return files;
+}
+
+function getCachedMcadFiles(): Promise<Map<string, Uint8Array>> {
+  if (cachedMcadFilesPromise !== null) {
+    return cachedMcadFilesPromise;
+  }
+  const pending = loadMcadFiles().catch((err: unknown) => {
+    cachedMcadFilesPromise = null;
+    throw err;
+  });
+  cachedMcadFilesPromise = pending;
+  return pending;
+}
+
+async function loadBosl2Files(): Promise<Map<string, Uint8Array>> {
+  const archiveUrl = new URL(BOSL2_ARCHIVE_PATH, workerScope.location.origin).href;
+  const response = await fetch(archiveUrl);
+  if (!response.ok) {
+    throw new Error(`Failed to load BOSL2 library archive (HTTP ${response.status}).`);
+  }
+  const zipBytes = new Uint8Array(await response.arrayBuffer());
+  return unpackBosl2Archive(zipBytes);
+}
+
+function getCachedBosl2Files(): Promise<Map<string, Uint8Array>> {
+  if (cachedBosl2FilesPromise !== null) {
+    return cachedBosl2FilesPromise;
+  }
+  const pending = loadBosl2Files().catch((err: unknown) => {
+    cachedBosl2FilesPromise = null;
+    throw err;
+  });
+  cachedBosl2FilesPromise = pending;
+  return pending;
 }
 
 function safeUnlink(fs: FS, path: string): void {
@@ -159,9 +243,21 @@ async function compileScad(request: RenderWorkerRequest): Promise<RenderWorkerRe
     }
     request.assets.length = 0;
 
+    const requiredLibraries = detectRequiredScadLibraries(request.scadCode);
+
     if (TEXT_CALL_PATTERN.test(request.scadCode)) {
       const fontBundle = await getCachedFonts();
       mountCachedFonts(instance.FS, fontBundle);
+    }
+
+    if (requiredLibraries.needsMcad) {
+      const mcadFiles = await getCachedMcadFiles();
+      mountScadLibraryFiles(instance.FS, 'MCAD', mcadFiles);
+    }
+
+    if (requiredLibraries.needsBosl2) {
+      const bosl2Files = await getCachedBosl2Files();
+      mountScadLibraryFiles(instance.FS, 'BOSL2', bosl2Files);
     }
 
     instance.FS.writeFile('/input.scad', request.scadCode);
