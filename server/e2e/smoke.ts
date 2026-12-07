@@ -129,6 +129,19 @@ const LATEST_ALICE_VERSION_NUMBER = 10;
 const BRAND_NAME = '3DPrintSmith';
 const GLB_MAGIC = 0x46546c67;
 const GLB_VERSION = 2;
+const M9_PROJECT_TITLE = 'E2E M9 Inspection Studio';
+const M9_PARAMETRIC_SCAD = [
+  'width = 40; // [20:80]',
+  'depth = 30; // [15:60]',
+  'height = 12; // [6:30]',
+  'wall = 3; // [2:6]',
+  'difference() {',
+  '  cube([width, depth, height]);',
+  '  translate([wall, wall, wall])',
+  '    cube([width - 2 * wall, depth - 2 * wall, height]);',
+  '}',
+].join('\n');
+const M9_PARAMETRIC_DIMENSIONS = '40.0 × 30.0 × 12.0 mm';
 const M9_OVERHANG_FLOATING_SCAD = [
   'cube([20, 20, 4]);',
   'translate([0, 0, 4]) cube([6, 20, 12]);',
@@ -136,6 +149,45 @@ const M9_OVERHANG_FLOATING_SCAD = [
   'translate([30, 0, 8]) cube([8, 8, 8]);',
 ].join('\n');
 const M9_OVERHANG_DIMENSIONS = '38.0 × 20.0 × 18.0 mm';
+
+const ZIP_MAGIC_BYTES = [0x50, 0x4b, 0x03, 0x04];
+const M11_PROJECT_TITLE = 'E2E M11 Studio';
+const M11_CUSTOMIZER_SCAD = [
+  'block_w = 24; // [12:60]',
+  'tag_label = "PS"; // Label text',
+  'add_boss = false; // Add top boss',
+  'shape_mode = "box"; // [box:Box, wide:Wide Box]',
+  '',
+  'eff_w = (shape_mode == "wide") ? block_w + 10 : block_w;',
+  'union() {',
+  '  cube([eff_w, 16, 8]);',
+  '  if (add_boss) {',
+  '    translate([eff_w - 6, 11, 7.9]) cube([4, 4, 4.1]);',
+  '  }',
+  '  translate([eff_w / 2, 7, 7.8])',
+  '    linear_extrude(height = 1.2)',
+  '      text(tag_label, size = 5, halign = "center", valign = "center", font = "Liberation Sans:style=Bold");',
+  '}',
+].join('\n');
+const M11_CUSTOMIZER_BASE_DIMENSIONS = '24.0 × 16.0 × 9.0 mm';
+const M11_CUSTOMIZER_WIDENED_DIMENSIONS = '30.0 × 16.0 × 9.0 mm';
+const M11_CUSTOMIZER_BOSS_DIMENSIONS = '30.0 × 16.0 × 12.0 mm';
+const M11_CUSTOMIZER_ENUM_DIMENSIONS = '40.0 × 16.0 × 12.0 mm';
+const M11_CUSTOMIZER_BOB_DIMENSIONS = '34.0 × 16.0 × 12.0 mm';
+const M11_LITHO_FILENAME = 'm11-litho.png';
+const M11_FLOATING_BOX_SCAD = 'translate([0, 0, 5]) cube([20, 14, 10]);';
+const M11_BOX_DIMENSIONS = '20.0 × 14.0 × 10.0 mm';
+const M11_RESIZED_DIMENSIONS = '30.0 × 21.0 × 15.0 mm';
+const M11_STAMPED_DIMENSIONS = '30.0 × 21.0 × 16.2 mm';
+const M11_BOSL2_SCAD = [
+  'include <BOSL2/std.scad>',
+  'cuboid([36, 24, 14], rounding=3, edges="Z", anchor=BOTTOM);',
+].join('\n');
+const M11_BOSL2_DIMENSIONS = '36.0 × 24.0 × 14.0 mm';
+const M11_MCAD_SCAD = [
+  'use <MCAD/gears.scad>;',
+  'linear_extrude(height = 6) gear(number_of_teeth = 14, circular_pitch = 260);',
+].join('\n');
 
 interface MockContentPart {
   type: string;
@@ -665,6 +717,39 @@ async function downloadAndVerifyGlb(
   assert.equal(version, GLB_VERSION, `Expected GLB version ${GLB_VERSION}, got ${version}`);
   assert.equal(declaredLength, bytes.length, 'GLB header byteLength must match downloaded file size');
   return { byteLength: bytes.length, version };
+}
+
+async function downloadAndVerifyThreeMf(page: Page): Promise<{ byteLength: number }> {
+  const exportGroup = page.locator('.model-preview-export-group');
+  const threeMfButton = exportGroup.getByRole('button', { name: '3MF', exact: true });
+  await waitForEnabledState(threeMfButton, true, STEP_TIMEOUT_MS);
+  const downloadPromise = page.waitForEvent('download', { timeout: STEP_TIMEOUT_MS });
+  await threeMfButton.click();
+  const download = await downloadPromise;
+  assert.ok(
+    download.suggestedFilename().endsWith('.3mf'),
+    `Unexpected 3MF filename ${download.suggestedFilename()}`,
+  );
+  const bytes = await readFile(await download.path());
+  assert.ok(bytes.length > 100, `Downloaded 3MF must exceed 100 bytes, got ${bytes.length}`);
+  for (const [index, expectedByte] of ZIP_MAGIC_BYTES.entries()) {
+    assert.equal(bytes[index], expectedByte, `3MF ZIP header mismatch at byte ${index}`);
+  }
+  return { byteLength: bytes.length };
+}
+
+async function saveCodeInEditor(page: Page, scadCode: string, verifySnippet: string): Promise<void> {
+  const saveButton = page.getByRole('button', { name: 'Save as version' });
+  await page.locator('.cm-content').click();
+  await page.keyboard.press('ControlOrMeta+A');
+  await page.keyboard.insertText(scadCode);
+  await waitForVisibleText(page.locator('.cm-content'), verifySnippet, STEP_TIMEOUT_MS);
+  await waitForEnabledState(saveButton, true, STEP_TIMEOUT_MS);
+  await saveButton.click();
+}
+
+async function readDocumentTheme(page: Page): Promise<string | undefined> {
+  return await page.evaluate(() => document.documentElement.dataset.theme);
 }
 
 async function fetchAndVerifyBinaryStl(
@@ -2218,16 +2303,16 @@ function pickFarthestPointPair(
   return { pointA: bestA, pointB: bestB };
 }
 
-// Journey 10: Milestone 9 — 3DPrintSmith branding, one-click Dashboard Starter
-// Templates (Import CAD / STL & Phone Stand), Overhang (>45°) & Floating-Part
-// visualizer, 3D Ruler (Measure), multi-format STL/OBJ/GLB export, and mobile
-// 390×844 toolbar overflow audit.
+// Journey 10: Milestone 9 — 3DPrintSmith branding, Dashboard Quick Start Bar
+// (Import CAD / STL, Photo Lithophane, Browse Explore), Overhang (>45°) &
+// Floating-Part visualizer, 3D Ruler (Measure), multi-format STL/OBJ/GLB
+// export, and mobile 390×844 toolbar overflow audit.
 async function runM9Journey(
   tracker: FailureTracker,
   page: Page,
   baseUrl: string,
 ): Promise<void> {
-  await tracker.run('M9: 3DPrintSmith branding & Dashboard Starter Templates desktop capture', async () => {
+  await tracker.run('M9: 3DPrintSmith branding & Dashboard Quick Start bar desktop capture', async () => {
     await page.setViewportSize(DESKTOP_VIEWPORT);
     await page.goto(`${baseUrl}/`, { waitUntil: 'domcontentloaded' });
     await page.getByRole('heading', { name: 'My Projects' }).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
@@ -2239,32 +2324,34 @@ async function runM9Journey(
     assert.equal(await page.title(), BRAND_NAME, 'Document title must be 3DPrintSmith');
 
     await page.getByRole('button', { name: 'New Project' }).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
-    const templatesSection = page.locator('section.starter-templates');
-    await templatesSection.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
-    for (const templateTitle of ['Phone Stand', 'Snap-Fit Box', 'Keychain Tag', 'Import CAD / STL']) {
-      await templatesSection
-        .locator('button.starter-template-card', { hasText: templateTitle })
-        .waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
-    }
+    await assertAbsent(page.locator('section.starter-templates'), 'Old starter template cards must be removed');
+    const quickStart = page.locator('section.quick-start-bar');
+    await quickStart.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    await quickStart.getByRole('button', { name: 'Import CAD / STL' }).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    await quickStart.getByRole('button', { name: 'Photo Lithophane' }).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    await quickStart.getByRole('link', { name: 'Browse Explore' }).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+
     await auditPageLayout(
       {
-        label: 'alice m9 dashboard templates',
+        label: 'alice m9 dashboard quickstart',
         page,
         path: '/',
         waitUntilReady: async () => {},
       },
       'desktop 1280×800',
     );
-    await saveScreenshot(page, 'm9-dashboard-templates-desktop.png');
+    await saveScreenshot(page, 'm9-dashboard-quickstart-desktop.png');
   });
 
-  await tracker.run('M9: "Import CAD / STL" template opens directly on CAD Files tab (?tab=cad)', async () => {
+  await tracker.run('M9: "Import CAD / STL" quick-start opens directly on CAD Files tab (?tab=cad)', async () => {
     await page
-      .locator('section.starter-templates button.starter-template-card', { hasText: 'Import CAD / STL' })
+      .locator('section.quick-start-bar')
+      .getByRole('button', { name: 'Import CAD / STL' })
       .click();
     await page.waitForURL(/\/projects\/\d+\?tab=cad$/, { timeout: STEP_TIMEOUT_MS });
     const parsedUrl = new URL(page.url());
     assert.equal(parsedUrl.searchParams.get('tab'), 'cad', 'Import CAD / STL URL must include ?tab=cad');
+    await page.getByRole('heading', { name: 'CAD Import' }).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
 
     const cadTab = page.getByRole('tab', { name: /CAD Files/ });
     await cadTab.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
@@ -2272,26 +2359,44 @@ async function runM9Journey(
     await page.locator('.cad-dropzone').waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
   });
 
-  const phoneStandProjectId = await tracker.run(
-    'M9: "Phone Stand" template renders cleanly (0 floating parts) with Customize (4) sliders',
+  await tracker.run('M9: "Photo Lithophane" quick-start opens directly on Images tab', async () => {
+    await page.getByRole('link', { name: 'Dashboard', exact: true }).click();
+    await page.waitForURL(`${baseUrl}/`, { timeout: STEP_TIMEOUT_MS });
+    await page
+      .locator('section.quick-start-bar')
+      .getByRole('button', { name: 'Photo Lithophane' })
+      .click();
+    await page.waitForURL(/\/projects\/\d+$/, { timeout: STEP_TIMEOUT_MS });
+    await page.getByRole('heading', { name: 'Lithophane Project' }).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+
+    const imagesTab = page.getByRole('tab', { name: /Images/ });
+    await imagesTab.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    assert.equal(await imagesTab.getAttribute('aria-selected'), 'true', 'Images tab must open selected');
+    await page.locator('.image-panel').waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    await waitForDimensions(page, STARTER_DIMENSIONS);
+  });
+
+  const m9ProjectId = await tracker.run(
+    'M9: Parametric model renders cleanly (0 floating parts) with Customize (4) sliders',
     async () => {
       await page.getByRole('link', { name: 'Dashboard', exact: true }).click();
       await page.waitForURL(`${baseUrl}/`, { timeout: STEP_TIMEOUT_MS });
-      await page
-        .locator('section.starter-templates button.starter-template-card', { hasText: 'Phone Stand' })
-        .click();
+      await page.getByLabel('New project title').fill(M9_PROJECT_TITLE);
+      await page.getByRole('button', { name: 'New Project' }).click();
       await page.waitForURL(/\/projects\/\d+$/, { timeout: STEP_TIMEOUT_MS });
-      await page.getByRole('heading', { name: 'Phone Stand' }).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+      await page.getByRole('heading', { name: M9_PROJECT_TITLE }).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+      await waitForDimensions(page, STARTER_DIMENSIONS);
 
-      const dimensionsText = await waitForDimensionsMatch(page, /^75\.0 × 85\.0 × \d+\.\d mm$/);
-      assert.ok(dimensionsText.startsWith('75.0 × 85.0 × '), `Unexpected Phone Stand dimensions: ${dimensionsText}`);
+      await saveCodeInEditor(page, M9_PARAMETRIC_SCAD, 'wall = 3; // [2:6]');
+      await verifyVersionEntry(page, 2, 'Manual', true);
+      await waitForDimensions(page, M9_PARAMETRIC_DIMENSIONS);
       await assertAbsent(
         page.locator('.model-preview-floating-warning'),
-        'Phone Stand template must have 0 floating parts',
+        'Grounded parametric model must have 0 floating parts',
       );
 
       await waitForVisibleText(page.locator('.code-panel .customize-bar-toggle'), 'Customize (4)', STEP_TIMEOUT_MS);
-      for (const paramName of ['width', 'depth', 'tilt_angle', 'wall']) {
+      for (const paramName of ['width', 'depth', 'height', 'wall']) {
         await page.locator(`#scad-param-slider-${paramName}`).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
       }
       return extractProjectIdFromUrl(page.url());
@@ -2307,7 +2412,7 @@ async function runM9Journey(
     await waitForEnabledState(saveButton, true, STEP_TIMEOUT_MS);
     await saveButton.click();
 
-    await verifyVersionEntry(page, 2, 'Manual', true);
+    await verifyVersionEntry(page, 3, 'Manual', true);
     await waitForDimensions(page, M9_OVERHANG_DIMENSIONS);
 
     const floatingPill = page.locator('.model-preview-meta .model-preview-floating-warning');
@@ -2444,13 +2549,399 @@ async function runM9Journey(
       {
         label: 'alice m9 mobile toolbar',
         page,
-        path: `/projects/${phoneStandProjectId}`,
+        path: `/projects/${m9ProjectId}`,
         waitUntilReady: async () => {},
       },
       'narrow 390×844',
     );
     await saveScreenshot(page, 'm9-mobile-toolbar.png');
   });
+}
+
+// Journey 11: Milestone 10 + Milestone 11 — Dark/Light workshop theme toggle
+// with reload persistence, CSRF-clean starter template creation, full OpenSCAD
+// Customizer (number/string/boolean/enum + Reset defaults + Bob public
+// Customize & 3MF download + Watertight badge), curved arc (120°) & 360°
+// cylinder lithophanes + modal focus-trap/Escape + Backlit preview, extended
+// 3D Edit (Drop to Bed, Resize mm, Text Stamp with bundled fonts), Section Z
+// slicer & camera snap views, Version Diff modal + `from vN` branch badge, and
+// real in-browser BOSL2 + MCAD library compilation in the OpenSCAD Web Worker.
+async function runM11Journey(
+  tracker: FailureTracker,
+  alicePage: Page,
+  bobPage: Page,
+  baseUrl: string,
+): Promise<void> {
+  const m11ProjectId = await tracker.run(
+    'M11: Dark theme toggle persists across reload & New Project creates with HTTP 201 (CSRF clean)',
+    async () => {
+      await alicePage.setViewportSize(DESKTOP_VIEWPORT);
+      await bobPage.setViewportSize(DESKTOP_VIEWPORT);
+      await alicePage.goto(`${baseUrl}/`, { waitUntil: 'domcontentloaded' });
+      await alicePage.getByRole('heading', { name: 'My Projects' }).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+
+      const themeToggle = alicePage.locator('button.navbar-theme-toggle');
+      await themeToggle.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+      assert.equal(await readDocumentTheme(alicePage), 'light', 'Workshop theme must start in light mode');
+
+      await themeToggle.click();
+      assert.equal(await readDocumentTheme(alicePage), 'dark', 'Clicking theme toggle must set dataset.theme = dark');
+      assert.equal(await themeToggle.getAttribute('aria-label'), 'Switch to light theme');
+
+      await alicePage.reload({ waitUntil: 'domcontentloaded' });
+      await alicePage.getByRole('heading', { name: 'My Projects' }).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+      await alicePage.locator('section.quick-start-bar').waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+      assert.equal(await readDocumentTheme(alicePage), 'dark', 'Dark theme must persist across page.reload()');
+      assert.equal(await themeToggle.getAttribute('aria-label'), 'Switch to light theme');
+
+      await saveScreenshot(alicePage, 'm11-01-dashboard-dark.png');
+
+      await alicePage.getByLabel('New project title').fill(M11_PROJECT_TITLE);
+      const createResponsePromise = alicePage.waitForResponse(
+        (response) =>
+          response.url().endsWith('/api/projects') && response.request().method() === 'POST',
+        { timeout: STEP_TIMEOUT_MS },
+      );
+      await alicePage.getByRole('button', { name: 'New Project' }).click();
+      const createResponse = await createResponsePromise;
+      assert.equal(
+        createResponse.status(),
+        201,
+        `New Project creation must return 201 (CSRF same-origin), got ${createResponse.status()}`,
+      );
+
+      await alicePage.waitForURL(/\/projects\/\d+$/, { timeout: STEP_TIMEOUT_MS });
+      await alicePage.getByRole('heading', { name: M11_PROJECT_TITLE }).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+      await waitForDimensions(alicePage, STARTER_DIMENSIONS);
+      return extractProjectIdFromUrl(alicePage.url());
+    },
+  );
+
+  await tracker.run(
+    'M11: Full Customizer (number/string/boolean/enum), Reset defaults, Watertight badge & Bob public Customize + 3MF download',
+    async () => {
+      await saveCodeInEditor(alicePage, M11_CUSTOMIZER_SCAD, 'shape_mode = "box";');
+      await verifyVersionEntry(alicePage, 2, 'Manual', true);
+      await waitForDimensions(alicePage, M11_CUSTOMIZER_BASE_DIMENSIONS);
+
+      const watertightBadge = alicePage.locator('.model-preview-mesh-badge-ok');
+      await waitForVisibleText(watertightBadge, 'Watertight', STEP_TIMEOUT_MS);
+      await waitForVisibleText(alicePage.locator('.code-panel .customize-bar-toggle'), 'Customize (4)', STEP_TIMEOUT_MS);
+
+      const widthSlider = alicePage.locator('#scad-param-slider-block_w');
+      const widthNumber = alicePage.locator('#scad-param-number-block_w');
+      const labelInput = alicePage.locator('#scad-param-string-tag_label');
+      const bossCheckbox = alicePage.locator('#scad-param-bool-add_boss');
+      const modeSelect = alicePage.locator('#scad-param-enum-shape_mode');
+
+      await widthSlider.fill('30');
+      assert.equal(await widthNumber.inputValue(), '30', 'Number input must sync with slider');
+      await waitForDimensions(alicePage, M11_CUSTOMIZER_WIDENED_DIMENSIONS);
+
+      await labelInput.fill('3D');
+      assert.equal(await labelInput.inputValue(), '3D', 'String Customizer input must accept edits');
+
+      await bossCheckbox.check();
+      await waitForDimensions(alicePage, M11_CUSTOMIZER_BOSS_DIMENSIONS);
+
+      await modeSelect.selectOption('1');
+      await waitForDimensions(alicePage, M11_CUSTOMIZER_ENUM_DIMENSIONS);
+
+      const resetButton = alicePage.locator('button.customize-bar-reset');
+      await resetButton.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+      await resetButton.click();
+
+      await resetButton.waitFor({ state: 'hidden', timeout: STEP_TIMEOUT_MS });
+      await waitForDimensions(alicePage, M11_CUSTOMIZER_BASE_DIMENSIONS);
+      assert.equal(await widthNumber.inputValue(), '24', 'Reset defaults must restore numeric param');
+      assert.equal(await labelInput.inputValue(), 'PS', 'Reset defaults must restore string param');
+      assert.equal(await bossCheckbox.isChecked(), false, 'Reset defaults must restore boolean param');
+      assert.equal(await modeSelect.inputValue(), '0', 'Reset defaults must restore enum param');
+
+      await alicePage.getByRole('button', { name: 'Make Public' }).click();
+      await alicePage.getByRole('button', { name: 'Make Private' }).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+
+      await bobPage.goto(`${baseUrl}/projects/${m11ProjectId}`, { waitUntil: 'domcontentloaded' });
+      await waitForDimensions(bobPage, M11_CUSTOMIZER_BASE_DIMENSIONS);
+      await bobPage.locator('.code-panel-readonly').waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+      await waitForVisibleText(bobPage.locator('.code-panel .customize-bar-toggle'), 'Customize (4)', STEP_TIMEOUT_MS);
+      await waitForVisibleText(
+        bobPage.locator('.customize-bar-hint'),
+        'Previewing custom values — download STL/3MF above',
+        STEP_TIMEOUT_MS,
+      );
+
+      await bobPage.locator('#scad-param-slider-block_w').fill('34');
+      await bobPage.locator('#scad-param-bool-add_boss').check();
+      await waitForDimensions(bobPage, M11_CUSTOMIZER_BOB_DIMENSIONS);
+      await waitForVisibleText(bobPage.locator('.model-preview-mesh-badge-ok'), 'Watertight', STEP_TIMEOUT_MS);
+
+      const threeMf = await downloadAndVerifyThreeMf(bobPage);
+      assert.ok(threeMf.byteLength > 200, `Expected valid 3MF archive size > 200 bytes, got ${threeMf.byteLength}`);
+    },
+  );
+
+  await tracker.run(
+    'M11: Modal focus-trap/Escape, Curved Arc (120°) & 360° Cylinder lithophanes + Backlit dark screenshot',
+    async () => {
+      const pngBytes = await createContrastPng(alicePage);
+      await alicePage.locator('input.image-panel-file-input').setInputFiles({
+        name: M11_LITHO_FILENAME,
+        mimeType: 'image/png',
+        buffer: pngBytes,
+      });
+      const uploaded = imageItem(alicePage, M11_LITHO_FILENAME);
+      await uploaded.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+
+      const lithoTrigger = uploaded.getByRole('button', { name: 'Lithophane' });
+      await lithoTrigger.click();
+      const dialog = alicePage.getByRole('dialog', { name: 'Generate Lithophane' });
+      await dialog.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+
+      const focusInsideOnOpen = await dialog.evaluate((el) => el.contains(document.activeElement));
+      assert.equal(focusInsideOnOpen, true, 'Modal focus trap must move focus inside Lithophane dialog on open');
+
+      await alicePage.keyboard.press('Shift+Tab');
+      const focusInsideAfterShiftTab = await dialog.evaluate((el) => el.contains(document.activeElement));
+      assert.equal(focusInsideAfterShiftTab, true, 'Shift+Tab must remain trapped inside Lithophane dialog');
+
+      await alicePage.keyboard.press('Tab');
+      const focusInsideAfterTab = await dialog.evaluate((el) => el.contains(document.activeElement));
+      assert.equal(focusInsideAfterTab, true, 'Tab must remain trapped inside Lithophane dialog');
+
+      await alicePage.keyboard.press('Escape');
+      await dialog.waitFor({ state: 'hidden', timeout: STEP_TIMEOUT_MS });
+      const triggerRestored = await lithoTrigger.evaluate((el) => document.activeElement === el);
+      assert.equal(triggerRestored, true, 'Closing modal with Escape must restore focus to triggering button');
+
+      // Reopen and generate a 120° Curved Arc lithophane.
+      await lithoTrigger.click();
+      await dialog.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+      const arcButton = dialog.getByRole('button', { name: 'Curved Arc', exact: true });
+      await arcButton.click();
+      assert.equal(await arcButton.getAttribute('aria-pressed'), 'true', 'Curved Arc shape must activate');
+      await waitForVisibleText(dialog.locator('.lithophane-slider-value'), '120°', STEP_TIMEOUT_MS);
+      await dialog.getByLabel('Width (mm)', { exact: true }).fill('40');
+      await waitForVisibleText(dialog.locator('.lithophane-estimate'), '120°', STEP_TIMEOUT_MS);
+      await dialog.getByRole('button', { name: 'Generate Lithophane' }).click();
+      await dialog.waitFor({ state: 'hidden', timeout: RENDER_TIMEOUT_MS });
+
+      await verifyVersionEntry(alicePage, 3, 'Lithophane', true);
+      await waitForVisibleText(
+        versionItem(alicePage, 3).locator('.version-prompt'),
+        'Curved lithophane (120°, 40mm)',
+        STEP_TIMEOUT_MS,
+      );
+      await waitForVisibleText(alicePage.locator('.cm-content'), 'import("cad_', STEP_TIMEOUT_MS);
+      await waitForVisibleText(alicePage.getByRole('tab', { name: /CAD Files/ }), 'CAD Files (1)', STEP_TIMEOUT_MS);
+      await waitForDimensionsMatch(alicePage, /^[1-9]\d*\.\d × [1-9]\d*\.\d × 25\.0 mm$/);
+      await waitForVisibleText(alicePage.locator('.model-preview-mesh-badge-ok'), 'Watertight', STEP_TIMEOUT_MS);
+
+      // Generate a 360° Cylinder lithophane as well.
+      await lithoTrigger.click();
+      await dialog.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+      const cylinderButton = dialog.getByRole('button', { name: '360° Cylinder', exact: true });
+      await cylinderButton.click();
+      assert.equal(await cylinderButton.getAttribute('aria-pressed'), 'true', '360° Cylinder shape must activate');
+      await dialog.getByLabel('Circumference (mm)', { exact: true }).fill('48');
+      await waitForVisibleText(dialog.locator('.lithophane-estimate'), 'Estimated cylinder: Ø', STEP_TIMEOUT_MS);
+      await dialog.getByRole('button', { name: 'Generate Lithophane' }).click();
+      await dialog.waitFor({ state: 'hidden', timeout: RENDER_TIMEOUT_MS });
+
+      await verifyVersionEntry(alicePage, 4, 'Lithophane', true);
+      await waitForVisibleText(
+        versionItem(alicePage, 4).locator('.version-prompt'),
+        'Cylinder lithophane (48mm)',
+        STEP_TIMEOUT_MS,
+      );
+      await waitForVisibleText(alicePage.getByRole('tab', { name: /CAD Files/ }), 'CAD Files (2)', STEP_TIMEOUT_MS);
+      await waitForDimensionsMatch(alicePage, /^[1-9]\d*\.\d × [1-9]\d*\.\d × 30\.0 mm$/);
+      await waitForVisibleText(alicePage.locator('.model-preview-mesh-badge-ok'), 'Watertight', STEP_TIMEOUT_MS);
+
+      // Toggle Backlit lithophane preview mode and capture dark screenshot.
+      const backlitButton = alicePage.locator('.model-preview-actions').getByRole('button', { name: 'Backlit', exact: true });
+      assert.equal(await backlitButton.getAttribute('aria-pressed'), 'false', 'Backlit must start inactive');
+      await backlitButton.click();
+      assert.equal(await backlitButton.getAttribute('aria-pressed'), 'true', 'Backlit must toggle active');
+      await captureWebGlDataUrl(alicePage);
+      await saveScreenshot(alicePage, 'm11-02-backlit-dark.png');
+
+      await backlitButton.click();
+      assert.equal(await backlitButton.getAttribute('aria-pressed'), 'false', 'Backlit must toggle back off');
+    },
+  );
+
+  await tracker.run(
+    'M11: Extended 3D Edit (Drop to Bed, Resize mm, Text Stamp) + Section Z slicer & Camera Snap views',
+    async () => {
+      await saveCodeInEditor(alicePage, M11_FLOATING_BOX_SCAD, 'translate([0, 0, 5])');
+      await verifyVersionEntry(alicePage, 5, 'Manual', true);
+      await waitForDimensions(alicePage, M11_BOX_DIMENSIONS);
+
+      const edit3dButton = alicePage.locator('.model-preview-actions').getByRole('button', { name: '3D Edit' });
+      await edit3dButton.click();
+      assert.equal(await edit3dButton.getAttribute('aria-pressed'), 'true');
+      const toolbar = alicePage.locator('.edit3d-toolbar');
+      await toolbar.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+
+      // Drop to Bed lowers rawMinZ from 5 mm to 0 mm, then disables once grounded.
+      const dropToBedButton = toolbar.getByRole('button', { name: 'Drop to Bed', exact: true });
+      await waitForEnabledState(dropToBedButton, true, STEP_TIMEOUT_MS);
+      await dropToBedButton.click();
+      await verifyVersionEntry(alicePage, 6, 'Manual', true);
+      await waitForDimensions(alicePage, M11_BOX_DIMENSIONS);
+      await waitForEnabledState(dropToBedButton, false, STEP_TIMEOUT_MS);
+
+      // Resize (mm) with aspect ratio locked scales 20×14×10 -> 30×21×15 mm.
+      const resizeButton = toolbar.getByRole('button', { name: 'Resize (mm)', exact: true });
+      await resizeButton.click();
+      assert.equal(await resizeButton.getAttribute('aria-pressed'), 'true');
+      const subbar = toolbar.locator('.edit3d-subbar');
+      await subbar.getByLabel('Target X (mm)', { exact: true }).fill('30');
+      assert.equal(await subbar.getByLabel('Target Y (mm)', { exact: true }).inputValue(), '21.0');
+      assert.equal(await subbar.getByLabel('Target Z (mm)', { exact: true }).inputValue(), '15.0');
+      await subbar.getByRole('button', { name: 'Apply', exact: true }).click();
+      await verifyVersionEntry(alicePage, 7, 'Manual', true);
+      await waitForDimensions(alicePage, M11_RESIZED_DIMENSIONS);
+      await waitForVisibleText(alicePage.locator('.model-preview-mesh-badge-ok'), 'Watertight', STEP_TIMEOUT_MS);
+
+      // Text Stamp: test Emboss/Deboss toggle and compile embossed text with bundled fonts.
+      const stampButton = toolbar.getByRole('button', { name: 'Text Stamp', exact: true });
+      await stampButton.click();
+      assert.equal(await stampButton.getAttribute('aria-pressed'), 'true');
+      const embossBtn = subbar.getByRole('button', { name: 'Emboss', exact: true });
+      const debossBtn = subbar.getByRole('button', { name: 'Deboss', exact: true });
+      assert.equal(await embossBtn.getAttribute('aria-pressed'), 'true');
+      await debossBtn.click();
+      assert.equal(await debossBtn.getAttribute('aria-pressed'), 'true');
+      await embossBtn.click();
+      assert.equal(await embossBtn.getAttribute('aria-pressed'), 'true');
+
+      await subbar.getByLabel('Stamp label', { exact: true }).fill('M11');
+      await subbar.getByRole('button', { name: 'Apply Stamp', exact: true }).click();
+      await verifyVersionEntry(alicePage, 8, 'Manual', true);
+      await waitForDimensions(alicePage, M11_STAMPED_DIMENSIONS);
+      await waitForVisibleText(alicePage.locator('.model-preview-mesh-badge-ok'), 'Watertight', STEP_TIMEOUT_MS);
+      const stampedStl = await downloadAndVerifyStl(alicePage);
+      assert.ok(stampedStl.triangleCount > 12, `Text stamp must add text triangles, got ${stampedStl.triangleCount}`);
+
+      // Close 3D Edit before testing Section slicer and Camera Snap views.
+      await edit3dButton.click();
+      assert.equal(await edit3dButton.getAttribute('aria-pressed'), 'false');
+
+      const sectionButton = alicePage.locator('.model-preview-actions').getByRole('button', { name: 'Section', exact: true });
+      const frameBeforeSection = await captureWebGlDataUrl(alicePage);
+      await sectionButton.click();
+      assert.equal(await sectionButton.getAttribute('aria-pressed'), 'true');
+      const sectionBar = alicePage.locator('.model-preview-section-bar');
+      await sectionBar.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+      await sectionBar.locator('.model-preview-section-slider').fill('6');
+      await waitForVisibleText(sectionBar.locator('.model-preview-section-readout'), '6.0 / 16.2 mm', STEP_TIMEOUT_MS);
+      const frameWithSection = await captureWebGlDataUrl(alicePage);
+      assert.notEqual(
+        frameWithSection,
+        frameBeforeSection,
+        'Enabling Section Z cross-section slider must visually clip the 3D mesh',
+      );
+      await sectionBar.locator('.model-preview-section-close').click();
+      assert.equal(await sectionButton.getAttribute('aria-pressed'), 'false');
+
+      const cameraStrip = alicePage.locator('.model-preview-camera-strip');
+      await cameraStrip.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+      assert.equal(await cameraStrip.getByRole('button', { name: 'Iso', exact: true }).getAttribute('aria-pressed'), 'true');
+      for (const presetLabel of ['Top', 'Front', 'Side', 'Iso']) {
+        const presetButton = cameraStrip.getByRole('button', { name: presetLabel, exact: true });
+        await presetButton.click();
+        assert.equal(
+          await presetButton.getAttribute('aria-pressed'),
+          'true',
+          `Camera preset ${presetLabel} must activate`,
+        );
+      }
+    },
+  );
+
+  await tracker.run(
+    'M11: Restore branch badge (`from v2`) & Version Diff (`Compare`) modal + Escape close',
+    async () => {
+      await versionItem(alicePage, 2).getByRole('button', { name: 'Restore', exact: true }).click();
+      await verifyVersionEntry(alicePage, 9, 'Restore', true);
+      await waitForVisibleText(versionItem(alicePage, 9).locator('.version-branch-badge'), 'from v2', STEP_TIMEOUT_MS);
+      await waitForDimensions(alicePage, M11_CUSTOMIZER_BASE_DIMENSIONS);
+
+      await versionItem(alicePage, 8).getByRole('button', { name: 'Compare', exact: true }).click();
+      const diffDialog = alicePage.getByRole('dialog', { name: /Compare v8 → v9/ });
+      await diffDialog.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+
+      const diffScroll = diffDialog.locator('.version-diff-scroll');
+      await diffScroll.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+      assert.equal(await diffScroll.getAttribute('tabindex'), '0', 'Diff scroll region must be keyboard scrollable (tabIndex=0)');
+      assert.ok((await diffDialog.locator('.version-diff-line-add').count()) > 0, 'Diff modal must show added (+) lines');
+      assert.ok((await diffDialog.locator('.version-diff-line-remove').count()) > 0, 'Diff modal must show removed (-) lines');
+
+      await saveScreenshot(alicePage, 'm11-03-diff-modal-dark.png');
+
+      await alicePage.keyboard.press('Escape');
+      await diffDialog.waitFor({ state: 'hidden', timeout: STEP_TIMEOUT_MS });
+    },
+  );
+
+  await tracker.run(
+    'M11: Real in-browser BOSL2 (/libraries/bosl2.zip) & MCAD compilation + Light & Mobile screenshots',
+    async () => {
+      let bosl2Status: number | null = null;
+      const onResponse = (response: Response): void => {
+        if (response.url().endsWith('/libraries/bosl2.zip')) {
+          bosl2Status = response.status();
+        }
+      };
+      const aliceBrowserContext = alicePage.context();
+      aliceBrowserContext.on('response', onResponse);
+      try {
+        await saveCodeInEditor(alicePage, M11_BOSL2_SCAD, 'include <BOSL2/std.scad>');
+        await verifyVersionEntry(alicePage, 10, 'Manual', true);
+        await waitForDimensions(alicePage, M11_BOSL2_DIMENSIONS);
+      } finally {
+        aliceBrowserContext.off('response', onResponse);
+      }
+
+      assert.equal(bosl2Status, 200, `Expected openscadWorker to fetch /libraries/bosl2.zip with HTTP 200, got ${String(bosl2Status)}`);
+      await assertAbsent(alicePage.locator('.model-preview-error'), 'BOSL2 compilation must succeed with 0 errors');
+      await waitForVisibleText(alicePage.locator('.model-preview-mesh-badge-ok'), 'Watertight', STEP_TIMEOUT_MS);
+      await captureWebGlDataUrl(alicePage);
+      await saveScreenshot(alicePage, 'm11-04-bosl2-studio-dark.png');
+
+      // Toggle back to Light mode and capture matching BOSL2 light studio screenshot.
+      const themeToggle = alicePage.locator('button.navbar-theme-toggle');
+      await themeToggle.click();
+      assert.equal(await readDocumentTheme(alicePage), 'light', 'Theme toggle must return to light mode');
+      await captureWebGlDataUrl(alicePage);
+      await saveScreenshot(alicePage, 'm11-05-bosl2-studio-light.png');
+
+      // Compile MCAD gear via @lofcz/openscad-wasm/mcad lazy loader.
+      await saveCodeInEditor(alicePage, M11_MCAD_SCAD, 'use <MCAD/gears.scad>;');
+      await verifyVersionEntry(alicePage, 11, 'Manual', true);
+      await waitForDimensionsMatch(alicePage, /^[1-9]\d*\.\d × [1-9]\d*\.\d × 6\.0 mm$/);
+      await assertAbsent(alicePage.locator('.model-preview-error'), 'MCAD compilation must succeed with 0 errors');
+      await waitForVisibleText(alicePage.locator('.model-preview-mesh-badge-ok'), 'Watertight', STEP_TIMEOUT_MS);
+
+      // Switch back to Dark mode at mobile viewport (390×844), audit overflow & capture screenshot.
+      await themeToggle.click();
+      assert.equal(await readDocumentTheme(alicePage), 'dark', 'Theme toggle must re-enter dark mode');
+      await alicePage.setViewportSize(NARROW_VIEWPORT);
+      await captureWebGlDataUrl(alicePage);
+      await auditPageLayout(
+        {
+          label: 'alice m11 mobile dark studio',
+          page: alicePage,
+          path: `/projects/${m11ProjectId}`,
+          waitUntilReady: async () => {},
+        },
+        'narrow 390×844',
+      );
+      await saveScreenshot(alicePage, 'm11-06-mobile-dark.png');
+    },
+  );
 }
 
 async function runE2eSuite(): Promise<void> {
@@ -2530,12 +3021,15 @@ async function runE2eSuite(): Promise<void> {
     await runMobileCadAudit(tracker, alicePage, baseUrl, aliceProjectId);
     await runMobileCustomizeAudit(tracker, alicePage, baseUrl, m8ProjectId);
 
-    console.log('Journey 10: M9 Starter Templates, Overhangs/Floating, 3D Ruler, Multi-Format Export & Mobile Audit');
+    console.log('Journey 10: M9 Quick Start Bar, Overhangs/Floating, 3D Ruler, Multi-Format Export & Mobile Audit');
     await runM9Journey(tracker, alicePage, baseUrl);
+
+    console.log('Journey 11: M10 + M11 Full Studio, BOSL2/MCAD, Dark Mode & Accessibility');
+    await runM11Journey(tracker, alicePage, bobPage, baseUrl);
 
     assert.deepEqual(llm.takeRequests(), [], 'No unexpected LLM requests may be sent');
     tracker.throwIfFailed();
-    console.log('Playwright full-workflow browser E2E suite passed (10 journeys).');
+    console.log('Playwright full-workflow browser E2E suite passed (11 journeys).');
   } finally {
     if (bobContext !== null) {
       await bobContext.close();

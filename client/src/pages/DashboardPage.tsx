@@ -1,8 +1,7 @@
-import { Link } from 'react-router-dom';
 import ErrorBanner from '../components/ErrorBanner';
 import NewProjectForm from '../components/NewProjectForm';
 import ProjectCard from '../components/ProjectCard';
-import StarterTemplates from '../components/StarterTemplates';
+import QuickStartBar from '../components/QuickStartBar';
 import { useProjects } from '../hooks/useProjects';
 import './DashboardPage.css';
 
@@ -26,7 +25,7 @@ export default function DashboardPage() {
         </div>
       </div>
       <NewProjectForm onCreate={workspace.createProject} />
-      <StarterTemplates onCreateTemplate={workspace.createProjectFromTemplate} />
+      <QuickStartBar onCreate={workspace.createProject} />
       {workspace.error.length > 0 && <ErrorBanner message={workspace.error} />}
       {workspace.projects.length === 0 ? (
         <section className="card dashboard-empty">
@@ -42,9 +41,6 @@ export default function DashboardPage() {
           ))}
         </div>
       )}
-      <p className="dashboard-explore muted">
-        Looking for inspiration? <Link to="/explore">Browse Explore</Link>.
-      </p>
     </main>
   );
 }

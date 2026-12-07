@@ -8,7 +8,6 @@ interface UseProjectsValue {
   loading: boolean;
   error: string;
   createProject: (title: string) => Promise<ProjectDetail>;
-  createProjectFromTemplate: (title: string, scadCode: string | null) => Promise<ProjectDetail>;
   deleteProject: (projectId: number) => Promise<void>;
 }
 
@@ -59,15 +58,6 @@ export function useProjects(): UseProjectsValue {
     return created;
   }, []);
 
-  const createProjectFromTemplate = useCallback(
-    async (title: string, scadCode: string | null): Promise<ProjectDetail> => {
-      const created = await projectsApi.createProjectFromTemplate(title, scadCode);
-      setProjects((current) => [toSummary(created), ...current]);
-      return created;
-    },
-    [],
-  );
-
   const deleteProject = useCallback(async (projectId: number): Promise<void> => {
     await projectsApi.deleteProject(projectId);
     setProjects((current) => current.filter((project) => project.projectId !== projectId));
@@ -78,7 +68,6 @@ export function useProjects(): UseProjectsValue {
     loading,
     error,
     createProject,
-    createProjectFromTemplate,
     deleteProject,
   };
 }
