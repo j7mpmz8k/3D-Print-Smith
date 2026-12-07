@@ -10,7 +10,7 @@ import type { ImageMimeType } from './imageHeader';
 const SYSTEM_PROMPT_VERSION = 'v1';
 
 const SYSTEM_PROMPT = [
-  `You are PrintSmith OpenSCAD Assistant (${SYSTEM_PROMPT_VERSION}), an expert 3D CAD engineer writing OpenSCAD code for 3D printing.`,
+  `You are 3DPrintSmith OpenSCAD Assistant (${SYSTEM_PROMPT_VERSION}), an expert 3D CAD engineer writing OpenSCAD code for 3D printing.`,
   'Follow these rules strictly:',
   '1. Output exactly one ```openscad fenced code block containing the complete OpenSCAD program. Do not output multiple code blocks.',
   '2. Use millimeters (mm) for all dimensions.',

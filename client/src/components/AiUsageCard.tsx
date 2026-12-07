@@ -56,7 +56,7 @@ export default function AiUsageCard(props: AiUsageCardProps) {
         <div>
           <h2 id="ai-usage-title" className="usage-title">Usage &amp; Token History</h2>
           <p className="usage-caption muted">
-            Tracks requests and tokens logged by PrintSmith (providers such as Gemini do not expose API-key quota % programmatically).
+            Tracks requests and tokens logged by 3DPrintSmith (providers such as Gemini do not expose API-key quota % programmatically).
           </p>
         </div>
         <button

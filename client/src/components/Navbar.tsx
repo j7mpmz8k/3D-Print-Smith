@@ -24,7 +24,7 @@ export default function Navbar() {
   return (
     <header className="navbar">
       <Link to="/" className="navbar-brand">
-        PrintSmith
+        3DPrintSmith
       </Link>
       <nav className="navbar-links" aria-label="Primary">
         {!auth.loading && user === null && (

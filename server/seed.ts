@@ -25,7 +25,7 @@ const STORAGE_BOX_TITLE = 'Snap-Fit Storage Box';
 const MOUNTAIN_DESCRIPTION =
   'A backlit lithophane of a mountain silhouette at sunset. The 64x48 ' +
   'grayscale heightmap ships as the project image and the OpenSCAD relief ' +
-  'was generated from it with PrintSmith. Slice it upright in white or ' +
+  'was generated from it with 3DPrintSmith. Slice it upright in white or ' +
   'warm-white filament and hold it in front of a light for the full effect.';
 const PHONE_STAND_DESCRIPTION =
   'A parametric desktop phone stand. The back support leans at back_angle ' +

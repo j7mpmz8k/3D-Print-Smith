@@ -540,3 +540,34 @@ interface AiUsageSummary {
   - **Multi-format export:** keeps primary **`Download STL`** button untouched and adds **`OBJ`** and **`GLB`** export buttons (or compact export selector) right alongside it.
 - `DashboardPage` + `StarterTemplates` + `AssetsPanel`:
   - Renders 4 one-click starter template cards below `NewProjectForm`; `AssetsPanel` honors `?tab=cad` query parameter on initial project load.
+
+---
+
+## 15. Client Contracts — 3D Creation & Inspection Studio (Milestone 10)
+
+Zero new database migrations or npm dependencies; builds strictly on existing PostgreSQL tables (`projects`, `versions`, `images`, `cad_assets`), bundled Three.js + `fflate`, and `@lofcz/openscad-wasm`.
+
+### Pure Domain Libraries (`client/src/lib/` — ZERO React imports)
+- `curvedLithophane.ts`:
+  - `LithophaneShape = 'flat' | 'arc' | 'cylinder'`.
+  - `generateCurvedLithophaneStl(luminanceGrid: Uint8Array, gridWidth: number, gridHeight: number, options: CurvedLithophaneOptions): ArrayBuffer` — generates watertight canonical binary STL (`84 + triCount * 50`, `<= 500000` tris, finite float32, `minZ === 0`) for freestanding `'arc'` (`60°–240°`, default `120°`) and `'cylinder'` (`360°` hollow lamp) lithophanes with optional top/bottom rims.
+- `meshExporter.ts`:
+  - Expands `ExportFormat` to `'stl' | 'obj' | 'glb' | '3mf'`.
+  - `convertGeometryTo3mf(geometry: THREE.BufferGeometry): Uint8Array` builds a valid `.3mf` ZIP archive (`[Content_Types].xml`, `_rels/.rels`, `3D/3dmodel.model` with `unit="millimeter"`) using bundled `three/examples/jsm/libs/fflate.module.js`.
+- `printabilityCheck.ts`:
+  - Extends `PrintabilityAnalysis` with `openEdgeCount: number` and `isWatertight: boolean` (derived from quantized directed half-edge pairing across all finite triangles).
+- `scadParams.ts`:
+  - Extends `ScadParameter` to support `'number' | 'string' | 'boolean' | 'enum'` (`// [a, b, c]` or `// [10:Small, 20:Large]`) while remaining 100% backwards-compatible with existing numeric slider behavior and `updateScadParameter(code, name, nextVal)`.
+- `scadTransforms.ts`:
+  - Adds `applyScadLayFlat(scadCode, faceNormal)`, `applyScadDropToBed(scadCode, rawMinZ)`, `applyScadResizeToMm(scadCode, currentSize, targetMm, lockAspect)`, `applyScadDrillHole(scadCode, hitPoint, diameterMm, modelBounds)`, and `applyScadTextStamp(scadCode, label, mode, fontSizeMm, depthMm, centerXY, topZ)` — preserving root `use`/`include` and Customize parameters.
+- `lineDiff.ts`:
+  - `computeLineDiff(oldText: string, newText: string): DiffLine[]` — clean line-by-line LCS diff for Version Compare modal.
+- `openScadRenderer.ts` & `useOpenScad.ts`:
+  - Exposes `cancelRender()` (terminating and resetting the active OpenSCAD worker cleanly) and `elapsedMs` timer during active compiles.
+
+### UI & Workshop Capabilities
+- **Lithophanes:** Shape picker (`Flat Plate`, `Curved Arc`, `360° Cylinder`) in `LithophaneForm` (curved/cylinder upload binary STL as `cad_<id>.stl` + `'lithophane'` version) + **Backlit** preview mode in `PreviewScene`/`ModelPreview`.
+- **Customizer:** Full `number`/`string`/`boolean`/`enum` controls + `Reset defaults` + unlocked on public read-only projects for live preview & direct STL/3MF/OBJ/GLB download.
+- **3D Edit:** `Lay Flat`, `Drop to Bed`, `Resize (mm)`, `Drill Hole` (`M3`/`M4`/`M5`/custom click-on-mesh), and `Text Stamp` (`Emboss`/`Deboss`).
+- **Inspection & Export:** Real-time Z `Cross-Section` clipping-plane slider, quick camera views (`Top`/`Front`/`Side`/`Iso`), `.3MF` export, `Watertight` / `Open edges` badge, and live `Compiling… Xs [Cancel]` banner.
+- **Workshop UX:** `VersionDiffModal` (`Compare`) + `from vN` branch badge in `VersionTimeline`, Light/Dark theme toggle in `Navbar` (`[data-theme="dark"]` in `global.css`), keyboard shortcuts (`F`, `W`, `M`, `Ctrl+S`, `Esc`), and workspace-wide drag-and-drop file upload.

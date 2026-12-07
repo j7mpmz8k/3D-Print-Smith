@@ -126,6 +126,17 @@ const CAD_SVG_DIMENSIONS = '20.0 × 20.0 × 5.0 mm';
 const CAD_AI_PROMPT = 'Drill a 6mm through-hole in the center of the imported box';
 const LATEST_ALICE_VERSION_NUMBER = 10;
 
+const BRAND_NAME = '3DPrintSmith';
+const GLB_MAGIC = 0x46546c67;
+const GLB_VERSION = 2;
+const M9_OVERHANG_FLOATING_SCAD = [
+  'cube([20, 20, 4]);',
+  'translate([0, 0, 4]) cube([6, 20, 12]);',
+  'translate([0, 0, 14]) cube([20, 20, 4]);',
+  'translate([30, 0, 8]) cube([8, 8, 8]);',
+].join('\n');
+const M9_OVERHANG_DIMENSIONS = '38.0 × 20.0 × 18.0 mm';
+
 interface MockContentPart {
   type: string;
   text: string | undefined;
@@ -488,6 +499,28 @@ async function pressRepeatedly(locator: Locator, key: string, count: number): Pr
   }
 }
 
+// Waits for the preview to show dimensions matching `pattern` for the active
+// version and fails fast on an OpenSCAD compile error.
+async function waitForDimensionsMatch(page: Page, pattern: RegExp): Promise<string> {
+  const dimensions = page.locator('.model-preview-dimensions');
+  const compileError = page.locator('.model-preview-error');
+  await dimensions.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+  const deadline = Date.now() + RENDER_TIMEOUT_MS;
+  let lastText = '';
+  while (Date.now() < deadline) {
+    if ((await compileError.count()) > 0) {
+      throw new Error(`3D preview error while waiting for ${String(pattern)}: ${String(await compileError.first().textContent())}`);
+    }
+    const text = await dimensions.textContent();
+    lastText = text === null ? '' : text.replace(/\s+/g, ' ').trim();
+    if (pattern.test(lastText)) {
+      return lastText;
+    }
+    await sleep(150);
+  }
+  throw new Error(`Timed out waiting for 3D dimensions matching ${String(pattern)}, last saw "${lastText}"`);
+}
+
 // Waits for the preview to show exactly `expected` for the active version (no
 // "(previous version)" suffix) and fails fast on an OpenSCAD compile error.
 async function waitForDimensions(page: Page, expected: string): Promise<void> {
@@ -578,6 +611,60 @@ async function downloadAndVerifyStl(page: Page): Promise<{ byteLength: number; t
   assert.ok(download.suggestedFilename().endsWith('.stl'), `Unexpected STL filename ${download.suggestedFilename()}`);
   const bytes = await readFile(await download.path());
   return verifyBinaryStlBytes(bytes, 'Downloaded STL');
+}
+
+async function downloadAndVerifyObj(
+  page: Page,
+): Promise<{ byteLength: number; vertexCount: number; faceCount: number }> {
+  const exportGroup = page.locator('.model-preview-export-group');
+  const objButton = exportGroup.getByRole('button', { name: 'OBJ', exact: true });
+  await waitForEnabledState(objButton, true, STEP_TIMEOUT_MS);
+  const downloadPromise = page.waitForEvent('download', { timeout: STEP_TIMEOUT_MS });
+  await objButton.click();
+  const download = await downloadPromise;
+  assert.ok(
+    download.suggestedFilename().endsWith('.obj'),
+    `Unexpected OBJ filename ${download.suggestedFilename()}`,
+  );
+  const bytes = await readFile(await download.path());
+  assert.ok(bytes.length > 100, `Downloaded OBJ must exceed 100 bytes, got ${bytes.length}`);
+  const text = bytes.toString('utf8');
+  let vertexCount = 0;
+  let faceCount = 0;
+  for (const line of text.split(/\r?\n/)) {
+    if (line.startsWith('v ')) {
+      vertexCount += 1;
+    } else if (line.startsWith('f ')) {
+      faceCount += 1;
+    }
+  }
+  assert.ok(vertexCount > 0, 'Downloaded OBJ must contain vertex ("v ") lines');
+  assert.ok(faceCount > 0, 'Downloaded OBJ must contain face ("f ") lines');
+  return { byteLength: bytes.length, vertexCount, faceCount };
+}
+
+async function downloadAndVerifyGlb(
+  page: Page,
+): Promise<{ byteLength: number; version: number }> {
+  const exportGroup = page.locator('.model-preview-export-group');
+  const glbButton = exportGroup.getByRole('button', { name: 'GLB', exact: true });
+  await waitForEnabledState(glbButton, true, STEP_TIMEOUT_MS);
+  const downloadPromise = page.waitForEvent('download', { timeout: STEP_TIMEOUT_MS });
+  await glbButton.click();
+  const download = await downloadPromise;
+  assert.ok(
+    download.suggestedFilename().endsWith('.glb'),
+    `Unexpected GLB filename ${download.suggestedFilename()}`,
+  );
+  const bytes = await readFile(await download.path());
+  assert.ok(bytes.length >= 12, `Downloaded GLB must contain a 12-byte header, got ${bytes.length}`);
+  const magic = bytes.readUInt32LE(0);
+  const version = bytes.readUInt32LE(4);
+  const declaredLength = bytes.readUInt32LE(8);
+  assert.equal(magic, GLB_MAGIC, `Expected GLB magic 0x${GLB_MAGIC.toString(16)}, got 0x${magic.toString(16)}`);
+  assert.equal(version, GLB_VERSION, `Expected GLB version ${GLB_VERSION}, got ${version}`);
+  assert.equal(declaredLength, bytes.length, 'GLB header byteLength must match downloaded file size');
+  return { byteLength: bytes.length, version };
 }
 
 async function fetchAndVerifyBinaryStl(
@@ -1555,6 +1642,66 @@ async function waitForPrintStats(page: Page): Promise<string> {
   );
 }
 
+// Locate solid interior rendered orange mesh pixels (#c86414 / #f97316,
+// excluding thin grid lines and light background) on the WebGL canvas.
+async function findRenderedMeshPoints(
+  webglCanvas: Locator,
+  maxPoints: number,
+): Promise<Array<[number, number]>> {
+  return await webglCanvas.evaluate(
+    (element: HTMLCanvasElement, limit: number) => {
+      const offscreen = document.createElement('canvas');
+      offscreen.width = element.width;
+      offscreen.height = element.height;
+      const ctx = offscreen.getContext('2d');
+      if (ctx === null) {
+        return [] as Array<[number, number]>;
+      }
+      ctx.drawImage(element, 0, 0);
+      const w = offscreen.width;
+      const h = offscreen.height;
+      const data = ctx.getImageData(0, 0, w, h).data;
+      const offsets: Array<[number, number]> = [[0, 0], [-6, 0], [6, 0], [0, -6], [0, 6]];
+      const found: Array<[number, number]> = [];
+      let y = 12;
+      while (y < h - 12 && found.length < limit) {
+        let x = 12;
+        while (x < w - 12 && found.length < limit) {
+          let allMatch = true;
+          for (const [dx, dy] of offsets) {
+            const offset = ((y + dy) * w + (x + dx)) * 4;
+            const r = data[offset];
+            const g = data[offset + 1];
+            const b = data[offset + 2];
+            if (!(r > 110 && g > 35 && g < 210 && b < 95 && r - b > 70)) {
+              allMatch = false;
+              break;
+            }
+          }
+          if (allMatch) {
+            const nx = x / w;
+            const ny = y / h;
+            let farEnough = true;
+            for (const existing of found) {
+              if (Math.hypot(existing[0] - nx, existing[1] - ny) < 0.08) {
+                farEnough = false;
+                break;
+              }
+            }
+            if (farEnough) {
+              found.push([nx, ny]);
+            }
+          }
+          x += 4;
+        }
+        y += 4;
+      }
+      return found;
+    },
+    maxPoints,
+  );
+}
+
 // Journey 8: Milestone 8 — smooth version switching, printability stats,
 // Customize parameter sliders, Quick 3D Edit (Rotate 90°, Plane Cut, Delete
 // Object), multi-color 3D Laser Pointer + AI viewport snapshot, and populated
@@ -1722,56 +1869,7 @@ async function runM8ToolsJourney(
     const canvasBox = await webglCanvas.boundingBox();
     assert.ok(canvasBox !== null && canvasBox.width > 0 && canvasBox.height > 0, '3D canvas must be visible for Delete Object');
 
-    // Locate solid interior orange cube pixels (#c86414, excluding thin grid lines) on the WebGL canvas.
-    const meshPoints = await webglCanvas.evaluate((element: HTMLCanvasElement) => {
-      const offscreen = document.createElement('canvas');
-      offscreen.width = element.width;
-      offscreen.height = element.height;
-      const ctx = offscreen.getContext('2d');
-      if (ctx === null) {
-        return [] as Array<[number, number]>;
-      }
-      ctx.drawImage(element, 0, 0);
-      const w = offscreen.width;
-      const h = offscreen.height;
-      const data = ctx.getImageData(0, 0, w, h).data;
-      const offsets: Array<[number, number]> = [[0, 0], [-6, 0], [6, 0], [0, -6], [0, 6]];
-      const found: Array<[number, number]> = [];
-      let y = 12;
-      while (y < h - 12 && found.length < 4) {
-        let x = 12;
-        while (x < w - 12 && found.length < 4) {
-          let allMatch = true;
-          for (const [dx, dy] of offsets) {
-            const offset = ((y + dy) * w + (x + dx)) * 4;
-            const r = data[offset];
-            const g = data[offset + 1];
-            const b = data[offset + 2];
-            if (!(r > 155 && g > 55 && g < 165 && b < 80 && r - b > 90)) {
-              allMatch = false;
-              break;
-            }
-          }
-          if (allMatch) {
-            const nx = x / w;
-            const ny = y / h;
-            let farEnough = true;
-            for (const existing of found) {
-              if (Math.hypot(existing[0] - nx, existing[1] - ny) < 0.08) {
-                farEnough = false;
-                break;
-              }
-            }
-            if (farEnough) {
-              found.push([nx, ny]);
-            }
-          }
-          x += 4;
-        }
-        y += 4;
-      }
-      return found;
-    });
+    const meshPoints = await findRenderedMeshPoints(webglCanvas, 4);
     assert.ok(meshPoints.length > 0, 'Expected solid rendered orange cube pixels on the 3D WebGL canvas');
 
     let dialogSeen = false;
@@ -2096,6 +2194,265 @@ async function runMobileCustomizeAudit(
   });
 }
 
+// Pick the two most widely separated rendered mesh points for a clear 3D ruler span.
+function pickFarthestPointPair(
+  points: Array<[number, number]>,
+): { pointA: [number, number]; pointB: [number, number] } {
+  assert.ok(points.length >= 2, `Expected at least 2 distinct rendered mesh points, found ${points.length}`);
+  let bestA = points[0];
+  let bestB = points[1];
+  let bestDist = 0;
+  for (const [idxA, ptA] of points.entries()) {
+    for (const [idxB, ptB] of points.entries()) {
+      if (idxB <= idxA) {
+        continue;
+      }
+      const dist = Math.hypot(ptB[0] - ptA[0], ptB[1] - ptA[1]);
+      if (dist > bestDist) {
+        bestDist = dist;
+        bestA = ptA;
+        bestB = ptB;
+      }
+    }
+  }
+  return { pointA: bestA, pointB: bestB };
+}
+
+// Journey 10: Milestone 9 — 3DPrintSmith branding, one-click Dashboard Starter
+// Templates (Import CAD / STL & Phone Stand), Overhang (>45°) & Floating-Part
+// visualizer, 3D Ruler (Measure), multi-format STL/OBJ/GLB export, and mobile
+// 390×844 toolbar overflow audit.
+async function runM9Journey(
+  tracker: FailureTracker,
+  page: Page,
+  baseUrl: string,
+): Promise<void> {
+  await tracker.run('M9: 3DPrintSmith branding & Dashboard Starter Templates desktop capture', async () => {
+    await page.setViewportSize(DESKTOP_VIEWPORT);
+    await page.goto(`${baseUrl}/`, { waitUntil: 'domcontentloaded' });
+    await page.getByRole('heading', { name: 'My Projects' }).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+
+    const brand = page.locator('.navbar-brand');
+    await waitForVisibleText(brand, BRAND_NAME, STEP_TIMEOUT_MS);
+    const brandText = await brand.textContent();
+    assert.equal(brandText === null ? '' : brandText.trim(), BRAND_NAME, 'Navbar brand text must be 3DPrintSmith');
+    assert.equal(await page.title(), BRAND_NAME, 'Document title must be 3DPrintSmith');
+
+    await page.getByRole('button', { name: 'New Project' }).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    const templatesSection = page.locator('section.starter-templates');
+    await templatesSection.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    for (const templateTitle of ['Phone Stand', 'Snap-Fit Box', 'Keychain Tag', 'Import CAD / STL']) {
+      await templatesSection
+        .locator('button.starter-template-card', { hasText: templateTitle })
+        .waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    }
+    await auditPageLayout(
+      {
+        label: 'alice m9 dashboard templates',
+        page,
+        path: '/',
+        waitUntilReady: async () => {},
+      },
+      'desktop 1280×800',
+    );
+    await saveScreenshot(page, 'm9-dashboard-templates-desktop.png');
+  });
+
+  await tracker.run('M9: "Import CAD / STL" template opens directly on CAD Files tab (?tab=cad)', async () => {
+    await page
+      .locator('section.starter-templates button.starter-template-card', { hasText: 'Import CAD / STL' })
+      .click();
+    await page.waitForURL(/\/projects\/\d+\?tab=cad$/, { timeout: STEP_TIMEOUT_MS });
+    const parsedUrl = new URL(page.url());
+    assert.equal(parsedUrl.searchParams.get('tab'), 'cad', 'Import CAD / STL URL must include ?tab=cad');
+
+    const cadTab = page.getByRole('tab', { name: /CAD Files/ });
+    await cadTab.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    assert.equal(await cadTab.getAttribute('aria-selected'), 'true', 'CAD Files tab must open selected');
+    await page.locator('.cad-dropzone').waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+  });
+
+  const phoneStandProjectId = await tracker.run(
+    'M9: "Phone Stand" template renders cleanly (0 floating parts) with Customize (4) sliders',
+    async () => {
+      await page.getByRole('link', { name: 'Dashboard', exact: true }).click();
+      await page.waitForURL(`${baseUrl}/`, { timeout: STEP_TIMEOUT_MS });
+      await page
+        .locator('section.starter-templates button.starter-template-card', { hasText: 'Phone Stand' })
+        .click();
+      await page.waitForURL(/\/projects\/\d+$/, { timeout: STEP_TIMEOUT_MS });
+      await page.getByRole('heading', { name: 'Phone Stand' }).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+
+      const dimensionsText = await waitForDimensionsMatch(page, /^75\.0 × 85\.0 × \d+\.\d mm$/);
+      assert.ok(dimensionsText.startsWith('75.0 × 85.0 × '), `Unexpected Phone Stand dimensions: ${dimensionsText}`);
+      await assertAbsent(
+        page.locator('.model-preview-floating-warning'),
+        'Phone Stand template must have 0 floating parts',
+      );
+
+      await waitForVisibleText(page.locator('.code-panel .customize-bar-toggle'), 'Customize (4)', STEP_TIMEOUT_MS);
+      for (const paramName of ['width', 'depth', 'tilt_angle', 'wall']) {
+        await page.locator(`#scad-param-slider-${paramName}`).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+      }
+      return extractProjectIdFromUrl(page.url());
+    },
+  );
+
+  await tracker.run('M9: Overhangs (>45°) & automatic Floating-Part visualizer highlight in WebGL', async () => {
+    const saveButton = page.getByRole('button', { name: 'Save as version' });
+    await page.locator('.cm-content').click();
+    await page.keyboard.press('ControlOrMeta+A');
+    await page.keyboard.insertText(M9_OVERHANG_FLOATING_SCAD);
+    await waitForVisibleText(page.locator('.cm-content'), 'translate([30, 0, 8])', STEP_TIMEOUT_MS);
+    await waitForEnabledState(saveButton, true, STEP_TIMEOUT_MS);
+    await saveButton.click();
+
+    await verifyVersionEntry(page, 2, 'Manual', true);
+    await waitForDimensions(page, M9_OVERHANG_DIMENSIONS);
+
+    const floatingPill = page.locator('.model-preview-meta .model-preview-floating-warning');
+    await floatingPill.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    await waitForVisibleText(floatingPill, 'Floating part', STEP_TIMEOUT_MS);
+
+    // Tilt the camera down to a low 3/4 view via OrbitControls so the underside
+    // of the steep overhang shelf and floating cube is directly visible in 3D.
+    const webglCanvas = page.locator('.model-preview-canvas-wrap canvas');
+    await webglCanvas.scrollIntoViewIfNeeded();
+    const box = await webglCanvas.boundingBox();
+    assert.ok(box !== null && box.width > 0 && box.height > 0, '3D canvas must be visible for Overhangs check');
+    await page.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.55);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.44, { steps: 10 });
+    await page.mouse.up();
+    await sleep(350);
+
+    const frameBeforeOverhangs = await captureWebGlDataUrl(page);
+    const overhangsButton = page.locator('.model-preview-actions').getByRole('button', { name: 'Overhangs' });
+    await waitForEnabledState(overhangsButton, true, STEP_TIMEOUT_MS);
+    assert.equal(await overhangsButton.getAttribute('aria-pressed'), 'false', 'Overhangs must start inactive');
+    await overhangsButton.click();
+    assert.equal(await overhangsButton.getAttribute('aria-pressed'), 'true', 'Overhangs must toggle active');
+
+    const overhangBadge = page.locator('.model-preview-meta .model-preview-overhang-badge');
+    await waitForTextMatch(overhangBadge, /^(\d+(?:\.\d+)?|<0\.1)% overhangs \(>45°\)$/, STEP_TIMEOUT_MS);
+
+    const frameWithOverhangs = await captureWebGlDataUrl(page);
+    assert.notEqual(
+      frameWithOverhangs,
+      frameBeforeOverhangs,
+      'Enabling Overhangs must visually update the WebGL canvas with bright orange highlight',
+    );
+  });
+
+  await tracker.run('M9: 3D Ruler (Measure) two-point distance, deltas, desktop screenshot & Clear', async () => {
+    const measureButton = page.locator('.model-preview-actions').getByRole('button', { name: 'Measure' });
+    await waitForEnabledState(measureButton, true, STEP_TIMEOUT_MS);
+    await measureButton.click();
+    assert.equal(await measureButton.getAttribute('aria-pressed'), 'true', 'Measure must toggle active');
+
+    const measureControls = page.locator('.measure-controls');
+    await measureControls.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    await waitForVisibleText(
+      measureControls,
+      'Click any point on the model to start measuring.',
+      STEP_TIMEOUT_MS,
+    );
+
+    const webglCanvas = page.locator('.model-preview-canvas-wrap canvas');
+    await webglCanvas.scrollIntoViewIfNeeded();
+    await captureWebGlDataUrl(page);
+    const box = await webglCanvas.boundingBox();
+    assert.ok(box !== null && box.width > 0 && box.height > 0, '3D canvas must be visible for Measure');
+
+    const meshPoints = await findRenderedMeshPoints(webglCanvas, 16);
+    const { pointA, pointB } = pickFarthestPointPair(meshPoints);
+
+    await page.mouse.click(box.x + box.width * pointA[0], box.y + box.height * pointA[1]);
+    await waitForVisibleText(
+      measureControls,
+      'Point A placed — click a second point to measure distance.',
+      STEP_TIMEOUT_MS,
+    );
+
+    await page.mouse.click(box.x + box.width * pointB[0], box.y + box.height * pointB[1]);
+    const distanceText = await waitForTextMatch(
+      measureControls.locator('.measure-controls-distance'),
+      /^Distance: (\d+\.\d{2}) mm$/,
+      STEP_TIMEOUT_MS,
+    );
+    const distanceMatch = /^Distance: (\d+\.\d{2}) mm$/.exec(distanceText);
+    assert.ok(distanceMatch !== null && Number(distanceMatch[1]) > 0, `Measured distance must be > 0 mm, got "${distanceText}"`);
+
+    const deltasText = await waitForTextMatch(
+      measureControls.locator('.measure-controls-deltas'),
+      /^ΔX \d+\.\d · ΔY \d+\.\d · ΔZ \d+\.\d mm$/,
+      STEP_TIMEOUT_MS,
+    );
+    assert.ok(deltasText.includes('ΔX') && deltasText.includes('ΔY') && deltasText.includes('ΔZ'));
+
+    // Let R3F render the cyan pins and connecting ruler line before capturing screenshot.
+    await captureWebGlDataUrl(page);
+    await saveScreenshot(page, 'm9-overhangs-measure-desktop.png');
+
+    const clearButton = measureControls.getByRole('button', { name: 'Clear' });
+    await waitForEnabledState(clearButton, true, STEP_TIMEOUT_MS);
+    await clearButton.click();
+    await waitForVisibleText(
+      measureControls,
+      'Click any point on the model to start measuring.',
+      STEP_TIMEOUT_MS,
+    );
+    await waitForEnabledState(clearButton, false, STEP_TIMEOUT_MS);
+  });
+
+  await tracker.run('M9: Multi-format 3D export (OBJ, GLB, binary STL)', async () => {
+    const objResult = await downloadAndVerifyObj(page);
+    assert.ok(objResult.vertexCount >= 8, `Expected >= 8 OBJ vertices, got ${objResult.vertexCount}`);
+    assert.ok(objResult.faceCount >= 12, `Expected >= 12 OBJ faces, got ${objResult.faceCount}`);
+
+    const glbResult = await downloadAndVerifyGlb(page);
+    assert.equal(glbResult.version, GLB_VERSION);
+    assert.ok(glbResult.byteLength > 100, `Expected non-trivial GLB payload, got ${glbResult.byteLength} bytes`);
+
+    const stlResult = await downloadAndVerifyStl(page);
+    assert.ok(stlResult.triangleCount >= 12, `Expected >= 12 STL triangles, got ${stlResult.triangleCount}`);
+  });
+
+  await tracker.run('M9: Mobile 390×844 toolbar overflow audit with Overhangs & Measure active', async () => {
+    await page.setViewportSize(NARROW_VIEWPORT);
+
+    const overhangsButton = page.locator('.model-preview-actions').getByRole('button', { name: 'Overhangs' });
+    const measureButton = page.locator('.model-preview-actions').getByRole('button', { name: 'Measure' });
+    assert.equal(await overhangsButton.getAttribute('aria-pressed'), 'true', 'Overhangs must stay active on mobile');
+    assert.equal(await measureButton.getAttribute('aria-pressed'), 'true', 'Measure must stay active on mobile');
+    await page.locator('.model-preview-floating-warning').waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    await page.locator('.model-preview-overhang-badge').waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    await page.locator('.measure-controls').waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    await page.locator('.model-preview-export-group').waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+
+    await captureWebGlDataUrl(page);
+
+    const overflow = await page.evaluate(() => ({
+      scrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+    }));
+    assert.ok(
+      overflow.scrollWidth <= overflow.innerWidth,
+      `Mobile M9 toolbar overflows horizontally: scrollWidth=${overflow.scrollWidth} > innerWidth=${overflow.innerWidth}`,
+    );
+    await auditPageLayout(
+      {
+        label: 'alice m9 mobile toolbar',
+        page,
+        path: `/projects/${phoneStandProjectId}`,
+        waitUntilReady: async () => {},
+      },
+      'narrow 390×844',
+    );
+    await saveScreenshot(page, 'm9-mobile-toolbar.png');
+  });
+}
+
 async function runE2eSuite(): Promise<void> {
   const pool = await setupTestDatabase();
   const llm = new MockLlmServer();
@@ -2173,9 +2530,12 @@ async function runE2eSuite(): Promise<void> {
     await runMobileCadAudit(tracker, alicePage, baseUrl, aliceProjectId);
     await runMobileCustomizeAudit(tracker, alicePage, baseUrl, m8ProjectId);
 
+    console.log('Journey 10: M9 Starter Templates, Overhangs/Floating, 3D Ruler, Multi-Format Export & Mobile Audit');
+    await runM9Journey(tracker, alicePage, baseUrl);
+
     assert.deepEqual(llm.takeRequests(), [], 'No unexpected LLM requests may be sent');
     tracker.throwIfFailed();
-    console.log('Playwright full-workflow browser E2E suite passed (9 journeys).');
+    console.log('Playwright full-workflow browser E2E suite passed (10 journeys).');
   } finally {
     if (bobContext !== null) {
       await bobContext.close();

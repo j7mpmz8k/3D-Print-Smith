@@ -26,7 +26,7 @@ export default function ExplorePage() {
     <main className="page explore-page">
       <div className="explore-head">
         <h1>Explore</h1>
-        <p className="muted">Public projects from the PrintSmith community.</p>
+        <p className="muted">Public projects from the 3DPrintSmith community.</p>
       </div>
       <form className="explore-search" onSubmit={handleSearchSubmit} noValidate>
         <input

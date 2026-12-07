@@ -46,5 +46,5 @@ const app = createApp({
 });
 
 app.listen(port, () => {
-  console.log(`PrintSmith server listening on port ${port}`);
+  console.log(`3DPrintSmith server listening on port ${port}`);
 });

@@ -1,6 +1,6 @@
-# PrintSmith
+# 3DPrintSmith
 
-**PrintSmith** turns photos, sketches, and plain-English descriptions into 3D-printable STL files — no CAD software required.
+**3DPrintSmith** turns photos, sketches, and plain-English descriptions into 3D-printable STL files — no CAD software required.
 
 > CS 2610 Final Project · Author: **Jacob Cardon** (solo)
 
@@ -8,9 +8,9 @@
 
 ## 1. Project Overview & Target Audience
 
-Going from an idea to a printable file today usually means learning CAD software. PrintSmith lets you skip that. It targets hobbyists with 3D printers who don't know CAD — people who want to make custom parts, gifts (photo lithophanes), and remix other users' designs.
+Going from an idea to a printable file today usually means learning CAD software. 3DPrintSmith lets you skip that. It targets hobbyists with 3D printers who don't know CAD — people who want to make custom parts, gifts (photo lithophanes), and remix other users' designs.
 
-What you can do with PrintSmith:
+What you can do with 3DPrintSmith:
 
 - **One-click Starter Templates** — jump straight into parametric *Phone Stand*, *Snap-Fit Box*, or *Keychain Tag* projects with live parameter sliders, or open directly to the 16-format *Import CAD / STL* importer.
 - **Photo → lithophane without AI** — upload a photo, clean it up in a non-destructive 2D image editor (Magic-Wand background removal, Black/White Draw brush, Eraser, Crop, Brightness/Contrast, Grayscale, Invert), and generate OpenSCAD `surface()` lithophane code instantly. No API key needed.
@@ -170,13 +170,13 @@ Open **http://localhost:5173** and sign up (or log in as `demo`). The Vite dev s
 
 ## 6. AI Provider Setup
 
-> **You do not need an API key to use most of PrintSmith.** Lithophanes, the image editor, manual OpenSCAD editing, 3D preview, STL download, Explore, and Remix all work completely offline from any LLM. AI generation is the only feature that requires a configured provider.
+> **You do not need an API key to use most of 3DPrintSmith.** Lithophanes, the image editor, manual OpenSCAD editing, 3D preview, STL download, Explore, and Remix all work completely offline from any LLM. AI generation is the only feature that requires a configured provider.
 
 ### Option A — Free Gemini API Key (recommended for graders)
 
 1. Go to **Google AI Studio**: https://aistudio.google.com and sign in with a Google account.
 2. Click **Get API key** → **Create API key** and copy the key (it's free).
-3. In PrintSmith, open **/settings** (Settings page from the navbar).
+3. In 3DPrintSmith, open **/settings** (Settings page from the navbar).
 4. Click the **'Gemini (Free Key)' quick-fill preset** — it fills in:
    - Base URL: `https://generativelanguage.googleapis.com/v1beta/openai`
    - Model: `gemini-2.5-flash`
@@ -185,14 +185,14 @@ Open **http://localhost:5173** and sign up (or log in as `demo`). The Vite dev s
 
 ### Option B — Venice AI
 
-1. In PrintSmith, open **/settings** and click the **'Venice AI' quick-fill preset** — it fills in:
+1. In 3DPrintSmith, open **/settings** and click the **'Venice AI' quick-fill preset** — it fills in:
    - Base URL: `https://api.venice.ai/api/v1`
    - Default model: `qwen3-vl-235b-a22b`
 2. Paste your Venice API key, click **Save Settings**, then click **Load Available Models** (`GET /api/settings/ai/models`) to browse and filter your key's models — vision-capable models are automatically tagged with a **`Vision`** badge (supporting reference sketches, **Include current 3D view**, and the **3D Laser Pointer**).
 
 ### Option C — Local self-hosted OpenAI-compatible model
 
-PrintSmith works with any OpenAI-compatible endpoint. For example, the **Local Strata preset** (`http://localhost:18080/v1`) with a **blank API key** — self-hosted endpoints may work without a key (the client then omits the `Authorization` header).
+3DPrintSmith works with any OpenAI-compatible endpoint. For example, the **Local Strata preset** (`http://localhost:18080/v1`) with a **blank API key** — self-hosted endpoints may work without a key (the client then omits the `Authorization` header).
 
 The **/settings** page also includes a **Usage & Token History** card (`GET /api/settings/ai/usage`) showing aggregate request counts, prompt/completion token totals, and recent request logs.
 
@@ -298,5 +298,5 @@ Per the course's AI-use policy, this project was built with agentic AI assistanc
 
 - **Tools:** Antigravity CLI (agentic coding) was used for scaffolding, Express routes, migrations, React components, and tests.
 - **Verification:** Every diff was reviewed, and each feature was tested by hand in the browser. API tests cover auth and ownership rules, and real models were printed to confirm the STLs are valid.
-- **In-app AI:** PrintSmith itself calls any OpenAI-compatible endpoint. Development was done against a self-hosted model; graders can use a free Gemini key (see §6). All non-AI features work without a key.
+- **In-app AI:** 3DPrintSmith itself calls any OpenAI-compatible endpoint. Development was done against a self-hosted model; graders can use a free Gemini key (see §6). All non-AI features work without a key.
 - **Learning:** OpenSCAD basics, `openscad-wasm`, three.js/react-three-fiber, and encrypting secrets in Node.

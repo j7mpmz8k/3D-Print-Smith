@@ -87,7 +87,7 @@ export default function LoginPage() {
           </button>
         </form>
         <p className="auth-alt muted">
-          New to PrintSmith? <Link to="/signup">Create an account</Link>
+          New to 3DPrintSmith? <Link to="/signup">Create an account</Link>
         </p>
       </section>
     </main>
