@@ -59,6 +59,8 @@ export function useViewportBridge(params: ViewportBridgeParams): ViewportBridgeV
   const [hasLaserStrokes, setHasLaserStrokes] = useState(false);
   const [laserClearTick, setLaserClearTick] = useState(0);
 
+  const loadedSelectedVersionId =
+    params.selectedVersion === null ? null : params.selectedVersion.versionId;
   const selectedScadCode = params.selectedVersion === null ? '' : params.selectedVersion.scadCode;
   const committedCode = params.previewVersion === null ? '' : params.previewVersion.scadCode;
 
@@ -101,12 +103,15 @@ export function useViewportBridge(params: ViewportBridgeParams): ViewportBridgeV
     setLaserClearTick((current) => current + 1);
   }, []);
 
+  // Key on loaded version ID + scadCode rather than the selectedVersion object
+  // reference so background thumbnail uploads (which flip hasThumbnail on the
+  // same version) never wipe unsaved CodeMirror edits or live slider drags.
   useEffect(() => {
     clearSliderTimer();
     pendingSliderCodeRef.current = null;
     setSliderPreviewCode(null);
-    setDraftCodeState(params.selectedVersion === null ? '' : params.selectedVersion.scadCode);
-  }, [params.selectedVersion, clearSliderTimer]);
+    setDraftCodeState(selectedScadCode);
+  }, [loadedSelectedVersionId, selectedScadCode, clearSliderTimer]);
 
   useEffect(() => {
     clearLaserMarks();

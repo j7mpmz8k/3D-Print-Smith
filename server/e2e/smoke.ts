@@ -13,6 +13,7 @@ import { createTestApp, resetDatabase, setupTestDatabase } from '../tests/testDa
 const RENDER_TIMEOUT_MS = 90000;
 const STEP_TIMEOUT_MS = 15000;
 const PNG_MAGIC_BYTES = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+const JPEG_MAGIC_BYTES = [0xff, 0xd8, 0xff];
 const DESKTOP_VIEWPORT = { width: 1280, height: 800 };
 const NARROW_VIEWPORT = { width: 390, height: 844 };
 
@@ -35,8 +36,16 @@ const LITHOPHANE_WIDTH_MM = 40;
 const LITHOPHANE_MAX_THICKNESS_MM = 3;
 
 const MOCK_MODEL = 'printsmith-e2e-mock';
+const PICKER_VISION_MODEL_ID = 'mock-vision-cad';
+const PICKER_VISION_MODEL_NAME = 'Mock Vision CAD';
+const PICKER_TEXT_MODEL_ID = 'mock-text-only';
+const PICKER_TEXT_MODEL_NAME = 'Mock Text Only';
+const MOCK_PROMPT_TOKENS = 180;
+const MOCK_COMPLETION_TOKENS = 95;
 const MOCK_API_KEY = 'sk-e2e-test-key-9876';
 const GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/openai';
+const VENICE_BASE_URL = 'https://api.venice.ai/api/v1';
+const VENICE_MODEL = 'qwen3-vl-235b-a22b';
 const AI_PROMPT = 'Make a 25mm tall cylinder';
 const AI_DIMENSIONS = '20.0 × 20.0 × 25.0 mm';
 const MOCK_CYLINDER_SCAD = [
@@ -44,6 +53,36 @@ const MOCK_CYLINDER_SCAD = [
   'height = 25; // mm',
   'radius = 10; // mm',
   'cylinder(h = height, r = radius, $fn = 64);',
+].join('\n');
+
+const M8_PROJECT_TITLE = 'E2E M8 Parametric Studio';
+const PARAMETRIC_SCAD = [
+  'width = 20; // [10:60]',
+  'depth = 15;',
+  'height = 10;',
+  'cube([width, depth, height]);',
+].join('\n');
+const PARAMETRIC_DIMENSIONS = '20.0 × 15.0 × 10.0 mm';
+const PARAMETRIC_WIDENED_DIMENSIONS = '30.0 × 15.0 × 10.0 mm';
+const PARAMETRIC_ROTATED_DIMENSIONS = '10.0 × 15.0 × 30.0 mm';
+const PARAMETRIC_CUT_DIMENSIONS = '10.0 × 15.0 × 15.0 mm';
+const TWO_OBJECT_SCAD = [
+  'cube([10, 10, 10]);',
+  'translate([25, 0, 0]) cube([10, 10, 10]);',
+].join('\n');
+const TWO_OBJECT_DIMENSIONS = '35.0 × 10.0 × 10.0 mm';
+const LASER_AI_PROMPT = 'Drill a hole at the red spot and chamfer the green edge';
+const LASER_AI_DIMENSIONS = '20.0 × 15.0 × 10.0 mm';
+const MOCK_LASER_SCAD = [
+  '// Mock AI output: parametric block edited at red & green laser marks',
+  'width = 20; // [10:60]',
+  'depth = 15; // [10:40]',
+  'height = 10; // [5:30]',
+  'difference() {',
+  '  cube([width, depth, height]);',
+  '  translate([width / 2, depth / 2, -1])',
+  '    cylinder(h = height + 2, d = 4, $fn = 24);',
+  '}',
 ].join('\n');
 
 const SCREENSHOT_DIR =
@@ -219,15 +258,18 @@ function extractUserMessageText(messages: MockChatMessage[]): string {
   return '';
 }
 
-// Minimal OpenAI-compatible /chat/completions endpoint. Test Connection
-// requests (max_tokens === 16) get "OK"; compile-error fix prompts get a
-// repaired 18 mm cube; CAD CSG prompts get a Manifold difference() drilling a
-// hole through the attached cad_<id>.stl; other generation requests get a
-// fenced OpenSCAD cylinder. Every request is recorded for assertions.
+// Minimal OpenAI-compatible /models and /chat/completions endpoints.
+// Test Connection requests (max_tokens === 16) get "OK"; compile-error fix
+// prompts get a repaired 18 mm cube; CAD CSG prompts get a Manifold
+// difference() drilling a hole through the attached cad_<id>.stl; Laser
+// Pointer prompts get a parametric block with a drilled hole; other generation
+// requests get a fenced OpenSCAD cylinder. Every chat completion records its
+// payload and returns token usage so AiUsageCard can display real totals.
 class MockLlmServer {
   private server: http.Server;
   private port = 0;
   private requests: RecordedLlmRequest[] = [];
+  private modelsRequestCount = 0;
 
   constructor() {
     this.server = http.createServer((req, res) => {
@@ -249,6 +291,12 @@ class MockLlmServer {
     return taken;
   }
 
+  takeModelsRequestCount(): number {
+    const count = this.modelsRequestCount;
+    this.modelsRequestCount = 0;
+    return count;
+  }
+
   async stop(): Promise<void> {
     await closeHttpServer(this.server);
   }
@@ -259,6 +307,28 @@ class MockLlmServer {
       chunks.push(chunk);
     });
     req.on('end', () => {
+      if (req.method === 'GET' && req.url === '/v1/models') {
+        this.modelsRequestCount += 1;
+        sendJson(res, 200, {
+          data: [
+            {
+              id: PICKER_VISION_MODEL_ID,
+              model_spec: {
+                name: PICKER_VISION_MODEL_NAME,
+                capabilities: { supportsVision: true },
+              },
+            },
+            {
+              id: PICKER_TEXT_MODEL_ID,
+              model_spec: {
+                name: PICKER_TEXT_MODEL_NAME,
+                capabilities: { supportsVision: false },
+              },
+            },
+          ],
+        });
+        return;
+      }
       if (req.method !== 'POST' || req.url !== '/v1/chat/completions') {
         sendJson(res, 404, { error: { message: `Unexpected mock route ${String(req.method)} ${String(req.url)}` } });
         return;
@@ -269,9 +339,12 @@ class MockLlmServer {
       let content = 'OK';
       if (body.max_tokens !== 16) {
         const userText = extractUserMessageText(body.messages);
-        if (userText.includes('OpenSCAD compile error')) {
+        const requestMarker = 'User request:\n';
+        const markerIndex = userText.lastIndexOf(requestMarker);
+        const currentRequest = markerIndex === -1 ? userText : userText.slice(markerIndex + requestMarker.length);
+        if (currentRequest.includes('OpenSCAD compile error')) {
           content = 'Fixed the syntax error:\n```openscad\n' + FIXED_SCAD + '\n```';
-        } else if (userText.includes(CAD_AI_PROMPT)) {
+        } else if (currentRequest.includes(CAD_AI_PROMPT)) {
           const cadMatch = /\b(cad_[1-9]\d*\.stl)\b/.exec(userText);
           if (cadMatch === null) {
             throw new Error(`CAD CSG prompt missing cad_<id>.stl in user text: ${userText}`);
@@ -287,6 +360,8 @@ class MockLlmServer {
             '}',
           ].join('\n');
           content = 'Drilled a 6 mm center hole:\n```openscad\n' + csgScad + '\n```';
+        } else if (currentRequest.includes(LASER_AI_PROMPT)) {
+          content = 'Applied the edits at your red and green laser marks:\n```openscad\n' + MOCK_LASER_SCAD + '\n```';
         } else {
           content = 'Here is your part:\n```openscad\n' + MOCK_CYLINDER_SCAD + '\n```';
         }
@@ -296,6 +371,10 @@ class MockLlmServer {
         object: 'chat.completion',
         model: body.model,
         choices: [{ index: 0, message: { role: 'assistant', content }, finish_reason: 'stop' }],
+        usage: {
+          prompt_tokens: MOCK_PROMPT_TOKENS,
+          completion_tokens: MOCK_COMPLETION_TOKENS,
+        },
       });
     });
   }
@@ -334,6 +413,13 @@ function verifyPngBytes(bytes: Buffer, label: string): void {
   assert.ok(bytes.length > PNG_MAGIC_BYTES.length, `${label} PNG body must not be empty`);
   for (const [index, expectedByte] of PNG_MAGIC_BYTES.entries()) {
     assert.equal(bytes[index], expectedByte, `${label} PNG header mismatch at byte ${index}`);
+  }
+}
+
+function verifyJpegBytes(bytes: Buffer, label: string): void {
+  assert.ok(bytes.length > JPEG_MAGIC_BYTES.length, `${label} JPEG body must not be empty`);
+  for (const [index, expectedByte] of JPEG_MAGIC_BYTES.entries()) {
+    assert.equal(bytes[index], expectedByte, `${label} JPEG header mismatch at byte ${index}`);
   }
 }
 
@@ -751,7 +837,7 @@ async function runImageJourney(tracker: FailureTracker, page: Page, baseUrl: str
     await fetchAndVerifyPng(page, baseUrl, src, 'Uploaded image');
   });
 
-  await tracker.run('Images: brightness, grayscale & eraser stroke saved as derived PNG', async () => {
+  await tracker.run('Images: Bg Remove, Draw, Eraser, brightness & grayscale saved as derived PNG', async () => {
     await imageItem(page, UPLOAD_FILENAME).getByRole('button', { name: 'Edit' }).click();
     const dialog = page.getByRole('dialog', { name: 'Edit Image' });
     await dialog.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
@@ -768,6 +854,34 @@ async function runImageJourney(tracker: FailureTracker, page: Page, baseUrl: str
     await waitForEnabledState(undoButton, false, STEP_TIMEOUT_MS);
     const box = await canvas.boundingBox();
     assert.ok(box !== null && box.width > 0 && box.height > 0, 'Editor canvas must have a visible size');
+
+    // Magic-wand background removal: adjust tolerance, click white background, verify Undo restores state.
+    await dialog.getByRole('button', { name: 'Bg Remove' }).click();
+    const tolerance = dialog.getByRole('slider', { name: /Tolerance/ });
+    await tolerance.focus();
+    await pressRepeatedly(tolerance, 'ArrowRight', 10);
+    await waitForVisibleText(dialog.locator('label.field', { hasText: 'Tolerance' }).locator('.image-editor-readout'), '42', STEP_TIMEOUT_MS);
+    await page.mouse.click(box.x + box.width * 0.03, box.y + box.height * 0.03);
+    await waitForEnabledState(undoButton, true, STEP_TIMEOUT_MS);
+    await undoButton.click();
+    await waitForEnabledState(undoButton, false, STEP_TIMEOUT_MS);
+
+    // Draw brush: toggle White & Black swatches, then drag a stroke across the canvas.
+    await dialog.getByRole('button', { name: 'Draw' }).click();
+    const whiteSwatch = dialog.getByRole('button', { name: 'White' });
+    const blackSwatch = dialog.getByRole('button', { name: 'Black' });
+    await whiteSwatch.click();
+    assert.equal(await whiteSwatch.getAttribute('aria-pressed'), 'true', 'White draw swatch must activate');
+    await blackSwatch.click();
+    assert.equal(await blackSwatch.getAttribute('aria-pressed'), 'true', 'Black draw swatch must activate');
+    await page.mouse.move(box.x + box.width * 0.55, box.y + box.height * 0.25);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width * 0.72, box.y + box.height * 0.25, { steps: 6 });
+    await page.mouse.up();
+    await waitForEnabledState(undoButton, true, STEP_TIMEOUT_MS);
+
+    // Eraser brush: switch back to Eraser and drag an erase stroke before saving.
+    await dialog.getByRole('button', { name: 'Eraser' }).click();
     await page.mouse.move(box.x + box.width * 0.2, box.y + box.height * 0.5);
     await page.mouse.down();
     await page.mouse.move(box.x + box.width * 0.45, box.y + box.height * 0.5, { steps: 8 });
@@ -802,26 +916,37 @@ async function runImageJourney(tracker: FailureTracker, page: Page, baseUrl: str
   });
 }
 
-// Journey 4: AI Settings presets, keyed save, dirty-state guard, Test
-// Connection against the mock, Remove Key, keyless test, re-save keyed.
+// Journey 4: AI Settings presets (Venice AI + Gemini), keyed save, dirty-state
+// guard, Test Connection against the mock, Remove Key, keyless test, re-save
+// keyed, Live Model Picker with Vision badge + filter, and initial AiUsageCard.
 async function runSettingsJourney(tracker: FailureTracker, page: Page, baseUrl: string, llm: MockLlmServer): Promise<void> {
   const baseUrlInput = page.locator('#settings-base-url');
   const modelInput = page.locator('#settings-model');
   const apiKeyInput = page.locator('#settings-api-key');
   const testButton = page.getByRole('button', { name: 'Test Connection' });
+  const loadModelsButton = page.getByRole('button', { name: 'Load Available Models' });
   const statusNote = page.locator('p.action-note');
   const keyBadge = page.locator('.key-badge');
 
-  await tracker.run('Settings: Gemini preset shows hint, Test disabled while unsaved', async () => {
+  await tracker.run('Settings: Venice AI & Gemini presets show hints, Test & Load Models disabled while unsaved', async () => {
     await page.getByRole('link', { name: 'Settings', exact: true }).click();
     await page.waitForURL(`${baseUrl}/settings`, { timeout: STEP_TIMEOUT_MS });
     await page.getByRole('heading', { name: 'AI Settings' }).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
     await waitForEnabledState(testButton, false, STEP_TIMEOUT_MS);
+    await waitForEnabledState(loadModelsButton, false, STEP_TIMEOUT_MS);
+
+    await page.getByRole('button', { name: 'Venice AI' }).click();
+    assert.equal(await baseUrlInput.inputValue(), VENICE_BASE_URL, 'Venice preset must fill the base URL');
+    assert.equal(await modelInput.inputValue(), VENICE_MODEL, 'Venice preset must fill the model');
+    await waitForVisibleText(page.locator('.preset-note'), 'Venice AI uses an OpenAI-compatible API key', STEP_TIMEOUT_MS);
+    await waitForVisibleText(page.locator('.preset-note'), 'Load Available Models', STEP_TIMEOUT_MS);
+
     await page.getByRole('button', { name: 'Gemini (Free Key)' }).click();
     assert.equal(await baseUrlInput.inputValue(), GEMINI_BASE_URL, 'Gemini preset must fill the base URL');
     assert.equal(await modelInput.inputValue(), 'gemini-2.5-flash', 'Gemini preset must fill the model');
     await waitForVisibleText(page.locator('.preset-note'), 'aistudio.google.com', STEP_TIMEOUT_MS);
     await waitForEnabledState(testButton, false, STEP_TIMEOUT_MS);
+    await waitForEnabledState(loadModelsButton, false, STEP_TIMEOUT_MS);
   });
 
   await tracker.run('Settings: save mock provider with API key (key masked)', async () => {
@@ -844,13 +969,15 @@ async function runSettingsJourney(tracker: FailureTracker, page: Page, baseUrl: 
     assert.equal(summary.settings.baseUrl, llm.baseUrl());
   });
 
-  await tracker.run('Settings: unsaved edits disable Test Connection', async () => {
+  await tracker.run('Settings: unsaved edits disable Test Connection & Load Available Models', async () => {
     await modelInput.fill('some-other-model');
     await page.locator('.test-hint').waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
     await waitForEnabledState(testButton, false, STEP_TIMEOUT_MS);
+    await waitForEnabledState(loadModelsButton, false, STEP_TIMEOUT_MS);
     await modelInput.fill(MOCK_MODEL);
     await page.locator('.test-hint').waitFor({ state: 'hidden', timeout: STEP_TIMEOUT_MS });
     await waitForEnabledState(testButton, true, STEP_TIMEOUT_MS);
+    await waitForEnabledState(loadModelsButton, true, STEP_TIMEOUT_MS);
   });
 
   await tracker.run('Settings: Test Connection reaches mock with Bearer key', async () => {
@@ -881,11 +1008,45 @@ async function runSettingsJourney(tracker: FailureTracker, page: Page, baseUrl: 
     assert.equal(requests[0].authorization, null, 'Keyless requests must not send an Authorization header');
   });
 
-  await tracker.run('Settings: re-save key for AI generation', async () => {
+  await tracker.run('Settings: re-save key, load live model picker with Vision badge & verify initial AiUsageCard', async () => {
     await apiKeyInput.fill(MOCK_API_KEY);
     await page.getByRole('button', { name: 'Save Settings' }).click();
     await waitForVisibleText(keyBadge, 'Saved (ends in ••••9876)', STEP_TIMEOUT_MS);
     assert.equal(await apiKeyInput.inputValue(), '', 'API key input must clear after re-saving');
+
+    // Verify AiUsageCard renders with empty initial state before AI generations.
+    const usageCard = page.locator('section.usage-card');
+    await usageCard.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    await waitForVisibleText(usageCard.locator('.usage-title'), 'Usage & Token History', STEP_TIMEOUT_MS);
+    await waitForVisibleText(usageCard.locator('.usage-empty'), 'No AI generation requests logged yet.', STEP_TIMEOUT_MS);
+
+    // Load models from mock GET /v1/models and verify Vision badge + filter + selection.
+    llm.takeModelsRequestCount();
+    await waitForEnabledState(loadModelsButton, true, STEP_TIMEOUT_MS);
+    await loadModelsButton.click();
+    await waitForVisibleText(page.locator('.model-picker-head .field-label'), 'Available Models (2)', STEP_TIMEOUT_MS);
+    assert.equal(llm.takeModelsRequestCount(), 1, 'Load Available Models must call GET /v1/models once');
+
+    const visionOption = page.locator('button.model-picker-item', { hasText: PICKER_VISION_MODEL_NAME });
+    const textOnlyOption = page.locator('button.model-picker-item', { hasText: PICKER_TEXT_MODEL_NAME });
+    await visionOption.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    await textOnlyOption.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    await waitForVisibleText(visionOption.locator('.model-vision-badge'), 'Vision', STEP_TIMEOUT_MS);
+    await assertAbsent(textOnlyOption.locator('.model-vision-badge'), 'Text-only model must not show Vision badge');
+
+    const filterInput = page.getByLabel('Filter models', { exact: true });
+    await filterInput.fill('Vision');
+    await waitForVisibleText(page.locator('.model-picker-head .field-label'), 'Available Models (1)', STEP_TIMEOUT_MS);
+    await assertAbsent(textOnlyOption, 'Filter must hide non-matching models');
+
+    await visionOption.click();
+    assert.equal(await modelInput.inputValue(), PICKER_VISION_MODEL_ID, 'Selecting a model from picker must fill the Model input');
+    assert.equal(await visionOption.getAttribute('aria-pressed'), 'true', 'Selected model item must be pressed');
+
+    await filterInput.fill('');
+    await waitForVisibleText(page.locator('.model-picker-head .field-label'), 'Available Models (2)', STEP_TIMEOUT_MS);
+    await page.getByRole('button', { name: 'Save Settings' }).click();
+    await waitForVisibleText(statusNote, 'Settings saved.', STEP_TIMEOUT_MS);
   });
 }
 
@@ -923,7 +1084,7 @@ async function runAiJourney(
     assert.equal(requests.length, 1, 'AI generation must send exactly one LLM request');
     const request = requests[0];
     assert.equal(request.authorization, `Bearer ${MOCK_API_KEY}`);
-    assert.equal(request.body.model, MOCK_MODEL);
+    assert.equal(request.body.model, PICKER_VISION_MODEL_ID);
     assert.equal(request.body.messages.length, 2);
     assert.equal(request.body.messages[0].role, 'system');
     const userContent = request.body.messages[1].content;
@@ -978,7 +1139,7 @@ async function runAiJourney(
     assert.equal(requests.length, 1, 'Fix with AI must send exactly one LLM request');
     const request = requests[0];
     assert.equal(request.authorization, `Bearer ${MOCK_API_KEY}`);
-    assert.equal(request.body.model, MOCK_MODEL);
+    assert.equal(request.body.model, PICKER_VISION_MODEL_ID);
     const userText = extractUserMessageText(request.body.messages);
     assert.ok(userText.includes('OpenSCAD compile error'), 'Fix prompt must mention the OpenSCAD compile error');
     assert.ok(userText.includes(BROKEN_SCAD), 'Fix prompt must carry the broken OpenSCAD code');
@@ -1373,10 +1534,412 @@ async function runResponsiveAudit(tracker: FailureTracker, baseUrl: string, targ
   }
 }
 
+async function captureWebGlDataUrl(page: Page): Promise<string> {
+  return await page.locator('.model-preview-canvas-wrap canvas').evaluate(async (element: HTMLCanvasElement) => {
+    await new Promise<void>((resolve) => {
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          resolve();
+        });
+      });
+    });
+    return element.toDataURL('image/png');
+  });
+}
+
+async function waitForPrintStats(page: Page): Promise<string> {
+  return await waitForTextMatch(
+    page.locator('.model-preview-stats'),
+    /\d+(?:\.\d+)? cm³ · ~\d+(?:\.\d+)?g PLA · [\d,]+ tris/,
+    STEP_TIMEOUT_MS,
+  );
+}
+
+// Journey 8: Milestone 8 — smooth version switching, printability stats,
+// Customize parameter sliders, Quick 3D Edit (Rotate 90°, Plane Cut, Delete
+// Object), multi-color 3D Laser Pointer + AI viewport snapshot, and populated
+// Settings AiUsageCard + Live Model Picker visual capture.
+async function runM8ToolsJourney(
+  tracker: FailureTracker,
+  page: Page,
+  baseUrl: string,
+  llm: MockLlmServer,
+): Promise<number> {
+  const m8ProjectId = await tracker.run('M8: create parametric workshop project & verify printability stats', async () => {
+    await page.getByRole('link', { name: 'Dashboard', exact: true }).click();
+    await page.waitForURL(`${baseUrl}/`, { timeout: STEP_TIMEOUT_MS });
+    await page.getByLabel('New project title').fill(M8_PROJECT_TITLE);
+    await page.getByRole('button', { name: 'New Project' }).click();
+    await page.waitForURL(/\/projects\/\d+$/, { timeout: STEP_TIMEOUT_MS });
+    await page.getByRole('heading', { name: M8_PROJECT_TITLE }).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    await waitForDimensions(page, STARTER_DIMENSIONS);
+    const statsText = await waitForPrintStats(page);
+    assert.ok(statsText.includes('12 tris'), `Expected 12 tris for starter cube, got "${statsText}"`);
+    return extractProjectIdFromUrl(page.url());
+  });
+
+  await tracker.run('M8: save parametric model & verify smooth version switching (no unmount, no "(previous version)")', async () => {
+    const saveButton = page.getByRole('button', { name: 'Save as version' });
+    await page.locator('.cm-content').click();
+    await page.keyboard.press('ControlOrMeta+A');
+    await page.keyboard.insertText(PARAMETRIC_SCAD);
+    await waitForVisibleText(page.locator('.cm-content'), 'cube([width, depth, height]);', STEP_TIMEOUT_MS);
+    await waitForEnabledState(saveButton, true, STEP_TIMEOUT_MS);
+    await saveButton.click();
+
+    await verifyVersionEntry(page, 2, 'Manual', true);
+    await waitForDimensions(page, PARAMETRIC_DIMENSIONS);
+    const statsText = await waitForPrintStats(page);
+    assert.ok(statsText.includes('3.0 cm³'), `Expected 3.0 cm³ for 20×15×10 box, got "${statsText}"`);
+
+    // Tag the mounted CodePanel DOM node and watch dimensions for "(previous version)" while switching versions.
+    await page.evaluate(() => {
+      const codePanel = document.querySelector('.code-panel');
+      if (codePanel === null) {
+        throw new Error('CodePanel must be mounted before version switch');
+      }
+      codePanel.setAttribute('data-e2e-mounted', '1');
+      const dimensions = document.querySelector('.model-preview-dimensions');
+      if (dimensions === null) {
+        throw new Error('Dimensions readout must be mounted before version switch');
+      }
+      const state = { sawPreviousVersion: false };
+      if (dimensions.textContent !== null && dimensions.textContent.includes('(previous version)')) {
+        state.sawPreviousVersion = true;
+      }
+      const observer = new MutationObserver(() => {
+        if (dimensions.textContent !== null && dimensions.textContent.includes('(previous version)')) {
+          state.sawPreviousVersion = true;
+        }
+      });
+      observer.observe(dimensions, { childList: true, subtree: true, characterData: true });
+      const win = window as unknown as Record<string, unknown>;
+      win.__e2eSwitchObserver = observer;
+      win.__e2eSwitchState = state;
+    });
+
+    await versionItem(page, 1).locator('.version-item-main').click();
+    await waitForDimensions(page, STARTER_DIMENSIONS);
+    await versionItem(page, 2).locator('.version-item-main').click();
+    await waitForDimensions(page, PARAMETRIC_DIMENSIONS);
+
+    const switchCheck = await page.evaluate(() => {
+      const win = window as unknown as Record<string, unknown>;
+      const observer = win.__e2eSwitchObserver as MutationObserver | undefined;
+      if (observer !== undefined) {
+        observer.disconnect();
+      }
+      const state = win.__e2eSwitchState as { sawPreviousVersion: boolean } | undefined;
+      delete win.__e2eSwitchObserver;
+      delete win.__e2eSwitchState;
+      const codePanel = document.querySelector('.code-panel');
+      return {
+        sawPreviousVersion: state === undefined ? true : state.sawPreviousVersion,
+        codePanelStayedMounted: codePanel !== null && codePanel.getAttribute('data-e2e-mounted') === '1',
+      };
+    });
+    assert.equal(switchCheck.sawPreviousVersion, false, 'Dimensions must NEVER render "(previous version)" when switching versions');
+    assert.equal(switchCheck.codePanelStayedMounted, true, 'CodePanel must stay mounted across version switches');
+  });
+
+  await tracker.run('M8: Customize (3) sliders update live 3D preview & save as v3', async () => {
+    const customizeToggle = page.locator('.code-panel .customize-bar-toggle');
+    await waitForVisibleText(customizeToggle, 'Customize (3)', STEP_TIMEOUT_MS);
+
+    const widthSlider = page.locator('#scad-param-slider-width');
+    const widthNumber = page.locator('#scad-param-number-width');
+    await widthSlider.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    await widthSlider.fill('30');
+    assert.equal(await widthNumber.inputValue(), '30', 'Width number input must stay synced with slider');
+
+    await waitForDimensions(page, PARAMETRIC_WIDENED_DIMENSIONS);
+    const saveButton = page.getByRole('button', { name: 'Save as version' });
+    await waitForEnabledState(saveButton, true, STEP_TIMEOUT_MS);
+    await saveButton.click();
+
+    await verifyVersionEntry(page, 3, 'Manual', true);
+    await waitForDimensions(page, PARAMETRIC_WIDENED_DIMENSIONS);
+    await waitForEnabledState(saveButton, false, STEP_TIMEOUT_MS);
+  });
+
+  await tracker.run('M8: Quick 3D Edit — Rot Y preserves Customize sliders & Plane Cut trims height', async () => {
+    const edit3dButton = page.locator('.model-preview-actions').getByRole('button', { name: '3D Edit' });
+    await edit3dButton.click();
+    assert.equal(await edit3dButton.getAttribute('aria-pressed'), 'true', '3D Edit toolbar must open');
+    const toolbar = page.locator('.edit3d-toolbar');
+    await toolbar.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+
+    await toolbar.getByRole('button', { name: 'Rot Y' }).click();
+    await verifyVersionEntry(page, 4, 'Manual', true);
+    await waitForDimensions(page, PARAMETRIC_ROTATED_DIMENSIONS);
+    await waitForVisibleText(page.locator('.code-panel .customize-bar-toggle'), 'Customize (3)', STEP_TIMEOUT_MS);
+
+    const frameBeforeCutPlane = await captureWebGlDataUrl(page);
+    const planeCutButton = toolbar.getByRole('button', { name: 'Plane Cut' });
+    await planeCutButton.click();
+    assert.equal(await planeCutButton.getAttribute('aria-pressed'), 'true', 'Plane Cut subbar must open');
+    await waitForVisibleText(toolbar.locator('.edit3d-cut-readout'), '15.0 / 30.0 mm', STEP_TIMEOUT_MS);
+
+    const frameWithCutPlane = await captureWebGlDataUrl(page);
+    assert.notEqual(
+      frameWithCutPlane,
+      frameBeforeCutPlane,
+      'Opening Plane Cut must visually render the translucent cutting plane in the 3D scene',
+    );
+
+    await toolbar.getByRole('button', { name: 'Apply Cut' }).click();
+    await verifyVersionEntry(page, 5, 'Manual', true);
+    await waitForDimensions(page, PARAMETRIC_CUT_DIMENSIONS);
+    await waitForVisibleText(page.locator('.code-panel .customize-bar-toggle'), 'Customize (3)', STEP_TIMEOUT_MS);
+  });
+
+  await tracker.run('M8: Quick 3D Edit — Delete Object detects 2 islands & saves 1-cube CAD Import', async () => {
+    const saveButton = page.getByRole('button', { name: 'Save as version' });
+    await page.locator('.cm-content').click();
+    await page.keyboard.press('ControlOrMeta+A');
+    await page.keyboard.insertText(TWO_OBJECT_SCAD);
+    await waitForVisibleText(page.locator('.cm-content'), 'translate([25, 0, 0])', STEP_TIMEOUT_MS);
+    await waitForEnabledState(saveButton, true, STEP_TIMEOUT_MS);
+    await saveButton.click();
+
+    await verifyVersionEntry(page, 6, 'Manual', true);
+    await waitForDimensions(page, TWO_OBJECT_DIMENSIONS);
+    const twoObjStats = await waitForPrintStats(page);
+    assert.ok(twoObjStats.includes('24 tris'), `Expected 24 tris for 2 cubes, got "${twoObjStats}"`);
+
+    const toolbar = page.locator('.edit3d-toolbar');
+    await toolbar.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    await waitForVisibleText(toolbar.locator('.edit3d-island-badge'), '2 objects detected', STEP_TIMEOUT_MS);
+
+    const deleteObjButton = toolbar.getByRole('button', { name: 'Delete Object' });
+    await waitForEnabledState(deleteObjButton, true, STEP_TIMEOUT_MS);
+    await deleteObjButton.click();
+    assert.equal(await deleteObjButton.getAttribute('aria-pressed'), 'true', 'Delete Object mode must activate');
+
+    const webglCanvas = page.locator('.model-preview-canvas-wrap canvas');
+    await webglCanvas.scrollIntoViewIfNeeded();
+    await captureWebGlDataUrl(page);
+    const canvasBox = await webglCanvas.boundingBox();
+    assert.ok(canvasBox !== null && canvasBox.width > 0 && canvasBox.height > 0, '3D canvas must be visible for Delete Object');
+
+    // Locate solid interior orange cube pixels (#c86414, excluding thin grid lines) on the WebGL canvas.
+    const meshPoints = await webglCanvas.evaluate((element: HTMLCanvasElement) => {
+      const offscreen = document.createElement('canvas');
+      offscreen.width = element.width;
+      offscreen.height = element.height;
+      const ctx = offscreen.getContext('2d');
+      if (ctx === null) {
+        return [] as Array<[number, number]>;
+      }
+      ctx.drawImage(element, 0, 0);
+      const w = offscreen.width;
+      const h = offscreen.height;
+      const data = ctx.getImageData(0, 0, w, h).data;
+      const offsets: Array<[number, number]> = [[0, 0], [-6, 0], [6, 0], [0, -6], [0, 6]];
+      const found: Array<[number, number]> = [];
+      let y = 12;
+      while (y < h - 12 && found.length < 4) {
+        let x = 12;
+        while (x < w - 12 && found.length < 4) {
+          let allMatch = true;
+          for (const [dx, dy] of offsets) {
+            const offset = ((y + dy) * w + (x + dx)) * 4;
+            const r = data[offset];
+            const g = data[offset + 1];
+            const b = data[offset + 2];
+            if (!(r > 155 && g > 55 && g < 165 && b < 80 && r - b > 90)) {
+              allMatch = false;
+              break;
+            }
+          }
+          if (allMatch) {
+            const nx = x / w;
+            const ny = y / h;
+            let farEnough = true;
+            for (const existing of found) {
+              if (Math.hypot(existing[0] - nx, existing[1] - ny) < 0.08) {
+                farEnough = false;
+                break;
+              }
+            }
+            if (farEnough) {
+              found.push([nx, ny]);
+            }
+          }
+          x += 4;
+        }
+        y += 4;
+      }
+      return found;
+    });
+    assert.ok(meshPoints.length > 0, 'Expected solid rendered orange cube pixels on the 3D WebGL canvas');
+
+    let dialogSeen = false;
+    const onDialog = (dialog: { message: () => string; accept: () => Promise<void> }): void => {
+      assert.ok(
+        dialog.message().includes('Delete this selected object'),
+        `Unexpected confirm dialog during Delete Object: ${dialog.message()}`,
+      );
+      dialogSeen = true;
+      void dialog.accept();
+    };
+    page.on('dialog', onDialog);
+    try {
+      for (const [nx, ny] of meshPoints) {
+        const px = canvasBox.x + canvasBox.width * nx;
+        const py = canvasBox.y + canvasBox.height * ny;
+        await page.mouse.move(px, py);
+        await sleep(150);
+        await page.mouse.click(px, py);
+        await sleep(200);
+        if (dialogSeen) {
+          break;
+        }
+      }
+    } finally {
+      page.off('dialog', onDialog);
+    }
+    assert.equal(
+      dialogSeen,
+      true,
+      `Clicking rendered cube pixels (${JSON.stringify(meshPoints)}, box=${JSON.stringify(canvasBox)}) in Delete Object mode must trigger the delete confirm dialog`,
+    );
+
+    await verifyVersionEntry(page, 7, 'CAD Import', true);
+    await waitForDimensions(page, STARTER_DIMENSIONS);
+    const remainingStats = await waitForPrintStats(page);
+    assert.ok(remainingStats.includes('12 tris'), `Expected 12 tris after deleting 1 cube, got "${remainingStats}"`);
+  });
+
+  await tracker.run('M8: Multi-color 3D Laser Pointer (Red + Green) + AI snapshot & desktop screenshot', async () => {
+    await page.evaluate(() => {
+      window.scrollTo(0, 0);
+    });
+    // Wait two frames so OrbitControls framing settles on the centered 10mm cube.
+    await captureWebGlDataUrl(page);
+
+    const laserButton = page.locator('.model-preview-actions').getByRole('button', { name: 'Laser' });
+    await laserButton.click();
+    assert.equal(await laserButton.getAttribute('aria-pressed'), 'true', 'Laser mode must activate');
+
+    const laserControls = page.locator('.laser-controls');
+    await laserControls.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    const laserCanvas = page.locator('.model-preview-laser-canvas-active');
+    await laserCanvas.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    const box = await laserCanvas.boundingBox();
+    assert.ok(box !== null && box.width > 0 && box.height > 0, 'Laser overlay canvas must have a visible size');
+
+    // Paint Red laser stroke across upper half of the centered 10 mm cube.
+    await page.mouse.move(box.x + box.width * 0.43, box.y + box.height * 0.42);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width * 0.54, box.y + box.height * 0.47, { steps: 10 });
+    await page.mouse.up();
+
+    const promptPanel = page.locator('.prompt-panel');
+    const redChip = promptPanel.locator('.prompt-laser-chip', { hasText: 'Red' });
+    await redChip.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+
+    // Switch swatch to Green and paint a second stroke across the lower half of the cube.
+    const greenSwatch = laserControls.getByRole('button', { name: 'Green' });
+    await greenSwatch.click();
+    assert.equal(await greenSwatch.getAttribute('aria-pressed'), 'true', 'Green laser swatch must activate');
+    await page.mouse.move(box.x + box.width * 0.46, box.y + box.height * 0.53);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width * 0.57, box.y + box.height * 0.58, { steps: 10 });
+    await page.mouse.up();
+
+    const greenChip = promptPanel.locator('.prompt-laser-chip', { hasText: 'Green' });
+    await greenChip.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    await waitForVisibleText(promptPanel.locator('.prompt-laser-head .field-label'), 'Laser marks (2 marked regions)', STEP_TIMEOUT_MS);
+    await waitForTextMatch(laserControls.locator('.laser-controls-hint'), /^[1-9]\d* 3D pts marked/, STEP_TIMEOUT_MS);
+
+    const viewportCheckbox = promptPanel.locator('.prompt-viewport-label input[type="checkbox"]');
+    assert.equal(await viewportCheckbox.isChecked(), true, 'Laser marks must auto-check Include current 3D view');
+    assert.equal(await viewportCheckbox.isDisabled(), true, 'Include current 3D view must lock enabled while laser marks exist');
+
+    await saveScreenshot(page, 'm8-laser-3dedit-desktop.png');
+
+    await page.locator('#prompt-textarea').fill(LASER_AI_PROMPT);
+    llm.takeRequests();
+    await promptPanel.getByRole('button', { name: 'Generate with AI' }).click();
+
+    await verifyVersionEntry(page, 8, 'AI', true);
+    await waitForDimensions(page, LASER_AI_DIMENSIONS);
+    await waitForVisibleText(page.locator('.code-panel .customize-bar-toggle'), 'Customize (3)', STEP_TIMEOUT_MS);
+    await promptPanel.locator('.prompt-laser-box').waitFor({ state: 'hidden', timeout: STEP_TIMEOUT_MS });
+
+    const requests = llm.takeRequests();
+    assert.equal(requests.length, 1, 'Laser Pointer AI generation must send exactly one LLM request');
+    const request = requests[0];
+    assert.equal(request.authorization, `Bearer ${MOCK_API_KEY}`);
+    assert.equal(request.body.model, PICKER_VISION_MODEL_ID);
+    const userContent = request.body.messages[1].content;
+    assert.ok(Array.isArray(userContent), 'Laser Pointer generation must send multimodal content with viewport snapshot');
+    let combinedText = '';
+    const imageUrls: string[] = [];
+    for (const part of userContent) {
+      if (part.type === 'text' && part.text !== undefined) {
+        combinedText += `${part.text}\n`;
+      }
+      if (part.type === 'image_url' && part.image_url !== undefined) {
+        imageUrls.push(part.image_url.url);
+      }
+    }
+    assert.equal(imageUrls.length, 1, 'Exactly one composited 3D viewport snapshot must be attached');
+    const jpegPrefix = 'data:image/jpeg;base64,';
+    assert.ok(
+      imageUrls[0].startsWith(jpegPrefix),
+      `Viewport snapshot must be a JPEG data URL, got ${imageUrls[0].slice(0, 40)}`,
+    );
+    verifyJpegBytes(Buffer.from(imageUrls[0].slice(jpegPrefix.length), 'base64'), 'Laser viewport snapshot');
+    assert.ok(combinedText.includes('Red region:'), `Prompt text must include Red region mm coordinates:\n${combinedText}`);
+    assert.ok(combinedText.includes('Green region:'), `Prompt text must include Green region mm coordinates:\n${combinedText}`);
+    assert.ok(combinedText.includes('mm, center'), `Prompt text must include native OpenSCAD mm coordinates:\n${combinedText}`);
+    assert.ok(combinedText.includes(LASER_AI_PROMPT), 'Prompt text must carry the user laser instruction');
+  });
+
+  await tracker.run('M8: Settings AiUsageCard shows real token totals & live model picker screenshot', async () => {
+    await page.getByRole('link', { name: 'Settings', exact: true }).click();
+    await page.waitForURL(`${baseUrl}/settings`, { timeout: STEP_TIMEOUT_MS });
+    const usageCard = page.locator('section.usage-card');
+    await usageCard.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+
+    const expectedRequests = 4;
+    const expectedPromptTokens = expectedRequests * MOCK_PROMPT_TOKENS;
+    const expectedCompletionTokens = expectedRequests * MOCK_COMPLETION_TOKENS;
+
+    const totalTile = usageCard.locator('.usage-stat-tile', { hasText: 'Total Requests' }).locator('.usage-stat-value');
+    const statusTile = usageCard.locator('.usage-stat-tile', { hasText: 'Succeeded / Errors' }).locator('.usage-stat-value');
+    const promptTile = usageCard.locator('.usage-stat-tile', { hasText: 'Prompt Tokens' }).locator('.usage-stat-value');
+    const completionTile = usageCard.locator('.usage-stat-tile', { hasText: 'Completion Tokens' }).locator('.usage-stat-value');
+
+    await waitForVisibleText(totalTile, expectedRequests.toLocaleString(), STEP_TIMEOUT_MS);
+    await waitForVisibleText(statusTile, `${expectedRequests.toLocaleString()} / 0`, STEP_TIMEOUT_MS);
+    await waitForVisibleText(promptTile, expectedPromptTokens.toLocaleString(), STEP_TIMEOUT_MS);
+    await waitForVisibleText(completionTile, expectedCompletionTokens.toLocaleString(), STEP_TIMEOUT_MS);
+
+    const usageRows = usageCard.locator('.usage-table tbody tr');
+    assert.equal(await usageRows.count(), expectedRequests, 'Usage table must list all 4 AI generation requests');
+    await waitForVisibleText(usageRows.first(), `${MOCK_PROMPT_TOKENS} / ${MOCK_COMPLETION_TOKENS}`, STEP_TIMEOUT_MS);
+
+    const loadModelsButton = page.getByRole('button', { name: 'Load Available Models' });
+    await waitForEnabledState(loadModelsButton, true, STEP_TIMEOUT_MS);
+    await loadModelsButton.click();
+    await waitForVisibleText(page.locator('.model-picker-head .field-label'), 'Available Models (2)', STEP_TIMEOUT_MS);
+    const visionOption = page.locator('button.model-picker-item', { hasText: PICKER_VISION_MODEL_NAME });
+    assert.equal(await visionOption.getAttribute('aria-pressed'), 'true', 'Saved Vision model must be highlighted in picker');
+
+    await saveScreenshot(page, 'm8-settings-desktop.png');
+  });
+
+  return m8ProjectId;
+}
+
 function buildAuditTargets(
   alicePage: Page,
   bobPage: Page,
   aliceProjectId: number,
+  m8ProjectId: number,
   lithophaneRemixProjectId: number,
   cadRemixProjectId: number,
 ): AuditTarget[] {
@@ -1396,8 +1959,17 @@ function buildAuditTargets(
       waitUntilReady: async () => {
         await waitForDimensions(alicePage, CAD_OBJ_DIMENSIONS);
         await versionItem(alicePage, LATEST_ALICE_VERSION_NUMBER).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
-        const canvasBox = await alicePage.locator('.model-preview-viewport canvas').boundingBox();
+        const canvasBox = await alicePage.locator('.model-preview-canvas-wrap canvas').boundingBox();
         assert.ok(canvasBox !== null && canvasBox.width > 0 && canvasBox.height > 0, '3D canvas must be visible');
+      },
+    },
+    {
+      label: 'alice m8 parametric project',
+      page: alicePage,
+      path: `/projects/${m8ProjectId}`,
+      waitUntilReady: async () => {
+        await waitForDimensions(alicePage, LASER_AI_DIMENSIONS);
+        await waitForVisibleText(alicePage.locator('.code-panel .customize-bar-toggle'), 'Customize (3)', STEP_TIMEOUT_MS);
       },
     },
     {
@@ -1414,6 +1986,7 @@ function buildAuditTargets(
       path: '/settings',
       waitUntilReady: async () => {
         await waitForVisibleText(alicePage.locator('.key-badge'), 'Saved (ends in ••••9876)', STEP_TIMEOUT_MS);
+        await alicePage.locator('section.usage-card').waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
       },
     },
     {
@@ -1482,6 +2055,47 @@ async function runMobileCadAudit(
   });
 }
 
+async function runMobileCustomizeAudit(
+  tracker: FailureTracker,
+  page: Page,
+  baseUrl: string,
+  m8ProjectId: number,
+): Promise<void> {
+  await tracker.run('Audit: mobile 390×844 3D toolbar & Customize sliders overflow check & screenshot', async () => {
+    await page.setViewportSize(NARROW_VIEWPORT);
+    await page.goto(`${baseUrl}/projects/${m8ProjectId}`, { waitUntil: 'domcontentloaded' });
+    await waitForDimensions(page, LASER_AI_DIMENSIONS);
+    await waitForPrintStats(page);
+
+    const actions = page.locator('.model-preview-actions');
+    await actions.getByRole('button', { name: 'Laser' }).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    await actions.getByRole('button', { name: '3D Edit' }).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+    await actions.getByRole('button', { name: 'Wireframe' }).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+
+    await waitForVisibleText(page.locator('.code-panel .customize-bar-toggle'), 'Customize (3)', STEP_TIMEOUT_MS);
+    await page.locator('#scad-param-slider-width').waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+
+    const overflow = await page.evaluate(() => ({
+      scrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+    }));
+    assert.ok(
+      overflow.scrollWidth <= overflow.innerWidth,
+      `Mobile M8 Customize & 3D toolbar overflows horizontally: scrollWidth=${overflow.scrollWidth} > innerWidth=${overflow.innerWidth}`,
+    );
+    await auditPageLayout(
+      {
+        label: 'alice m8 customize mobile',
+        page,
+        path: `/projects/${m8ProjectId}`,
+        waitUntilReady: async () => {},
+      },
+      'narrow 390×844',
+    );
+    await saveScreenshot(page, 'm8-customize-mobile.png');
+  });
+}
+
 async function runE2eSuite(): Promise<void> {
   const pool = await setupTestDatabase();
   const llm = new MockLlmServer();
@@ -1540,7 +2154,10 @@ async function runE2eSuite(): Promise<void> {
       cadResult.objCadAssetId,
     );
 
-    console.log('Journey 8: Responsive, mobile CAD & console cleanliness audit');
+    console.log('Journey 8: M8 3D tools, Customize sliders, multi-color Laser Pointer & AI Usage');
+    const m8ProjectId = await runM8ToolsJourney(tracker, alicePage, baseUrl, llm);
+
+    console.log('Journey 9: Responsive, mobile CAD, mobile Customize & console cleanliness audit');
     await runResponsiveAudit(
       tracker,
       baseUrl,
@@ -1548,15 +2165,17 @@ async function runE2eSuite(): Promise<void> {
         alicePage,
         bobPage,
         aliceProjectId,
+        m8ProjectId,
         remixes.lithophaneRemixProjectId,
         remixes.cadRemixProjectId,
       ),
     );
     await runMobileCadAudit(tracker, alicePage, baseUrl, aliceProjectId);
+    await runMobileCustomizeAudit(tracker, alicePage, baseUrl, m8ProjectId);
 
     assert.deepEqual(llm.takeRequests(), [], 'No unexpected LLM requests may be sent');
     tracker.throwIfFailed();
-    console.log('Playwright full-workflow browser E2E suite passed (8 journeys).');
+    console.log('Playwright full-workflow browser E2E suite passed (9 journeys).');
   } finally {
     if (bobContext !== null) {
       await bobContext.close();
