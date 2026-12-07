@@ -9,6 +9,7 @@ type Visibility = 'private' | 'public';
 const EXPLORE_PAGE_SIZE = 20;
 const MAX_TITLE_LENGTH = 100;
 const MAX_DESCRIPTION_LENGTH = 2000;
+const MAX_STARTER_SCAD_BYTES = 102400;
 const REMIX_SUFFIX = ' (Remix)';
 
 interface ProjectSummary {
@@ -255,6 +256,19 @@ function validateDescription(rawDescription: string): string {
   return trimmedDescription;
 }
 
+function validateStarterScadCode(scadCode: string): string {
+  if (scadCode.trim().length === 0) {
+    throw new BadRequestError('scadCode must not be empty');
+  }
+  if (Buffer.byteLength(scadCode, 'utf8') > MAX_STARTER_SCAD_BYTES) {
+    throw new BadRequestError('scadCode must be at most 100 KB');
+  }
+  if (scadCode.includes('\u0000')) {
+    throw new BadRequestError('scadCode must not contain NUL characters');
+  }
+  return scadCode;
+}
+
 // Slicing UTF-16 code units can cut an astral character (emoji, etc.) in half,
 // leaving a lone high surrogate that Postgres serializes as U+FFFD mojibake.
 function dropTrailingHighSurrogate(sliced: string): string {
@@ -395,15 +409,21 @@ export class ProjectModel {
     };
   }
 
-  async create(userId: number, title: string): Promise<ProjectDetail> {
+  async create(
+    userId: number,
+    title: string,
+    starterScadCode: string | null = null,
+  ): Promise<ProjectDetail> {
     const trimmedTitle = validateTitle(title);
+    const effectiveScadCode =
+      starterScadCode === null ? STARTER_SCAD_CODE : validateStarterScadCode(starterScadCode);
     const projectId = await this.withTransaction(async (client) => {
       const inserted = await client.query<{ project_id: number }>(
         'INSERT INTO projects (owner_user_id, title) VALUES ($1, $2) RETURNING project_id',
         [userId, trimmedTitle],
       );
       const createdId = Number(inserted.rows[0].project_id);
-      await this.versionModel.createStarterVersion(client, createdId, STARTER_SCAD_CODE);
+      await this.versionModel.createStarterVersion(client, createdId, effectiveScadCode);
       return createdId;
     });
     return this.getOwned(projectId, userId);

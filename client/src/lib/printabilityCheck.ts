@@ -1,0 +1,244 @@
+// Pure printability analyzer for centered OpenSCAD Z-up BufferGeometries
+// (minZ === 0 on the build plate). Detects steep overhangs (> 45 degrees from
+// vertical above the build plate) and disconnected floating islands, and
+// builds a non-indexed highlight BufferGeometry for 3D overlay rendering.
+// Zero React imports.
+
+import * as THREE from 'three';
+import { analyzeMeshIslands } from './meshIslands';
+
+const OVERHANG_NORMAL_Z_THRESHOLD = -Math.SQRT1_2;
+const BUILD_PLATE_Z_EPSILON = 0.2;
+const MIN_NORMAL_LENGTH = 1e-12;
+
+interface TriangleAccess {
+  positionAttr: THREE.BufferAttribute | THREE.InterleavedBufferAttribute;
+  indexAttr: THREE.BufferAttribute | null;
+  vertexCount: number;
+  triangleCount: number;
+}
+
+interface TriangleVertices {
+  x0: number;
+  y0: number;
+  z0: number;
+  x1: number;
+  y1: number;
+  z1: number;
+  x2: number;
+  y2: number;
+  z2: number;
+}
+
+function getTriangleAccess(geometry: THREE.BufferGeometry): TriangleAccess | null {
+  const positionAttr = geometry.getAttribute('position');
+  if (positionAttr === undefined || positionAttr.count < 3) {
+    return null;
+  }
+
+  const indexAttr = geometry.getIndex();
+  const vertexCount = positionAttr.count;
+  const triangleCount =
+    indexAttr !== null ? Math.floor(indexAttr.count / 3) : Math.floor(vertexCount / 3);
+
+  if (triangleCount < 1) {
+    return null;
+  }
+
+  return {
+    positionAttr,
+    indexAttr,
+    vertexCount,
+    triangleCount,
+  };
+}
+
+function readFiniteTriangle(access: TriangleAccess, triIndex: number): TriangleVertices | null {
+  const { positionAttr, indexAttr, vertexCount } = access;
+  const base = triIndex * 3;
+  const i0 = indexAttr !== null ? indexAttr.getX(base) : base;
+  const i1 = indexAttr !== null ? indexAttr.getX(base + 1) : base + 1;
+  const i2 = indexAttr !== null ? indexAttr.getX(base + 2) : base + 2;
+
+  if (
+    i0 < 0
+    || i0 >= vertexCount
+    || i1 < 0
+    || i1 >= vertexCount
+    || i2 < 0
+    || i2 >= vertexCount
+  ) {
+    return null;
+  }
+
+  const x0 = positionAttr.getX(i0);
+  const y0 = positionAttr.getY(i0);
+  const z0 = positionAttr.getZ(i0);
+  const x1 = positionAttr.getX(i1);
+  const y1 = positionAttr.getY(i1);
+  const z1 = positionAttr.getZ(i1);
+  const x2 = positionAttr.getX(i2);
+  const y2 = positionAttr.getY(i2);
+  const z2 = positionAttr.getZ(i2);
+
+  if (
+    !Number.isFinite(x0)
+    || !Number.isFinite(y0)
+    || !Number.isFinite(z0)
+    || !Number.isFinite(x1)
+    || !Number.isFinite(y1)
+    || !Number.isFinite(z1)
+    || !Number.isFinite(x2)
+    || !Number.isFinite(y2)
+    || !Number.isFinite(z2)
+  ) {
+    return null;
+  }
+
+  return { x0, y0, z0, x1, y1, z1, x2, y2, z2 };
+}
+
+export interface PrintabilityAnalysis {
+  overhangTriangleCount: number;
+  totalTriangleCount: number;
+  overhangPercent: number;
+  floatingIslandCount: number;
+  overhangTriangleIndices: number[];
+}
+
+/**
+ * Analyzes a centered Z-up BufferGeometry (build plate at Z = 0) for steep
+ * downward overhangs (> 45 deg from vertical with max Z > 0.2 mm) and
+ * disconnected floating islands (island minZ > 0.2 mm).
+ */
+export function analyzePrintability(geometry: THREE.BufferGeometry): PrintabilityAnalysis {
+  const access = getTriangleAccess(geometry);
+  if (access === null) {
+    return {
+      overhangTriangleCount: 0,
+      totalTriangleCount: 0,
+      overhangPercent: 0,
+      floatingIslandCount: 0,
+      overhangTriangleIndices: [],
+    };
+  }
+
+  const islandAnalysis = analyzeMeshIslands(geometry);
+  const islandMinZ: number[] = [];
+  let islandIdx = 0;
+  while (islandIdx < islandAnalysis.islandCount) {
+    islandMinZ.push(Infinity);
+    islandIdx += 1;
+  }
+
+  const overhangTriangleIndices: number[] = [];
+  let totalTriangleCount = 0;
+  let triIndex = 0;
+  while (triIndex < access.triangleCount) {
+    const tri = readFiniteTriangle(access, triIndex);
+    if (tri !== null) {
+      const ux = tri.x1 - tri.x0;
+      const uy = tri.y1 - tri.y0;
+      const uz = tri.z1 - tri.z0;
+      const vx = tri.x2 - tri.x0;
+      const vy = tri.y2 - tri.y0;
+      const vz = tri.z2 - tri.z0;
+
+      const nx = uy * vz - uz * vy;
+      const ny = uz * vx - ux * vz;
+      const nz = ux * vy - uy * vx;
+      const len = Math.sqrt(nx * nx + ny * ny + nz * nz);
+
+      if (len > MIN_NORMAL_LENGTH && Number.isFinite(len)) {
+        if (triIndex < islandAnalysis.triangleIslandIds.length) {
+          const islandId = islandAnalysis.triangleIslandIds[triIndex];
+          if (islandId >= 0) {
+            const minTriZ = Math.min(tri.z0, tri.z1, tri.z2);
+            if (minTriZ < islandMinZ[islandId]) {
+              islandMinZ[islandId] = minTriZ;
+            }
+          }
+        }
+
+        totalTriangleCount += 1;
+        const unitNz = nz / len;
+        const maxTriZ = Math.max(tri.z0, tri.z1, tri.z2);
+        if (unitNz < OVERHANG_NORMAL_Z_THRESHOLD && maxTriZ > BUILD_PLATE_Z_EPSILON) {
+          overhangTriangleIndices.push(triIndex);
+        }
+      }
+    }
+
+    triIndex += 1;
+  }
+
+  let floatingIslandCount = 0;
+  for (const minZ of islandMinZ) {
+    if (Number.isFinite(minZ) && minZ > BUILD_PLATE_Z_EPSILON) {
+      floatingIslandCount += 1;
+    }
+  }
+
+  const overhangTriangleCount = overhangTriangleIndices.length;
+  const overhangPercent =
+    totalTriangleCount === 0
+      ? 0
+      : Number(((overhangTriangleCount / totalTriangleCount) * 100).toFixed(1));
+
+  return {
+    overhangTriangleCount,
+    totalTriangleCount,
+    overhangPercent,
+    floatingIslandCount,
+    overhangTriangleIndices,
+  };
+}
+
+/**
+ * Builds a standalone non-indexed BufferGeometry containing only the steep
+ * overhang triangles from `analysis`, with vertex normals computed for overlay
+ * rendering in the 3D viewport.
+ */
+export function buildOverhangHighlightGeometry(
+  geometry: THREE.BufferGeometry,
+  analysis: PrintabilityAnalysis,
+): THREE.BufferGeometry {
+  const highlight = new THREE.BufferGeometry();
+  const access = getTriangleAccess(geometry);
+  if (access === null || analysis.overhangTriangleIndices.length === 0) {
+    return highlight;
+  }
+
+  const positions = new Float32Array(analysis.overhangTriangleIndices.length * 9);
+  let writeFloat = 0;
+
+  for (const triIndex of analysis.overhangTriangleIndices) {
+    if (!Number.isInteger(triIndex) || triIndex < 0 || triIndex >= access.triangleCount) {
+      continue;
+    }
+    const tri = readFiniteTriangle(access, triIndex);
+    if (tri === null) {
+      continue;
+    }
+
+    positions[writeFloat] = tri.x0;
+    positions[writeFloat + 1] = tri.y0;
+    positions[writeFloat + 2] = tri.z0;
+
+    positions[writeFloat + 3] = tri.x1;
+    positions[writeFloat + 4] = tri.y1;
+    positions[writeFloat + 5] = tri.z1;
+
+    positions[writeFloat + 6] = tri.x2;
+    positions[writeFloat + 7] = tri.y2;
+    positions[writeFloat + 8] = tri.z2;
+    writeFloat += 9;
+  }
+
+  const packed = writeFloat === positions.length ? positions : positions.slice(0, writeFloat);
+  highlight.setAttribute('position', new THREE.BufferAttribute(packed, 3));
+  highlight.computeVertexNormals();
+  highlight.computeBoundingBox();
+  highlight.computeBoundingSphere();
+  return highlight;
+}

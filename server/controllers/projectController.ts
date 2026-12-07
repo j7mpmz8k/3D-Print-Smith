@@ -4,12 +4,32 @@ import { ProjectModel, type ProjectPatch } from '../models/projectModel';
 import { parsePositiveIntId, requireSessionUserId } from './requestHelpers';
 
 const MAX_VERSION_ID = 2147483647;
+const MAX_STARTER_SCAD_BYTES = 102400;
 
 function parseTitle(value: unknown): string {
   if (typeof value !== 'string') {
     throw new BadRequestError('Title must be a string');
   }
   return value.trim();
+}
+
+function parseStarterScadCode(value: unknown): string | null {
+  if (value === undefined) {
+    return null;
+  }
+  if (typeof value !== 'string') {
+    throw new BadRequestError('scadCode must be a string');
+  }
+  if (value.trim().length === 0) {
+    throw new BadRequestError('scadCode must not be empty');
+  }
+  if (Buffer.byteLength(value, 'utf8') > MAX_STARTER_SCAD_BYTES) {
+    throw new BadRequestError('scadCode must be at most 100 KB');
+  }
+  if (value.includes('\u0000')) {
+    throw new BadRequestError('scadCode must not contain NUL characters');
+  }
+  return value;
 }
 
 function parsePatch(req: Request): ProjectPatch {
@@ -87,7 +107,8 @@ export class ProjectController {
         throw new BadRequestError('Title is required');
       }
       const title = parseTitle(body.title);
-      const project = await this.projectModel.create(userId, title);
+      const starterScadCode = parseStarterScadCode(body.scadCode);
+      const project = await this.projectModel.create(userId, title, starterScadCode);
       res.status(201).json({ project });
     } catch (err) {
       next(err);

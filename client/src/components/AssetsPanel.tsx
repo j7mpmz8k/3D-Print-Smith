@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import type { CadAssetMeta, CadStoredFormat } from '../api/cadAssetsApi';
 import type { ImageMeta } from '../api/imagesApi';
 import type { VersionDetail } from '../api/versionsApi';
@@ -40,11 +41,13 @@ interface AssetsPanelProps {
 }
 
 export default function AssetsPanel(props: AssetsPanelProps) {
-  const [activeTab, setActiveTab] = useState<AssetsTab>('images');
+  const [searchParams] = useSearchParams();
+  const requestedTab: AssetsTab = searchParams.get('tab') === 'cad' ? 'cad' : 'images';
+  const [activeTab, setActiveTab] = useState<AssetsTab>(requestedTab);
 
   useEffect(() => {
-    setActiveTab('images');
-  }, [props.projectId]);
+    setActiveTab(requestedTab);
+  }, [props.projectId, requestedTab]);
 
   const panelId = activeTab === 'images' ? 'assets-panel-images' : 'assets-panel-cad';
   const labelledBy = activeTab === 'images' ? 'assets-tab-images' : 'assets-tab-cad';

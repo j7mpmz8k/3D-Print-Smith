@@ -28,12 +28,17 @@ import {
   exportGeometryWithoutIsland,
   type MeshIslandAnalysis,
 } from '../lib/meshIslands';
+import { exportModelFile, type ExportFormat } from '../lib/meshExporter';
+import {
+  analyzePrintability,
+  type PrintabilityAnalysis,
+} from '../lib/printabilityCheck';
 import type { PlaneCutKeep } from '../lib/scadTransforms';
-import { downloadStl } from '../lib/stlDownload';
 import { computeStlPrintStats } from '../lib/stlPrintStats';
 import Edit3dToolbar from './Edit3dToolbar';
 import ErrorBanner from './ErrorBanner';
 import LaserControls from './LaserControls';
+import MeasureControls, { type MeasurePoint3d } from './MeasureControls';
 import PreviewScene, { type SceneBridge } from './PreviewScene';
 import './ModelPreview.css';
 
@@ -83,6 +88,11 @@ interface SuccessfulRender {
   stl: ArrayBuffer;
 }
 
+interface MeasurePoints {
+  pointA: MeasurePoint3d | null;
+  pointB: MeasurePoint3d | null;
+}
+
 const BUILD_PLATE_MM = 220;
 const RENDER_OVERLAY_DELAY_MS = 150;
 const MIN_STROKE_STEP_NORM = 0.002;
@@ -119,6 +129,14 @@ export default function ModelPreview(props: ModelPreviewProps) {
   const renderState = useOpenScad(props.scadCode);
   const [successfulRender, setSuccessfulRender] = useState<SuccessfulRender | null>(null);
   const [wireframe, setWireframe] = useState(false);
+  const [showOverhangs, setShowOverhangs] = useState(false);
+  const [measureActive, setMeasureActive] = useState(false);
+  const [measurePoints, setMeasurePoints] = useState<MeasurePoints>({
+    pointA: null,
+    pointB: null,
+  });
+  const [exportingFormat, setExportingFormat] = useState<ExportFormat | null>(null);
+  const [exportError, setExportError] = useState('');
   const [resetViewTick, setResetViewTick] = useState(0);
   const [showRenderingOverlay, setShowRenderingOverlay] = useState(false);
   const [fixing, setFixing] = useState(false);
@@ -178,11 +196,20 @@ export default function ModelPreview(props: ModelPreviewProps) {
     setDeleteObjectActive(false);
     setHoveredIslandId(null);
     setEditError('');
+    setShowOverhangs(false);
+    setMeasureActive(false);
+    setMeasurePoints({ pointA: null, pointB: null });
+    setExportError('');
   }, [props.projectId]);
 
   useEffect(() => {
     clearLaserStrokesIfPresent();
   }, [props.laserClearTick, props.scadCode, clearLaserStrokesIfPresent]);
+
+  useEffect(() => {
+    setMeasurePoints({ pointA: null, pointB: null });
+    setExportError('');
+  }, [props.scadCode]);
 
   useEffect(() => {
     if (renderState.status !== 'rendering') {
@@ -243,6 +270,13 @@ export default function ModelPreview(props: ModelPreviewProps) {
     return analyzeMeshIslands(parsedModel.geometry);
   }, [parsedModel]);
 
+  const printability = useMemo<PrintabilityAnalysis | null>(() => {
+    if (parsedModel === null) {
+      return null;
+    }
+    return analyzePrintability(parsedModel.geometry);
+  }, [parsedModel]);
+
   const islandCount = islandAnalysis === null ? 0 : islandAnalysis.islandCount;
 
   useEffect(() => {
@@ -263,6 +297,14 @@ export default function ModelPreview(props: ModelPreviewProps) {
       setHoveredIslandId(null);
     }
   }, [props.editingEnabled, parsedModel]);
+
+  useEffect(() => {
+    if (parsedModel === null) {
+      setShowOverhangs(false);
+      setMeasureActive(false);
+      setMeasurePoints({ pointA: null, pointB: null });
+    }
+  }, [parsedModel]);
 
   useEffect(() => {
     if (islandCount <= 1 && deleteObjectActive) {
@@ -443,6 +485,8 @@ export default function ModelPreview(props: ModelPreviewProps) {
         setPlaneCutOpen(false);
         setDeleteObjectActive(false);
         setHoveredIslandId(null);
+        setMeasureActive(false);
+        setMeasurePoints({ pointA: null, pointB: null });
       }
       return next;
     });
@@ -456,6 +500,8 @@ export default function ModelPreview(props: ModelPreviewProps) {
       const next = !current;
       if (next) {
         setLaserActive(false);
+        setMeasureActive(false);
+        setMeasurePoints({ pointA: null, pointB: null });
         setEditError('');
       } else {
         setPlaneCutOpen(false);
@@ -486,11 +532,52 @@ export default function ModelPreview(props: ModelPreviewProps) {
       if (next) {
         setPlaneCutOpen(false);
         setLaserActive(false);
+        setMeasureActive(false);
+        setMeasurePoints({ pointA: null, pointB: null });
       } else {
         setHoveredIslandId(null);
       }
       return next;
     });
+  }
+
+  function handleToggleMeasure(): void {
+    if (parsedModel === null) {
+      return;
+    }
+    setMeasureActive((current) => {
+      const next = !current;
+      if (next) {
+        setLaserActive(false);
+        setEdit3dOpen(false);
+        setPlaneCutOpen(false);
+        setDeleteObjectActive(false);
+        setHoveredIslandId(null);
+      } else {
+        setMeasurePoints({ pointA: null, pointB: null });
+      }
+      return next;
+    });
+  }
+
+  function handlePickMeasurePoint(point: MeasurePoint3d): void {
+    setMeasurePoints((current) => {
+      if (current.pointA === null || current.pointB !== null) {
+        return { pointA: point, pointB: null };
+      }
+      return { pointA: current.pointA, pointB: point };
+    });
+  }
+
+  function handleClearMeasure(): void {
+    setMeasurePoints({ pointA: null, pointB: null });
+  }
+
+  function handleToggleOverhangs(): void {
+    if (parsedModel === null) {
+      return;
+    }
+    setShowOverhangs((current) => !current);
   }
 
   async function handleApplyScadTransform(nextCode: string, prompt: string): Promise<void> {
@@ -593,11 +680,29 @@ export default function ModelPreview(props: ModelPreviewProps) {
     }
   }
 
-  function handleDownload(): void {
-    if (successfulRender === null) {
+  async function handleExport(format: ExportFormat): Promise<void> {
+    if (exportingFormat !== null || successfulRender === null || parsedModel === null) {
       return;
     }
-    downloadStl(successfulRender.stl, successfulRender.fileName);
+    const targetProjectId = props.projectId;
+    setExportingFormat(format);
+    setExportError('');
+    try {
+      await exportModelFile(
+        successfulRender.stl,
+        parsedModel.geometry,
+        successfulRender.fileName,
+        format,
+      );
+    } catch (caught) {
+      if (mountedRef.current && projectIdRef.current === targetProjectId) {
+        setExportError(getApiErrorMessage(caught));
+      }
+    } finally {
+      if (mountedRef.current) {
+        setExportingFormat(null);
+      }
+    }
   }
 
   function handleResetView(): void {
@@ -663,6 +768,30 @@ export default function ModelPreview(props: ModelPreviewProps) {
   const planeCutVisible =
     edit3dOpen && planeCutOpen && parsedModel !== null && parsedModel.dimensions.z >= 1;
 
+  const exportDisabled =
+    renderState.status !== 'success'
+    || successfulRender === null
+    || parsedModel === null
+    || exportingFormat !== null;
+
+  let overhangBadgeLabel = '';
+  if (showOverhangs && printability !== null) {
+    if (printability.overhangTriangleCount > 0) {
+      const pctText = printability.overhangPercent > 0 ? String(printability.overhangPercent) : '<0.1';
+      overhangBadgeLabel = `${pctText}% overhangs (>45°)`;
+    } else {
+      overhangBadgeLabel = 'No steep overhangs (>45°)';
+    }
+  }
+
+  let floatingWarningLabel = '';
+  if (printability !== null && printability.floatingIslandCount > 0) {
+    floatingWarningLabel =
+      printability.floatingIslandCount === 1
+        ? 'Floating part detected — needs supports'
+        : `Floating parts (${printability.floatingIslandCount}) — needs supports`;
+  }
+
   return (
     <section className="model-preview" aria-label="3D model preview">
       <div className="model-preview-toolbar">
@@ -684,6 +813,23 @@ export default function ModelPreview(props: ModelPreviewProps) {
           ) : null}
           {exceedsBuildPlate ? (
             <span className="model-preview-plate-warning">Exceeds 220×220 mm plate</span>
+          ) : null}
+          {floatingWarningLabel.length > 0 ? (
+            <span className="model-preview-floating-warning" role="status">
+              {floatingWarningLabel}
+            </span>
+          ) : null}
+          {overhangBadgeLabel.length > 0 && printability !== null ? (
+            <span
+              className={
+                printability.overhangTriangleCount > 0
+                  ? 'model-preview-overhang-badge model-preview-overhang-badge-warn'
+                  : 'model-preview-overhang-badge model-preview-overhang-badge-ok'
+              }
+              role="status"
+            >
+              {overhangBadgeLabel}
+            </span>
           ) : null}
         </div>
         <div className="model-preview-actions">
@@ -719,6 +865,19 @@ export default function ModelPreview(props: ModelPreviewProps) {
           ) : null}
           <button
             type="button"
+            className={
+              measureActive
+                ? 'btn btn-ghost model-preview-control model-preview-control-active'
+                : 'btn btn-ghost model-preview-control'
+            }
+            aria-pressed={measureActive}
+            disabled={parsedModel === null}
+            onClick={handleToggleMeasure}
+          >
+            Measure
+          </button>
+          <button
+            type="button"
             className="btn btn-ghost model-preview-control"
             disabled={parsedModel === null}
             onClick={handleResetView}
@@ -740,14 +899,59 @@ export default function ModelPreview(props: ModelPreviewProps) {
           </button>
           <button
             type="button"
-            className="btn btn-primary model-preview-download"
-            disabled={renderState.status !== 'success' || successfulRender === null}
-            onClick={handleDownload}
+            className={
+              showOverhangs
+                ? 'btn btn-ghost model-preview-control model-preview-control-active'
+                : 'btn btn-ghost model-preview-control'
+            }
+            aria-pressed={showOverhangs}
+            disabled={parsedModel === null}
+            onClick={handleToggleOverhangs}
           >
-            Download STL
+            Overhangs
           </button>
+          <div className="model-preview-export-group" role="group" aria-label="Export 3D model">
+            <button
+              type="button"
+              className="btn btn-primary model-preview-download"
+              disabled={exportDisabled}
+              onClick={() => {
+                void handleExport('stl');
+              }}
+            >
+              Download STL
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost model-preview-export-btn"
+              title="Download Wavefront OBJ"
+              disabled={exportDisabled}
+              onClick={() => {
+                void handleExport('obj');
+              }}
+            >
+              {exportingFormat === 'obj' ? 'OBJ…' : 'OBJ'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost model-preview-export-btn"
+              title="Download binary glTF (GLB)"
+              disabled={exportDisabled}
+              onClick={() => {
+                void handleExport('glb');
+              }}
+            >
+              {exportingFormat === 'glb' ? 'GLB…' : 'GLB'}
+            </button>
+          </div>
         </div>
       </div>
+
+      {exportError.length > 0 ? (
+        <div className="model-preview-export-error">
+          <ErrorBanner message={exportError} />
+        </div>
+      ) : null}
 
       {laserActive && props.isOwner ? (
         <LaserControls
@@ -783,7 +987,22 @@ export default function ModelPreview(props: ModelPreviewProps) {
         />
       ) : null}
 
-      <div ref={viewportRef} className="model-preview-viewport">
+      {measureActive && parsedModel !== null ? (
+        <MeasureControls
+          pointA={measurePoints.pointA}
+          pointB={measurePoints.pointB}
+          onClear={handleClearMeasure}
+        />
+      ) : null}
+
+      <div
+        ref={viewportRef}
+        className={
+          measureActive
+            ? 'model-preview-viewport model-preview-viewport-measure'
+            : 'model-preview-viewport'
+        }
+      >
         <div className="model-preview-canvas-wrap">
           <Canvas
             gl={{ preserveDrawingBuffer: true, antialias: true }}
@@ -792,6 +1011,8 @@ export default function ModelPreview(props: ModelPreviewProps) {
             <PreviewScene
               model={parsedModel}
               wireframe={wireframe}
+              showOverhangs={showOverhangs}
+              printability={printability}
               resetViewTick={resetViewTick}
               orbitEnabled={!laserActive}
               planeCutVisible={planeCutVisible}
@@ -803,6 +1024,10 @@ export default function ModelPreview(props: ModelPreviewProps) {
               onSelectDeleteIsland={(islandId) => {
                 void handleDeleteIsland(islandId);
               }}
+              measureActive={measureActive}
+              measurePointA={measurePoints.pointA}
+              measurePointB={measurePoints.pointB}
+              onPickMeasurePoint={handlePickMeasurePoint}
               onCameraInteract={clearLaserStrokesIfPresent}
               captureVersionId={canCaptureThumbnail ? props.thumbnailVersionId : null}
               onThumbnailCaptured={canCaptureThumbnail ? props.onThumbnailCaptured : null}

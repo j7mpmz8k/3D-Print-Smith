@@ -2,6 +2,7 @@ import { Link } from 'react-router-dom';
 import ErrorBanner from '../components/ErrorBanner';
 import NewProjectForm from '../components/NewProjectForm';
 import ProjectCard from '../components/ProjectCard';
+import StarterTemplates from '../components/StarterTemplates';
 import { useProjects } from '../hooks/useProjects';
 import './DashboardPage.css';
 
@@ -25,6 +26,7 @@ export default function DashboardPage() {
         </div>
       </div>
       <NewProjectForm onCreate={workspace.createProject} />
+      <StarterTemplates onCreateTemplate={workspace.createProjectFromTemplate} />
       {workspace.error.length > 0 && <ErrorBanner message={workspace.error} />}
       {workspace.projects.length === 0 ? (
         <section className="card dashboard-empty">

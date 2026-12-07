@@ -77,6 +77,16 @@ export const projectsApi = {
     return response.project;
   },
 
+  async createProjectFromTemplate(title: string, scadCode: string | null): Promise<ProjectDetail> {
+    const payload =
+      scadCode === null ? { title: title.trim() } : { title: title.trim(), scadCode };
+    const response = await requestJson<ProjectResponse>('/api/projects', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    return response.project;
+  },
+
   async getProject(projectId: number): Promise<ProjectDetail> {
     const response = await requestJson<ProjectResponse>(`/api/projects/${projectId}`, {});
     return response.project;

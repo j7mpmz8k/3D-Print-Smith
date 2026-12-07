@@ -60,6 +60,41 @@
   line-height: 1.3;
 }
 
+.model-preview-floating-warning {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.2rem 0.6rem;
+  border-radius: 999px;
+  border: 1px solid #d97706;
+  background: #fef3c7;
+  color: #92400e;
+  font-size: 0.76rem;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.model-preview-overhang-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.2rem 0.6rem;
+  border-radius: 999px;
+  font-size: 0.76rem;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.model-preview-overhang-badge-warn {
+  border: 1px solid #f97316;
+  background: #fff7ed;
+  color: #c2410c;
+}
+
+.model-preview-overhang-badge-ok {
+  border: 1px solid #86efac;
+  background: #f0fdf4;
+  color: #166534;
+}
+
 .model-preview-actions {
   display: flex;
   align-items: center;
@@ -78,9 +113,25 @@
   color: var(--accent);
 }
 
+.model-preview-export-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  flex-wrap: wrap;
+}
+
 .model-preview-download {
   padding: 0.4rem 0.85rem;
   font-size: 0.86rem;
+}
+
+.model-preview-export-btn {
+  padding: 0.4rem 0.6rem;
+  font-size: 0.82rem;
+}
+
+.model-preview-export-error .error-banner {
+  margin-bottom: 0;
 }
 
 .model-preview-viewport {
@@ -92,6 +143,10 @@
   border-radius: var(--radius);
   box-shadow: var(--shadow);
   overflow: hidden;
+}
+
+.model-preview-viewport-measure {
+  cursor: crosshair;
 }
 
 .model-preview-canvas-wrap {

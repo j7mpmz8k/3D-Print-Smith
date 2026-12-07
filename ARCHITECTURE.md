@@ -513,3 +513,30 @@ interface AiUsageSummary {
 - `scadParams.ts`: `extractScadParameters(scadCode)` + `updateScadParameter(scadCode, name, value)` for top-level numeric OpenSCAD parameters.
 - `scadTransforms.ts`: `applyScadRotate`, `applyScadScale`, `applyScadMirror`, `applyScadPlaneCut` — non-destructive OpenSCAD wrappers preserving variable scoping.
 - `imageCanvasSession.ts`: extended with BFS `magicWandErase(x, y, tolerance)` and `drawBrushStroke` (both on the existing Undo stack).
+
+---
+
+## 14. API & Client Contracts — Overhangs, 3D Ruler, Starter Templates & Multi-Format Export (Milestone 9)
+
+### Optional Starter Code on Project Creation (`POST /api/projects`)
+- Request body: `{ title: string, scadCode?: string }` (backwards-compatible: omitting `scadCode` uses default `STARTER_SCAD_CODE`).
+- Validation: when `scadCode` is provided, must be a non-empty string `<= 100 KB` with no NUL bytes (`400 BadRequestError` otherwise); `VersionModel.createStarterVersion` validates any asset references identically to manual versions (rejecting foreign/nonexistent `img_`/`cad_` refs with `400`).
+
+### Client Pure Modules (`client/src/lib/` — ZERO React imports)
+- `printabilityCheck.ts`:
+  - `analyzePrintability(geometry: THREE.BufferGeometry): PrintabilityAnalysis` → `{ overhangTriangleCount, totalTriangleCount, overhangPercent, floatingIslandCount, overhangTriangleIndices }`.
+  - Flags downward-facing triangles with `nz < -Math.SQRT1_2` (`> 45°` from vertical) whose max vertex Z is `> 0.2 mm` (excluding flat build-plate bottoms), and uses `analyzeMeshIslands` to count disconnected islands with `minZ > 0.2 mm`.
+  - `buildOverhangHighlightGeometry(geometry, analysis): THREE.BufferGeometry` returns a non-indexed highlight mesh for rendering bright orange (`#f97316`) overhangs in `PreviewScene`.
+- `meshExporter.ts`:
+  - `ExportFormat = 'stl' | 'obj' | 'glb'`.
+  - `convertGeometryToObj(geometry)` (bundled Three.js `OBJExporter`), `convertGeometryToGlb(geometry)` (bundled Three.js `GLTFExporter` binary mode), and `exportModelFile(stlBytes, geometry, baseFileName, format)` triggering browser downloads cleanly.
+- `starterTemplates.ts`:
+  - `STARTER_TEMPLATES`: 4 OpenSCAD WASM-verified templates (`Phone Stand`, `Snap-Fit Box`, `Keychain Tag` with `[min:max]` Customize sliders, plus `Import CAD / STL` opening `/projects/<id>?tab=cad`).
+
+### Client 3D Viewport & Dashboard UX
+- `ModelPreview` + `PreviewScene`:
+  - **`Overhangs`** toggle renders orange overhang overlay (`polygonOffset`, `NOOP_RAYCAST`, properly disposed) + status readout (`X% overhangs (>45°)` / `No steep overhangs`) + automatic amber pill when `floatingIslandCount > 0`.
+  - **`Measure`** toggle (mutually exclusive with `Laser` and `Delete Object`) keeps orbit active (`< 4 px` click delta), lets users pick 2 surface points on the mesh, renders cyan pins + 3D dimension line (`NOOP_RAYCAST`, disposed cleanly), and displays Euclidean distance (`mm`) + `ΔX / ΔY / ΔZ` in `MeasureControls`.
+  - **Multi-format export:** keeps primary **`Download STL`** button untouched and adds **`OBJ`** and **`GLB`** export buttons (or compact export selector) right alongside it.
+- `DashboardPage` + `StarterTemplates` + `AssetsPanel`:
+  - Renders 4 one-click starter template cards below `NewProjectForm`; `AssetsPanel` honors `?tab=cad` query parameter on initial project load.

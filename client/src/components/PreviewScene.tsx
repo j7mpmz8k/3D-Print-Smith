@@ -13,6 +13,11 @@ import {
   buildIslandHighlightGeometry,
   type MeshIslandAnalysis,
 } from '../lib/meshIslands';
+import {
+  buildOverhangHighlightGeometry,
+  type PrintabilityAnalysis,
+} from '../lib/printabilityCheck';
+import type { MeasurePoint3d } from './MeasureControls';
 
 const MAX_THUMBNAIL_WIDTH = 640;
 const MAX_THUMBNAIL_HEIGHT = 480;
@@ -30,6 +35,8 @@ const NOOP_RAYCAST = (): void => {
 interface PreviewSceneProps {
   model: ParsedModel | null;
   wireframe: boolean;
+  showOverhangs: boolean;
+  printability: PrintabilityAnalysis | null;
   resetViewTick: number;
   orbitEnabled: boolean;
   planeCutVisible: boolean;
@@ -39,6 +46,10 @@ interface PreviewSceneProps {
   hoveredIslandId: number | null;
   onHoverIsland: (islandId: number | null) => void;
   onSelectDeleteIsland: (islandId: number) => void;
+  measureActive: boolean;
+  measurePointA: MeasurePoint3d | null;
+  measurePointB: MeasurePoint3d | null;
+  onPickMeasurePoint: (point: MeasurePoint3d) => void;
   onCameraInteract: () => void;
   captureVersionId: number | null;
   onThumbnailCaptured: ((versionId: number, pngBlob: Blob) => void) | null;
@@ -244,6 +255,65 @@ export default function PreviewScene(props: PreviewSceneProps) {
     };
   }, [highlightGeometry]);
 
+  const overhangGeometry = useMemo<THREE.BufferGeometry | null>(() => {
+    if (
+      !props.showOverhangs
+      || model === null
+      || props.printability === null
+      || props.printability.overhangTriangleCount === 0
+    ) {
+      return null;
+    }
+    return buildOverhangHighlightGeometry(model.geometry, props.printability);
+  }, [props.showOverhangs, model, props.printability]);
+
+  useEffect(() => {
+    return () => {
+      if (overhangGeometry !== null) {
+        overhangGeometry.dispose();
+      }
+    };
+  }, [overhangGeometry]);
+
+  const measureLine = useMemo<THREE.Line | null>(() => {
+    if (
+      !props.measureActive
+      || props.measurePointA === null
+      || props.measurePointB === null
+    ) {
+      return null;
+    }
+    const points = new Float32Array([
+      props.measurePointA.x,
+      props.measurePointA.y,
+      props.measurePointA.z,
+      props.measurePointB.x,
+      props.measurePointB.y,
+      props.measurePointB.z,
+    ]);
+    const lineGeometry = new THREE.BufferGeometry();
+    lineGeometry.setAttribute('position', new THREE.BufferAttribute(points, 3));
+    const lineMaterial = new THREE.LineBasicMaterial({
+      color: '#06b6d4',
+      depthTest: false,
+    });
+    const line = new THREE.Line(lineGeometry, lineMaterial);
+    line.renderOrder = 4;
+    line.raycast = NOOP_RAYCAST;
+    return line;
+  }, [props.measureActive, props.measurePointA, props.measurePointB]);
+
+  useEffect(() => {
+    return () => {
+      if (measureLine !== null) {
+        measureLine.geometry.dispose();
+        if (measureLine.material instanceof THREE.Material) {
+          measureLine.material.dispose();
+        }
+      }
+    };
+  }, [measureLine]);
+
   function resolveIslandFromFace(faceIndex: number | null | undefined): number | null {
     if (
       faceIndex === undefined
@@ -275,7 +345,24 @@ export default function PreviewScene(props: PreviewSceneProps) {
   }
 
   function handleMeshClick(event: ThreeEvent<MouseEvent>): void {
-    if (!props.deleteObjectActive || event.delta > MAX_CLICK_ORBIT_DELTA) {
+    if (event.delta > MAX_CLICK_ORBIT_DELTA) {
+      return;
+    }
+    if (props.measureActive) {
+      event.stopPropagation();
+      const mesh = meshRef.current;
+      if (mesh !== null) {
+        mesh.updateMatrixWorld();
+        const localPoint = mesh.worldToLocal(event.point.clone());
+        props.onPickMeasurePoint({
+          x: localPoint.x,
+          y: localPoint.y,
+          z: localPoint.z,
+        });
+      }
+      return;
+    }
+    if (!props.deleteObjectActive) {
       return;
     }
     event.stopPropagation();
@@ -293,6 +380,8 @@ export default function PreviewScene(props: PreviewSceneProps) {
 
   const cutPlaneSize =
     model === null ? 100 : Math.max(model.dimensions.x, model.dimensions.y, 40) * 1.4;
+  const measurePinRadius =
+    model === null ? 0.6 : Math.max(0.4, model.maxExtent * 0.014);
 
   return (
     <>
@@ -329,6 +418,25 @@ export default function PreviewScene(props: PreviewSceneProps) {
           />
         </mesh>
       ) : null}
+      {overhangGeometry !== null ? (
+        <mesh
+          geometry={overhangGeometry}
+          rotation={[-Math.PI / 2, 0, 0]}
+          renderOrder={2}
+          raycast={NOOP_RAYCAST}
+        >
+          <meshStandardMaterial
+            color="#f97316"
+            emissive="#c2410c"
+            emissiveIntensity={0.25}
+            roughness={0.45}
+            metalness={0.05}
+            polygonOffset
+            polygonOffsetFactor={-1}
+            polygonOffsetUnits={-2}
+          />
+        </mesh>
+      ) : null}
       {highlightGeometry !== null ? (
         <mesh
           geometry={highlightGeometry}
@@ -348,6 +456,39 @@ export default function PreviewScene(props: PreviewSceneProps) {
             depthWrite={false}
           />
         </mesh>
+      ) : null}
+      {props.measureActive && model !== null ? (
+        <group rotation={[-Math.PI / 2, 0, 0]}>
+          {props.measurePointA !== null ? (
+            <mesh
+              position={[
+                props.measurePointA.x,
+                props.measurePointA.y,
+                props.measurePointA.z,
+              ]}
+              renderOrder={5}
+              raycast={NOOP_RAYCAST}
+            >
+              <sphereGeometry args={[measurePinRadius, 16, 16]} />
+              <meshBasicMaterial color="#06b6d4" depthTest={false} />
+            </mesh>
+          ) : null}
+          {props.measurePointB !== null ? (
+            <mesh
+              position={[
+                props.measurePointB.x,
+                props.measurePointB.y,
+                props.measurePointB.z,
+              ]}
+              renderOrder={5}
+              raycast={NOOP_RAYCAST}
+            >
+              <sphereGeometry args={[measurePinRadius, 16, 16]} />
+              <meshBasicMaterial color="#06b6d4" depthTest={false} />
+            </mesh>
+          ) : null}
+          {measureLine !== null ? <primitive object={measureLine} /> : null}
+        </group>
       ) : null}
       {props.planeCutVisible && model !== null ? (
         <mesh

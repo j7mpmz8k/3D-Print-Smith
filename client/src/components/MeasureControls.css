@@ -1,0 +1,61 @@
+.measure-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 0.75rem;
+  flex-wrap: wrap;
+  padding: 0.5rem 0.7rem;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.measure-controls-readout {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem 0.65rem;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.measure-controls-dot {
+  width: 0.65rem;
+  height: 0.65rem;
+  border-radius: 50%;
+  background: #06b6d4;
+  border: 1px solid #0e7490;
+  flex-shrink: 0;
+}
+
+.measure-controls-distance {
+  font-family: var(--font-mono);
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.measure-controls-deltas {
+  padding: 0.14rem 0.5rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+.measure-controls-hint {
+  font-size: 0.8rem;
+  line-height: 1.35;
+}
+
+.measure-controls-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.measure-action-btn {
+  padding: 0.28rem 0.6rem;
+  font-size: 0.8rem;
+}
