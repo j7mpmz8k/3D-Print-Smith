@@ -19,8 +19,8 @@ Every change must pass these commands from the repo root:
 | `npm run typecheck` | Run `tsc --noEmit` (`strict: true`) — must pass with 0 errors |
 | `npm run lint` | Run `eslint --no-error-on-unmatched-pattern client server` — must pass with 0 errors |
 | `npm run build` | Build production Vite SPA into `dist/` |
-| `npm test` | Run `tsx --test --test-concurrency=1 server/tests/*.test.ts` (345 tests / 93 suites across 31 test files) |
-| `npm run test:e2e` | Run 11-journey Playwright Chromium E2E suite (`server/e2e/smoke.ts`) against `TEST_DATABASE_URL` |
+| `npm test` | Run `tsx --test --test-concurrency=1 server/tests/*.test.ts` (367 tests / 95 suites across 33 test files) |
+| `npm run test:e2e` | Run 12-journey Playwright Chromium E2E suite (`server/e2e/smoke.ts`) against `TEST_DATABASE_URL` |
 
 **Rubric constraint:** No Docker. PostgreSQL is the only non-npm dependency. The four commands `npm install`, `npm run migrate`, `npm run client-dev`, and `npm run server-dev` must work cleanly from a fresh zip extraction.
 
@@ -70,16 +70,17 @@ Every change must pass these commands from the repo root:
 
 ## 4. Architecture Guardrails
 
-- **Backend (Layered API MVC):** `routes/` → `controllers/` → `models/` & `services/` (plus `middleware/`, `sessionHelpers.ts`, `models/storageQuotas.ts`, `models/textValidation.ts`).
-  - Routes contain only URL wiring and middleware.
-  - Controllers contain only HTTP input parsing, delegating to models/services, and writing status + JSON responses (never raw SQL).
-  - Models own SQL queries and DB integrity rules (`version_number`, `geometry`/CAD link derivation, SQL-side remix cloning, storage quotas).
-  - Services own non-DB or external logic (`CryptoService`, `AiService` + submodules, `ScadParser`, `urlSafety`, `cadValidation`, `imageHeader`).
+- **Backend (Layered API MVC):** `routes/` → `controllers/` → `models/` & `services/` (plus `middleware/`, `sessionHelpers.ts`, `models/storageQuotas.ts`, `models/textValidation.ts`, `models/aiSettingsValidation.ts`).
+  - Routes contain only URL wiring and middleware (including `meshAiRoutes.ts` for `/api/settings/mesh-ai` and `/api/projects/:projectId/mesh-ai`).
+  - Controllers contain only HTTP input parsing, delegating to models/services, and writing status + JSON responses (never raw SQL; includes `meshAiController.ts`).
+  - Models own SQL queries and DB integrity rules (`version_number`, `geometry`/CAD link derivation, SQL-side remix cloning, storage quotas, `AiSettingsModel`, `MeshAiSettingsModel`, shared `aiSettingsValidation.ts`).
+  - Services own non-DB or external logic (`CryptoService`, `AiService` + submodules, `MeshAiService` + `meshAiProviders.ts` + `meshAiHttp.ts`, `ScadParser`, `urlSafety`, `cadValidation`, `imageHeader`).
   - Only `GET /api/images/:imageId`, `GET /api/versions/:versionId/thumbnail`, and `GET /api/cad-assets/:cadAssetId` (`application/octet-stream` + `attachment` + `nosniff`) return raw binary bytes. Every other endpoint (including uploads and all error responses) returns JSON.
 - **Frontend (Layered MVVM-style):** strictly one-way imports:
   `client/src/api/` & `client/src/lib/` → `client/src/contexts/` & `client/src/hooks/` → `client/src/components/` → `client/src/pages/`.
-  - Files in `api/` and `lib/` must have **zero React imports**.
-  - Export shared interfaces from the `api/` module, hook, or context that owns them (no separate `types/` folder).
+  - Files in `api/` (`meshAiApi.ts`, etc.) and `lib/` must have **zero React imports**.
+  - Export shared interfaces from the `api/` module, hook, or context that owns them (no separate `types/` folder); includes `useMeshAiSettings.ts`, `MeshAiSettingsForm.tsx`, and `OrganicMeshPanel.tsx`.
+  - Keep page components under ~100 lines (`ProjectPage.tsx` = 98 lines).
 
 ---
 
@@ -104,7 +105,7 @@ Every change must pass these commands from the repo root:
 6. **Large LLM payloads:** Downscale reference images on the client to ≤ 1024 px on the long side before upload; downscale lithophane images to ≤ 300 px grayscale with transparency flattened to white.
 7. **Node.js 26 HTTP abort listener (`req.on('close')` vs `res.on('close')`):** In Node 26, `req.on('close')` fires as soon as `express.json()` finishes reading the request body, prematurely aborting active requests. Wire client-disconnect cancellation to `res.on('close', () => { if (!res.writableEnded) { abortController.abort(); } })` and remove the listener with `res.off('close', onClose)` in `finally`.
 8. **ESLint `no-unsafe-finally`:** Never put `return` inside `finally` blocks; guard state cleanup with a positive condition (`if (projectIdRef.current === targetProjectId) { ... }`).
-9. **`ProjectPage.tsx` line ceiling:** `ProjectPage.tsx` is at 99 lines (100-line ceiling). Extract helpers or subcomponents into `client/src/components/` or `client/src/hooks/` rather than growing `ProjectPage.tsx` past 100 lines.
+9. **`ProjectPage.tsx` line ceiling:** `ProjectPage.tsx` is at 98 lines (100-line ceiling). Extract helpers or subcomponents into `client/src/components/` or `client/src/hooks/` rather than growing `ProjectPage.tsx` past 100 lines.
 10. **No `backdrop-filter` over the WebGL canvas:** `backdrop-filter: blur(...)` on modals layered over the continuously rendering R3F WebGL canvas freezes software-composited browsers (7–10 s per interaction). Use a plain translucent `--modal-backdrop` color instead.
 11. **R3F `<Canvas>` inside flex viewports:** Placing `@react-three/fiber` `<Canvas>` directly inside a flex container that only sets `min-height` collapses the canvas to its 150 px intrinsic height and can widen CSS Grid tracks on resize. Wrap `<Canvas>` in a `position: absolute; inset: 0` container inside the `position: relative` viewport.
 12. **`occt-import-js` Vite bundling (verified in Milestone 7 spike & E2E):** Keep `include: ['occt-import-js']` in `vite.config.ts` `optimizeDeps` (and do **NOT** add it to `exclude`) — unlike ESM `@lofcz/openscad-wasm`, `occt-import-js` is CJS/UMD and needs Vite dev pre-bundling at startup so the first `.step`/`.iges`/`.brep` upload on a cold `.vite` cache never triggers an HMR full-page reload. Load its WASM via `import occtWasmUrl from 'occt-import-js/dist/occt-import-js.wasm?url'` + `locateFile` inside a lazy ES Web Worker (`client/src/workers/occtImportWorker.ts`), and note `mesh.attributes.position.array` / `index.array` are plain JS `Array<number>`s.

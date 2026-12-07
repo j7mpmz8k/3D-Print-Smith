@@ -29,7 +29,7 @@ flowchart LR
   end
 
   DB[("PostgreSQL")]
-  LLM["OpenAI-compatible LLM (Gemini / Venice / Strata)"]
+  LLM["OpenAI-compatible LLM / 3D Mesh AI"]
 
   Pages --> Components --> Hooks
   Hooks --> Api --> MW --> Routes --> Controllers
@@ -42,7 +42,7 @@ flowchart LR
 
 **Core Constraints:**
 - React SPA (Vite + React Router) consuming an Express JSON API backed by PostgreSQL (in `NODE_ENV=production`, `server/index.ts` also serves `dist/` with a WASM-aware CSP `'wasm-unsafe-eval'`). No Docker; Postgres is the only external system dependency.
-- All LLM requests originate from the server (with SSRF DNS-pinning via `urlSafety.ts`) so user API keys never reach the browser.
+- All LLM and organic 3D mesh requests originate from the server (with SSRF DNS-pinning via `urlSafety.ts`) so user API keys never reach the browser.
 - All 3D OpenSCAD compilation (`@lofcz/openscad-wasm`) and B-Rep CAD tessellation (`occt-import-js`) happen client-side inside Web Workers so the UI never freezes and no native CAD binary is needed.
 
 ---
@@ -56,19 +56,19 @@ Dependencies flow strictly downward: `routes/ → controllers/ → models/ & ser
 | Path | Role | Allowed / Forbidden |
 |---|---|---|
 | `server/index.ts` | Bootstraps HTTP server, validates env config (`DATABASE_URL`, `SESSION_SECRET` ≥ 32 chars in prod, `ENCRYPTION_KEY`, `PORT`, `AI_TIMEOUT_MS`, `TRUST_PROXY`, `NODE_ENV`), serves `dist/` in production, handles `SIGTERM`/`SIGINT` graceful shutdown. | Calls `createManagedApp` from `app.ts`. |
-| `server/app.ts` | Exports `createManagedApp` and `createApp`: security headers, `/api` `Cache-Control: no-store` & production CSP, `csrfGuard`, JSON parser, `connect-pg-simple` session store, sliding-window `RateLimiter` instances, routes, optional `dist/` static SPA fallback, and `errorHandler`. | Accepts optional test dependencies (`aiFetch`, `dnsLookup`, `disableRateLimit`, `quotas`, etc.) so `supertest` runs without binding a port. |
+| `server/app.ts` | Exports `createManagedApp` and `createApp`: security headers, `/api` `Cache-Control: no-store` & production CSP, `csrfGuard`, JSON parser, `connect-pg-simple` session store, sliding-window `RateLimiter` instances, routes, optional `dist/` static SPA fallback, and `errorHandler`. | Accepts optional test dependencies (`aiFetch`, `meshAiFetch`, `meshAiTimeoutMs`, `meshAiPollIntervalMs`, `dnsLookup`, `disableRateLimit`, `quotas`, etc.) so `supertest` runs without binding a port. |
 | `server/db.ts` | `createPool` wrapping `pg.Pool` with `max: 20`, `connectionTimeoutMillis: 5000`, `idleTimeoutMillis: 30000`, `statement_timeout: 30000`, and `pool.on('error')`. | Thin wrapper; no domain queries here. |
 | `server/errors.ts` | `AppError` base class + subclasses (`BadRequestError` 400, `UnauthorizedError` 401, `ForbiddenError` 403, `NotFoundError` 404, `ConflictError` 409, `PayloadTooLargeError` 413, `TooManyRequestsError` 429, `UpstreamError` 502, `AiGenerationError` 502, `GatewayTimeoutError` 504). | Zero Express/DB dependencies. |
 | `server/sessionHelpers.ts` | `SESSION_COOKIE_NAME`, `getSessionCookieOptions()` (`httpOnly`, `sameSite: 'lax'`, `secure` in prod), `destroySession`. | Session cookie & teardown helpers only. |
 | `server/migrate.ts` | Ensures target DB exists, applies pending `server/migrations/*.sql` in lexical order, tracks applied files in `schema_migrations`. | Standalone CLI entry for `npm run migrate`. |
 | `server/seed.ts` | Seeds `demo` user (using `DEMO_USER_PASSWORD` or random secret in production) with 3 public projects (*Mountain Sunset Lithophane*, *Adjustable Phone Stand*, *Snap-Fit Storage Box*). | Uses existing models/generators; no AI key required. |
 | `server/middleware/` | `requireAuth.ts` (session check → 401), `csrfGuard.ts` (`csrfGuard` Fetch Metadata `Sec-Fetch-Site` + `Origin`/`APP_ORIGIN` + simple-form check + `aiModelsCsrfGuard`), `rateLimit.ts` (`RateLimiter` sliding-window IP/account/user limits), `upload.ts` (`multer` memory storage: 10 MB images, 2 MB thumbnails, 25 MB CAD), `errorHandler.ts` (maps `AppError` + `MulterError` + body-parser errors to `{ error }`). | No domain logic or direct SQL. |
-| `server/routes/` | Express routers (`authRoutes.ts`, `projectRoutes.ts`, `imageRoutes.ts`, `cadAssetRoutes.ts`, `aiRoutes.ts`, `exploreRoutes.ts`, `settingsRoutes.ts`, `thumbnailRoutes.ts`). | Only maps HTTP verbs/paths + middleware to controller methods. |
-| `server/controllers/` | Thin HTTP adapters (`authController.ts`, `projectController.ts`, `versionController.ts`, `imageController.ts`, `cadAssetController.ts`, `aiController.ts`, `exploreController.ts`, `settingsController.ts`) + `requestHelpers.ts` (`setBinaryAssetCacheHeaders`, `parsePositiveIntId`, UTF-8 multipart filename decoding). | Reads req params/body/session, calls models/services, sends JSON (or raw bytes on the 3 binary GET endpoints). **Never runs raw SQL.** |
-| `server/models/` | Deep Postgres persistence classes (`UserModel`, `ProjectModel`, `VersionModel`, `ImageModel`, `CadAssetModel`, `AiSettingsModel`, `AiRequestModel`) + `storageQuotas.ts` (per-user/project count & 250 MB `bytea` quotas) + `textValidation.ts` (control-char & lone-surrogate guards). | Owns parameterized SQL, row interfaces, ownership/visibility filters, `version_number`, `geometry`/CAD link derivation, and SQL-side `remix()` cloning. |
-| `server/services/` | `CryptoService`, `ScadParser`, `imageHeader.ts`, `cadValidation.ts`, `urlSafety.ts` (IPv4/IPv6 CIDR validation + DNS lookup + `createPinnedSafeFetch`), and `AiService` facade (`aiService.ts` + `aiSecretRedaction.ts`, `aiPromptBuilder.ts`, `aiResponseParser.ts`, `aiModelsParser.ts`). | Hides AES-256-GCM encryption, SSRF-pinned LLM HTTP calls, model capability parsing, prompt assembly, secret redaction, image/CAD binary validation, and SCAD ref parsing. |
-| `server/migrations/` | 6 numbered SQL files (`001_init.sql` through `006_drop_duplicate_indexes.sql`). | Source of truth for schema (`session`, circular FK `ALTER TABLE`, `cad_assets`, deferred FKs, token usage columns, index cleanup). |
-| `server/tests/` & `server/e2e/` | 31 public-boundary `*.test.ts` suites (345 passing tests across 93 suites via `npm test`) + `server/e2e/smoke.ts` (11-journey Playwright Chromium E2E suite via `npm run test:e2e`). | Tests routes and deep modules through public interfaces only; never mocks internal models/SQL. |
+| `server/routes/` | Express routers (`authRoutes.ts`, `projectRoutes.ts`, `imageRoutes.ts`, `cadAssetRoutes.ts`, `aiRoutes.ts`, `exploreRoutes.ts`, `settingsRoutes.ts`, `meshAiRoutes.ts`, `thumbnailRoutes.ts`). | Only maps HTTP verbs/paths + middleware to controller methods. |
+| `server/controllers/` | Thin HTTP adapters (`authController.ts`, `projectController.ts`, `versionController.ts`, `imageController.ts`, `cadAssetController.ts`, `aiController.ts`, `exploreController.ts`, `settingsController.ts`, `meshAiController.ts`) + `requestHelpers.ts` (`setBinaryAssetCacheHeaders`, `parsePositiveIntId`, UTF-8 multipart filename decoding). | Reads req params/body/session, calls models/services, sends JSON (or raw bytes on the 3 binary GET endpoints). **Never runs raw SQL.** |
+| `server/models/` | Deep Postgres persistence classes (`UserModel`, `ProjectModel`, `VersionModel`, `ImageModel`, `CadAssetModel`, `AiSettingsModel`, `MeshAiSettingsModel`, `AiRequestModel`) + `aiSettingsValidation.ts` + `storageQuotas.ts` (per-user/project count & 250 MB `bytea` quotas) + `textValidation.ts` (control-char & lone-surrogate guards). | Owns parameterized SQL, row interfaces, ownership/visibility filters, `version_number`, `geometry`/CAD link derivation, and SQL-side `remix()` cloning. |
+| `server/services/` | `CryptoService`, `ScadParser`, `imageHeader.ts`, `cadValidation.ts`, `urlSafety.ts` (IPv4/IPv6 CIDR validation + DNS lookup + `createPinnedSafeFetch`), `AiService` facade (`aiService.ts` + `aiSecretRedaction.ts`, `aiPromptBuilder.ts`, `aiResponseParser.ts`, `aiModelsParser.ts`), and `MeshAiService` (`meshAiService.ts` + `meshAiProviders.ts`, `meshAiHttp.ts`). | Hides AES-256-GCM encryption, SSRF-pinned LLM and 3D mesh HTTP calls, model capability parsing, prompt assembly, secret redaction, image/CAD/GLB validation, and SCAD ref parsing. |
+| `server/migrations/` | 7 numbered SQL files (`001_init.sql` through `007_mesh_ai_settings.sql`). | Source of truth for schema (`session`, circular FK `ALTER TABLE`, `cad_assets`, deferred FKs, token usage columns, index cleanup, `user_mesh_ai_settings`). |
+| `server/tests/` & `server/e2e/` | 33 public-boundary `*.test.ts` suites (367 passing tests across 95 suites via `npm test`) + `server/e2e/smoke.ts` (12-journey Playwright Chromium E2E suite via `npm run test:e2e`). | Tests routes and deep modules through public interfaces only; never mocks internal models/SQL. |
 
 ### Frontend — Layered MVVM-Style (`client/src/`)
 
@@ -76,13 +76,13 @@ Dependencies flow strictly one way: `api/ & lib/ → contexts/ & hooks/ → comp
 
 | Path | Role | Allowed / Forbidden |
 |---|---|---|
-| `client/src/api/` | Typed HTTP clients (`httpClient.ts` with `requestJson`, `fetchBytes`, `fetchStaticBytes`; `authApi.ts`, `projectsApi.ts`, `versionsApi.ts`, `imagesApi.ts`, `cadAssetsApi.ts`, `aiApi.ts`, `exploreApi.ts`, `aiSettingsApi.ts`). | **The only place `fetch()` lives.** Throws `ApiError`, exports shared API response interfaces. **Zero React imports.** |
+| `client/src/api/` | Typed HTTP clients (`httpClient.ts` with `requestJson`, `fetchBytes`, `fetchStaticBytes`; `authApi.ts`, `projectsApi.ts`, `versionsApi.ts`, `imagesApi.ts`, `cadAssetsApi.ts`, `aiApi.ts`, `exploreApi.ts`, `aiSettingsApi.ts`, `meshAiApi.ts`). | **The only place `fetch()` lives.** Throws `ApiError`, exports shared API response interfaces. **Zero React imports.** |
 | `client/src/lib/` | Deep React-free browser domain modules: `openScadRenderer.ts`, `scadLibraries.ts`, `scadImageRefs.ts`, `scadCadRefs.ts`, `scadParams.ts`, `scadTransforms.ts`, `cadConverter.ts` facade (`cadStlBinary.ts`, `cadOcctClient.ts`, `cadMeshLoader.ts`, `cadTextValidation.ts`), `imageCanvasSession.ts`, `imageUtils.ts`, `lithophaneGenerator.ts`, `curvedLithophane.ts`, `meshExporter.ts`, `meshIslands.ts`, `printabilityCheck.ts`, `stlPrintStats.ts`, `stlDownload.ts`, `laserUtils.ts`, `lineDiff.ts`, `projectPageUtils.ts`, `starterTemplates.ts`. | Owns worker orchestration, CAD/STL conversion, canvas tools, lithophanes, printability checks, multi-format export, and SCAD transforms. **Zero React imports.** |
 | `client/src/workers/` & `client/public/libraries/` | `openscadWorker.ts` (`@lofcz/openscad-wasm`, lazy `/fonts`, `/mcad`, and `client/public/libraries/bosl2.zip` with 56 BOSL2 `.scad` modules + BSD-2-Clause `LICENSE`) and `occtImportWorker.ts` (lazy `occt-import-js`, terminated on settle). | Pure Web Worker scripts and static offline library archive. |
 | `client/src/contexts/` | `AuthContext.tsx` (current user session state + `useAuth`). | Thin React context over `authApi`. |
-| `client/src/hooks/` | ViewModel hooks (`useProjects`, `useProject`, `useImages`, `useCadAssets`, `useExplore`, `useAiSettings`, `useOpenScad`, `useLaserOverlay`, `useViewportBridge`, `useViewportShortcuts`, `useModalFocusTrap`, `useTheme`). | Owns async state, resets on `projectId` change, exposes named action helpers using functional `setState`. |
-| `client/src/components/` | Self-contained UI & tools (`QuickStartBar`, `NewProjectForm`, `ProjectCard`, `ExploreCard`, `ProjectHeader`, `PublishToggle`, `RemixButton`, `AssetsPanel`, `ImagePanel`, `ImageEditor`, `LithophaneForm`, `CadPanel`, `CadStagedCard`, `CadAssetList`, `ModelPreview`, `ModelPreviewToolbar`, `PreviewScene`, `Edit3dToolbar`, `Edit3dSubtoolBar`, `LaserControls`, `MeasureControls`, `PromptPanel`, `CodePanel`, `CustomizeBar`, `VersionTimeline`, `VersionDiffModal`, `AiSettingsForm`, `AiUsageCard`, `Navbar`, `ErrorBanner`, `ProjectLoadingState`, `ProjectNotFound`). | Owns local form state, `submitting`/`deleting` guards, inline errors, WCAG 2.1 AA focus trapping. |
-| `client/src/pages/` | Route views (`LoginPage`, `SignupPage`, `DashboardPage`, `ProjectPage`, `ExplorePage`, `SettingsPage`). | Short (~50–100 lines; `ProjectPage.tsx` is 99 lines); composes hooks and components. |
+| `client/src/hooks/` | ViewModel hooks (`useProjects`, `useProject`, `useImages`, `useCadAssets`, `useExplore`, `useAiSettings`, `useMeshAiSettings`, `useOpenScad`, `useLaserOverlay`, `useViewportBridge`, `useViewportShortcuts`, `useModalFocusTrap`, `useTheme`). | Owns async state, resets on `projectId` change, exposes named action helpers using functional `setState`. |
+| `client/src/components/` | Self-contained UI & tools (`QuickStartBar`, `NewProjectForm`, `ProjectCard`, `ExploreCard`, `ProjectHeader`, `PublishToggle`, `RemixButton`, `AssetsPanel`, `ImagePanel`, `ImageEditor`, `LithophaneForm`, `CadPanel`, `CadStagedCard`, `CadAssetList`, `ModelPreview`, `ModelPreviewToolbar`, `PreviewScene`, `Edit3dToolbar`, `Edit3dSubtoolBar`, `LaserControls`, `MeasureControls`, `PromptPanel`, `OrganicMeshPanel`, `CodePanel`, `CustomizeBar`, `VersionTimeline`, `VersionDiffModal`, `AiSettingsForm`, `MeshAiSettingsForm`, `AiUsageCard`, `Navbar`, `ErrorBanner`, `ProjectLoadingState`, `ProjectNotFound`). | Owns local form state, `submitting`/`deleting` guards, inline errors, WCAG 2.1 AA focus trapping. |
+| `client/src/pages/` | Route views (`LoginPage`, `SignupPage`, `DashboardPage`, `ProjectPage`, `ExplorePage`, `SettingsPage`). | Short (~50–100 lines; `ProjectPage.tsx` is 98 lines); composes hooks and components. |
 | `client/src/styles/` | `global.css` (Light + `[data-theme="dark"]` CSS custom properties, reset, typography) + per-component/page `.css` files. | Plain CSS only (no `backdrop-filter` over WebGL canvas). |
 
 ---
@@ -135,7 +135,7 @@ Full column definitions live in [SPEC.md §4](file:///home/admin/Github/final/SP
 5. **Private visibility secrecy:** Unauthorized viewers requesting a private project, its versions, its images, or its CAD assets always receive `404 Not Found`.
 6. **JSON-only API except three binary GET routes:** Only `GET /api/images/:imageId`, `GET /api/versions/:versionId/thumbnail`, and `GET /api/cad-assets/:cadAssetId` (`application/octet-stream` + `attachment` + `nosniff`) return raw binary bytes. Every other endpoint (including uploads and all error responses `{ "error": "..." }`) returns JSON.
 7. **Session storage:** `connect-pg-simple` uses the `session` table created in `001_init.sql` (`createTableIfMissing: false`).
-8. **Migrations (`001`–`006`):** `001_init.sql` (base tables + `session` + circular FK), `002_indexes.sql` (lookup/Explore indexes), `003_cad_assets.sql` (`cad_assets`, `version_cad_assets`, `cad_import` source), `004_defer_asset_fks.sql` (deferred asset FKs), `005_ai_usage_tokens.sql` (`prompt_tokens`, `completion_tokens`, `idx_ai_requests_user_created`), `006_drop_duplicate_indexes.sql` (removes 3 duplicate B-tree indexes from `001_init.sql` covered by `002_indexes.sql`).
+8. **Migrations (`001`–`007`):** `001_init.sql` (base tables + `session` + circular FK), `002_indexes.sql` (lookup/Explore indexes), `003_cad_assets.sql` (`cad_assets`, `version_cad_assets`, `cad_import` source), `004_defer_asset_fks.sql` (deferred asset FKs), `005_ai_usage_tokens.sql` (`prompt_tokens`, `completion_tokens`, `idx_ai_requests_user_created`), `006_drop_duplicate_indexes.sql` (removes 3 duplicate B-tree indexes from `001_init.sql` covered by `002_indexes.sql`), `007_mesh_ai_settings.sql` (`user_mesh_ai_settings` with per-user `provider`, `base_url`, and AES-256-GCM encrypted key).
 
 ---
 
@@ -589,3 +589,57 @@ Zero new database migrations or npm dependencies; builds strictly on existing Po
 - **SSRF & Rate Limiting:** `urlSafety.ts` blocks private/loopback/link-local/metadata IPv4/IPv6 CIDRs, performs DNS validation, and pins resolved IPs in `createPinnedSafeFetch` (controlled in dev/prod by `ALLOW_LOCAL_AI_URLS`). `rateLimit.ts` protects `/api/auth/signup`, `/api/auth/login`, write/upload/remix endpoints, and AI endpoints.
 - **CSRF & Hosting:** `csrfGuard` (`Sec-Fetch-Site` + `Origin`/`APP_ORIGIN` + simple-form header check) guards state-changing `/api` routes; `aiModelsCsrfGuard` protects `GET /api/settings/ai/models`. In `NODE_ENV=production`, `server/index.ts` enforces a ≥ 32-char non-placeholder `SESSION_SECRET`, sets `TRUST_PROXY`, serves `dist/` with `'wasm-unsafe-eval'` SPA CSP, returns `Cache-Control: no-store` on `/api/*` and private binary assets, and shuts down gracefully on `SIGTERM`/`SIGINT`.
 - **Accessibility:** WCAG 2.1 AA contrast across Light & Dark themes, `useModalFocusTrap` across modals (`ImageEditor`, `LithophaneForm`, `VersionDiffModal`), and full keyboard/ARIA support.
+
+---
+
+## 17. API & Client Contracts — Organic 3D Mesh Generation & Model Browser Fix (Milestone 12)
+
+### Database Migration (`server/migrations/007_mesh_ai_settings.sql`)
+- `user_mesh_ai_settings`: `user_id integer PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE`, `provider text NOT NULL CHECK (provider IN ('meshy', 'tripo', 'self_hosted'))`, `base_url text NOT NULL`, `encrypted_api_key text`, `api_key_last4 text`, `updated_at timestamptz NOT NULL DEFAULT now()`.
+
+### Mesh AI Settings & Generation REST API (`server/routes/meshAiRoutes.ts`, `server/controllers/meshAiController.ts`)
+
+```ts
+type MeshAiProvider = 'meshy' | 'tripo' | 'self_hosted';
+
+interface MeshAiSettingsSummary {   // GET /api/settings/mesh-ai → { settings: MeshAiSettingsSummary | null }
+  provider: MeshAiProvider;
+  baseUrl: string;
+  hasKey: boolean;
+  keyLast4: string | null;
+  updatedAt: string;
+}
+
+type GenerateMeshResult =           // POST /api/projects/:projectId/mesh-ai
+  | { kind: 'version'; version: VersionDetail; cadAsset: CadAssetMeta }   // 201 (self_hosted STL)
+  | { kind: 'glb'; filename: string; glbBase64: string; promptLabel: string; provider: 'meshy' | 'tripo' }; // 200 (remote GLB)
+```
+
+| Method & Path | Auth / Middleware | Request | Response |
+|---|---|---|---|
+| `GET /api/settings/mesh-ai` | `requireAuth` | — | `200 { settings: MeshAiSettingsSummary \| null }` |
+| `PUT /api/settings/mesh-ai` | `requireAuth` | `{ provider, baseUrl, apiKey }` (`provider` ∈ `'meshy' \| 'tripo' \| 'self_hosted'`; shared `aiSettingsValidation.ts` validates/canonicalizes `baseUrl` and `apiKey`; blank `apiKey` keeps stored key only if `provider` and `baseUrl` origin match) | `200 { settings: MeshAiSettingsSummary }` |
+| `DELETE /api/settings/mesh-ai/key` | `requireAuth` | — | `200 { settings: MeshAiSettingsSummary \| null }` |
+| `POST /api/settings/mesh-ai/test` | `requireAuth` + `aiRateLimit` | — | `200 { ok: boolean, message: string }` (`self_hosted`: `GET /health`; `meshy`: `GET /openapi/v2/text-to-3d?page_size=1`; `tripo`: `GET /v2/openapi/user/balance`) |
+| `POST /api/projects/:projectId/mesh-ai` | `requireAuth` + `aiRateLimit` + `projectModel.getOwned` | `{ prompt?, referenceImageId? }` (`prompt` trimmed ≤ 1000 chars, no forbidden chars; `referenceImageId` project-owned image ≤ 2 MB; at least one required) | `201 { kind: 'version', version, cadAsset }` for `self_hosted`, or `200 { kind: 'glb', ... }` for `meshy`/`tripo` (`429` if > 2 concurrent mesh jobs per user) |
+
+### Backend Persistence, Services & Security Invariants
+- **`MeshAiSettingsModel` (`server/models/meshAiSettingsModel.ts`) & `aiSettingsValidation.ts`:**
+  - `aiSettingsValidation.ts` centralizes `validateBaseUrl` (trimmed, no forbidden chars, strips trailing `/`, `1..500` chars, SSRF-checked via `validateAndCanonicalizeAiBaseUrl`) and `validateApiKey` (`8..512` printable ASCII `0x21..0x7e` chars when non-empty) across both `AiSettingsModel` and `MeshAiSettingsModel`.
+  - `MeshAiSettingsModel` encrypts `encrypted_api_key` as JSON `{ ciphertext, iv, tag }` via `CryptoService` (AES-256-GCM) and prevents silent credential redirection by requiring a new (or removed) key whenever `provider` or `new URL(baseUrl).origin` changes.
+- **`MeshAiService` (`server/services/meshAiService.ts`) + `meshAiProviders.ts` + `meshAiHttp.ts`:**
+  - Configured in `server/app.ts` with `DEFAULT_MESH_AI_TIMEOUT_MS = 300000` (5 min) and `DEFAULT_MESH_AI_POLL_INTERVAL_MS = 2000` (2 s).
+  - `MeshAiHttpClient` (`meshAiHttp.ts`) enforces DNS-pinned SSRF validation (`createPinnedSafeFetch` + `resolveAndValidateHost`), `redirect: 'error'`, bounded response reads (2 MB JSON, 256 KB error bodies, 25 MB self-hosted STL, 15 MB remote GLB), and secret redaction (`redactSecret`).
+  - **Remote-to-loopback pivot protection:** `generateRemoteGlb` checks `allowLoopbackDownload = isAllowedLoopbackHost(parsedBaseUrl.hostname)`, and `MeshAiHttpClient.validateEndpoint` sets `allowLocal = isLocalAiUrlAllowed() && allowLoopbackDownload` for model download URLs (`isDownloadUrl: true`), blocking remote providers from pivoting download fetches onto `localhost`/`127.0.0.1`/`[::1]` even when `ALLOW_LOCAL_AI_URLS` is enabled. `assertSafeDownloadUrl` also rejects whitespace, credentials, and fragments.
+  - **glTF 2.0 header validation (`validateGlbHeader`):** verifies `byteLength >= 12`, ASCII magic `'glTF'`, version `2`, and header length matching `glbBuffer.byteLength` before returning GLB bytes.
+  - **Provider adapters (`meshAiProviders.ts`):** `runMeshyTask` (`POST /openapi/v2/text-to-3d` or `/openapi/v2/image-to-3d` + status polling for `model_urls.glb`) and `runTripoTask` (optional multipart `POST /v2/openapi/upload` + `POST /v2/openapi/task` + status polling for `output.model` / `output.pbr_model`).
+- **Compensating `cad_assets` cleanup (`meshAiController.ts`):** For `self_hosted`, the returned binary STL is validated via `validateCadBuffer(stlBuffer, 'stl')`, saved via `CadAssetModel.create`, and wrapped in a new `'ai'` version (`scale_factor` OpenSCAD wrapper); if `versionModel.create` fails, `cadAssetModel.deleteById(cadAsset.cadAssetId)` removes the orphaned asset before rethrowing.
+
+### Frontend Layer Additions (`client/src/`)
+- **`client/src/api/meshAiApi.ts`** (zero React imports): typed client (`getMeshAiSettings`, `saveMeshAiSettings`, `deleteMeshAiKey`, `testMeshAiConnection`, `generateOrganicMesh`) and exported contracts (`MeshAiProvider`, `MeshAiSettingsSummary`, `SaveMeshAiSettingsInput`, `TestMeshAiResult`, `GenerateMeshInput`, `GenerateMeshResult`).
+- **`client/src/hooks/useMeshAiSettings.ts`:** ViewModel hook owning load, save, key removal, and connection test state with unmount guards and functional `setState`.
+- **`client/src/components/MeshAiSettingsForm.tsx`** (rendered on `SettingsPage.tsx`): quick-fill presets (**Meshy API**, **Tripo3D API**, **Self-Hosted (Hunyuan3D)** with `ssh -L 8085:127.0.0.1:8085 pc` tunnel guidance), provider selector, base URL, encrypted key management, and connection test.
+- **`client/src/components/OrganicMeshPanel.tsx`:** Text-to-3D / Image-to-3D panel (`1000`-char prompt, project reference image selector, `AbortController` cancel). Handles `kind === 'version'` directly via `onApplyOrganicVersion`, or decodes `kind === 'glb'` base64, converts to binary STL via `convertCadFile` (`rotateYUpToZUp: true`, `centerOnBuildPlate: true`), uploads to `/api/projects/:projectId/cad-assets`, and creates a `'cad_import'` version with a `scale_factor` Customizer slider.
+- **`client/src/components/PromptPanel.tsx`:** ARIA `tablist` with **Parametric CAD** (`OpenSCAD LLM`) and **Organic 3D** (`Diffusion / Mesh`) tabs; both `tabpanel`s stay **kept mounted** (`hidden={mode !== ...}`) so prompts, attachments, and in-flight jobs survive tab switching while resetting on `projectId` change.
+- **`client/src/hooks/useProject.ts` & `useViewportBridge.ts`:** Combines `scadGenerating || organicGenerating` into `aiGenerating` (disabling concurrent AI/mesh/manual/version actions across both modes); `handleApplyOrganicVersion` applies the new version, refreshes `cadAssets`, and clears laser marks.
+- **`client/src/components/AiSettingsForm.tsx` (`connectionDirty` model browser fix):** Separates `connectionDirty` (`settings === null || baseUrl.trim() !== settings.baseUrl || apiKey.trim().length > 0`) from `isDirty` (which also tracks `model.trim() !== settings.model`), keeping **Load Available Models** enabled while picking or editing a model name before saving.

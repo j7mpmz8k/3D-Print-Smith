@@ -189,6 +189,24 @@ const M11_MCAD_SCAD = [
   'linear_extrude(height = 6) gear(number_of_teeth = 14, circular_pitch = 260);',
 ].join('\n');
 
+const M12_PROJECT_TITLE = 'Organic Mesh E2E';
+const M12_REFERENCE_FILENAME = 'm12-reference.png';
+const M12_SELF_HOSTED_GPU = 'Mock Radeon AI PRO R9700';
+const M12_SELF_HOSTED_MODEL = 'Hunyuan3D-2';
+const M12_SELF_HOSTED_PROMPT = 'Naruto figurine on rock';
+const M12_SELF_HOSTED_FILENAME = 'naruto-figurine-on-rock.stl';
+const M12_SELF_HOSTED_DIMENSIONS = '20.0 × 15.0 × 10.0 mm';
+const M12_MESHY_API_KEY = 'meshy-e2e-key-9999';
+const M12_MESHY_PROMPT = 'Stylized anime statue';
+const M12_MESHY_FILENAME = 'stylized-anime-statue.stl';
+const M12_MESHY_TASK_ID = 'task-e2e-1';
+const M12_MESHY_DIMENSIONS = '24.0 × 16.0 × 12.0 mm';
+const M12_MESHY_PRESET_URL = 'https://api.meshy.ai';
+const M12_TRIPO_PRESET_URL = 'https://api.tripo3d.ai';
+const M12_SELF_HOSTED_PRESET_URL = 'http://localhost:8085';
+const GLB_CHUNK_TYPE_JSON = 0x4e4f534a;
+const GLB_CHUNK_TYPE_BIN = 0x004e4942;
+
 interface MockContentPart {
   type: string;
   text: string | undefined;
@@ -209,6 +227,29 @@ interface MockChatRequestBody {
 interface RecordedLlmRequest {
   authorization: string | null;
   body: MockChatRequestBody;
+}
+
+interface RecordedSelfHostedMeshRequest {
+  authorization: string | null;
+  prompt: string | null;
+  imageDataUrl: string | null;
+}
+
+interface RecordedMeshySummary {
+  testCount: number;
+  createPrompts: string[];
+  pollCount: number;
+  downloadCount: number;
+  downloadAuthorizations: Array<string | null>;
+}
+
+interface MockSelfHostedGenerateBody {
+  prompt: string | null | undefined;
+  imageDataUrl: string | null | undefined;
+}
+
+interface MockMeshyCreateBody {
+  prompt: string | undefined;
 }
 
 interface AuditTarget {
@@ -438,6 +479,292 @@ class MockLlmServer {
           prompt_tokens: MOCK_PROMPT_TOKENS,
           completion_tokens: MOCK_COMPLETION_TOKENS,
         },
+      });
+    });
+  }
+}
+
+function buildBinaryStlBox(width: number, depth: number, height: number): Buffer {
+  const vertices: Array<[number, number, number]> = [
+    [0, 0, 0],
+    [width, 0, 0],
+    [width, depth, 0],
+    [0, depth, 0],
+    [0, 0, height],
+    [width, 0, height],
+    [width, depth, height],
+    [0, depth, height],
+  ];
+  const triangles: Array<{ normal: [number, number, number]; indices: [number, number, number] }> = [
+    { normal: [0, 0, -1], indices: [0, 3, 2] },
+    { normal: [0, 0, -1], indices: [0, 2, 1] },
+    { normal: [0, 0, 1], indices: [4, 5, 6] },
+    { normal: [0, 0, 1], indices: [4, 6, 7] },
+    { normal: [0, -1, 0], indices: [0, 1, 5] },
+    { normal: [0, -1, 0], indices: [0, 5, 4] },
+    { normal: [0, 1, 0], indices: [3, 7, 6] },
+    { normal: [0, 1, 0], indices: [3, 6, 2] },
+    { normal: [-1, 0, 0], indices: [0, 4, 7] },
+    { normal: [-1, 0, 0], indices: [0, 7, 3] },
+    { normal: [1, 0, 0], indices: [1, 2, 6] },
+    { normal: [1, 0, 0], indices: [1, 6, 5] },
+  ];
+
+  const buffer = Buffer.alloc(84 + triangles.length * 50);
+  buffer.write('PrintSmith E2E Mock Binary STL', 0, 'ascii');
+  buffer.writeUInt32LE(triangles.length, 80);
+
+  for (const [triIndex, triangle] of triangles.entries()) {
+    const offset = 84 + triIndex * 50;
+    buffer.writeFloatLE(triangle.normal[0], offset);
+    buffer.writeFloatLE(triangle.normal[1], offset + 4);
+    buffer.writeFloatLE(triangle.normal[2], offset + 8);
+    for (const [cornerIndex, vertexIndex] of triangle.indices.entries()) {
+      const vertex = vertices[vertexIndex];
+      const vOffset = offset + 12 + cornerIndex * 12;
+      buffer.writeFloatLE(vertex[0], vOffset);
+      buffer.writeFloatLE(vertex[1], vOffset + 4);
+      buffer.writeFloatLE(vertex[2], vOffset + 8);
+    }
+    buffer.writeUInt16LE(0, offset + 48);
+  }
+  return buffer;
+}
+
+function buildValidGlbBox(width: number, heightY: number, depthZ: number): Buffer {
+  const positions = [
+    0, 0, 0,
+    width, 0, 0,
+    width, heightY, 0,
+    0, heightY, 0,
+    0, 0, depthZ,
+    width, 0, depthZ,
+    width, heightY, depthZ,
+    0, heightY, depthZ,
+  ];
+  const indices = [
+    0, 3, 2, 0, 2, 1,
+    4, 5, 6, 4, 6, 7,
+    0, 1, 5, 0, 5, 4,
+    3, 7, 6, 3, 6, 2,
+    0, 4, 7, 0, 7, 3,
+    1, 2, 6, 1, 6, 5,
+  ];
+
+  const positionByteLength = positions.length * 4;
+  const indexByteLength = indices.length * 2;
+  const rawBinLength = positionByteLength + indexByteLength;
+  const paddedBinLength = Math.ceil(rawBinLength / 4) * 4;
+  const binChunk = Buffer.alloc(paddedBinLength);
+  for (const [idx, coord] of positions.entries()) {
+    binChunk.writeFloatLE(coord, idx * 4);
+  }
+  for (const [idx, vertexIndex] of indices.entries()) {
+    binChunk.writeUInt16LE(vertexIndex, positionByteLength + idx * 2);
+  }
+
+  const gltf = {
+    asset: { version: '2.0' },
+    scene: 0,
+    scenes: [{ nodes: [0] }],
+    nodes: [{ mesh: 0 }],
+    meshes: [
+      {
+        primitives: [
+          {
+            attributes: { POSITION: 0 },
+            indices: 1,
+            mode: 4,
+          },
+        ],
+      },
+    ],
+    buffers: [{ byteLength: rawBinLength }],
+    bufferViews: [
+      { buffer: 0, byteOffset: 0, byteLength: positionByteLength, target: 34962 },
+      { buffer: 0, byteOffset: positionByteLength, byteLength: indexByteLength, target: 34963 },
+    ],
+    accessors: [
+      {
+        bufferView: 0,
+        componentType: 5126,
+        count: 8,
+        type: 'VEC3',
+        min: [0, 0, 0],
+        max: [width, heightY, depthZ],
+      },
+      {
+        bufferView: 1,
+        componentType: 5123,
+        count: indices.length,
+        type: 'SCALAR',
+        min: [0],
+        max: [7],
+      },
+    ],
+  };
+
+  const jsonRaw = Buffer.from(JSON.stringify(gltf), 'utf8');
+  const paddedJsonLength = Math.ceil(jsonRaw.length / 4) * 4;
+  const jsonChunk = Buffer.alloc(paddedJsonLength, 0x20);
+  jsonRaw.copy(jsonChunk, 0);
+
+  const totalLength = 12 + 8 + paddedJsonLength + 8 + paddedBinLength;
+  const glb = Buffer.alloc(totalLength);
+  glb.writeUInt32LE(GLB_MAGIC, 0);
+  glb.writeUInt32LE(GLB_VERSION, 4);
+  glb.writeUInt32LE(totalLength, 8);
+
+  glb.writeUInt32LE(paddedJsonLength, 12);
+  glb.writeUInt32LE(GLB_CHUNK_TYPE_JSON, 16);
+  jsonChunk.copy(glb, 20);
+
+  const binHeaderOffset = 20 + paddedJsonLength;
+  glb.writeUInt32LE(paddedBinLength, binHeaderOffset);
+  glb.writeUInt32LE(GLB_CHUNK_TYPE_BIN, binHeaderOffset + 4);
+  binChunk.copy(glb, binHeaderOffset + 8);
+
+  return glb;
+}
+
+// Local HTTP mock for Milestone 12 Organic 3D Mesh providers:
+// - Self-Hosted Hunyuan3D (/health and /generate returning watertight 20×15×10 mm binary STL)
+// - Meshy API (/openapi/v2/text-to-3d test/create/poll and /downloads/mesh.glb returning
+//   a real glTF 2.0 .glb box that Three.js GLTFLoader converts to 24×16×12 mm binary STL).
+class MockMeshServer {
+  private server: http.Server;
+  private port = 0;
+  private stlBox: Buffer;
+  private glbBox: Buffer;
+  private selfHostedRequests: RecordedSelfHostedMeshRequest[] = [];
+  private meshyTestCount = 0;
+  private meshyCreatePrompts: string[] = [];
+  private meshyPollCount = 0;
+  private meshyDownloadCount = 0;
+  private meshyDownloadAuthorizations: Array<string | null> = [];
+
+  constructor() {
+    this.stlBox = buildBinaryStlBox(20, 15, 10);
+    this.glbBox = buildValidGlbBox(24, 12, 16);
+    this.server = http.createServer((req, res) => {
+      this.handleRequest(req, res);
+    });
+  }
+
+  async start(): Promise<void> {
+    this.port = await listenOnEphemeralPort(this.server);
+  }
+
+  baseUrl(): string {
+    return `http://127.0.0.1:${this.port}`;
+  }
+
+  takeSelfHostedRequests(): RecordedSelfHostedMeshRequest[] {
+    const taken = this.selfHostedRequests;
+    this.selfHostedRequests = [];
+    return taken;
+  }
+
+  takeMeshySummary(): RecordedMeshySummary {
+    const summary: RecordedMeshySummary = {
+      testCount: this.meshyTestCount,
+      createPrompts: this.meshyCreatePrompts,
+      pollCount: this.meshyPollCount,
+      downloadCount: this.meshyDownloadCount,
+      downloadAuthorizations: this.meshyDownloadAuthorizations,
+    };
+    this.meshyTestCount = 0;
+    this.meshyCreatePrompts = [];
+    this.meshyPollCount = 0;
+    this.meshyDownloadCount = 0;
+    this.meshyDownloadAuthorizations = [];
+    return summary;
+  }
+
+  async stop(): Promise<void> {
+    await closeHttpServer(this.server);
+  }
+
+  private handleRequest(req: http.IncomingMessage, res: http.ServerResponse): void {
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk: Buffer) => {
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      const authorization = req.headers.authorization === undefined ? null : req.headers.authorization;
+      const expectedMeshyAuth = `Bearer ${M12_MESHY_API_KEY}`;
+
+      if (req.method === 'GET' && req.url === '/health') {
+        sendJson(res, 200, {
+          status: 'ok',
+          device: 'cuda',
+          gpu: M12_SELF_HOSTED_GPU,
+          model: M12_SELF_HOSTED_MODEL,
+        });
+        return;
+      }
+
+      if (req.method === 'POST' && req.url === '/generate') {
+        const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as MockSelfHostedGenerateBody;
+        const prompt = parsed.prompt === undefined ? null : parsed.prompt;
+        const imageDataUrl = parsed.imageDataUrl === undefined ? null : parsed.imageDataUrl;
+        this.selfHostedRequests.push({ authorization, prompt, imageDataUrl });
+        res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
+        res.end(this.stlBox);
+        return;
+      }
+
+      if (req.method === 'GET' && req.url === '/openapi/v2/text-to-3d?page_size=1') {
+        if (authorization !== expectedMeshyAuth) {
+          sendJson(res, 401, { message: 'Unauthorized Meshy API key' });
+          return;
+        }
+        this.meshyTestCount += 1;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end('[]');
+        return;
+      }
+
+      if (req.method === 'POST' && req.url === '/openapi/v2/text-to-3d') {
+        if (authorization !== expectedMeshyAuth) {
+          sendJson(res, 401, { message: 'Unauthorized Meshy API key' });
+          return;
+        }
+        const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as MockMeshyCreateBody;
+        this.meshyCreatePrompts.push(parsed.prompt === undefined ? '' : parsed.prompt);
+        sendJson(res, 200, { result: M12_MESHY_TASK_ID });
+        return;
+      }
+
+      if (req.method === 'GET' && req.url === `/openapi/v2/text-to-3d/${M12_MESHY_TASK_ID}`) {
+        if (authorization !== expectedMeshyAuth) {
+          sendJson(res, 401, { message: 'Unauthorized Meshy API key' });
+          return;
+        }
+        this.meshyPollCount += 1;
+        sendJson(res, 200, {
+          status: 'SUCCEEDED',
+          model_urls: {
+            glb: `${this.baseUrl()}/downloads/mesh.glb`,
+          },
+        });
+        return;
+      }
+
+      if (req.method === 'GET' && req.url === '/downloads/mesh.glb') {
+        this.meshyDownloadCount += 1;
+        this.meshyDownloadAuthorizations.push(authorization);
+        if (authorization !== null) {
+          sendJson(res, 403, { message: 'Authorization header must not be forwarded to model download URL' });
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'model/gltf-binary' });
+        res.end(this.glbBox);
+        return;
+      }
+
+      sendJson(res, 404, {
+        error: { message: `Unexpected mock mesh route ${String(req.method)} ${String(req.url)}` },
       });
     });
   }
@@ -2962,10 +3289,322 @@ async function runM11Journey(
   );
 }
 
+// Journey 12: Milestone 12 — Organic 3D Mesh Settings (presets, self-hosted
+// keyless Test Connection, Meshy API keyed Test Connection & Remove Key),
+// Studio Parametric CAD / Organic 3D mode toggle with state preservation,
+// Self-Hosted Text-to-3D & Image-to-3D STL generation, and Meshy API remote
+// .glb -> browser STL conversion, WebGL render & mobile zero-overflow audit.
+async function runM12Journey(
+  tracker: FailureTracker,
+  page: Page,
+  baseUrl: string,
+  meshServer: MockMeshServer,
+): Promise<void> {
+  const meshCard = page.locator('section.mesh-settings-card');
+  const providerSelect = meshCard.locator('#mesh-settings-provider');
+  const baseUrlInput = meshCard.locator('#mesh-settings-base-url');
+  const apiKeyInput = meshCard.locator('#mesh-settings-api-key');
+  const saveButton = meshCard.getByRole('button', { name: 'Save Settings' });
+  const testButton = meshCard.getByRole('button', { name: 'Test Connection' });
+  const statusNote = meshCard.locator('p.action-note');
+  const keyBadge = meshCard.locator('.key-badge');
+  const presetNote = meshCard.locator('.preset-note');
+
+  await tracker.run(
+    'M12: Organic 3D Mesh Settings presets, keyless self-hosted save, Test Connection & screenshot',
+    async () => {
+      await page.setViewportSize(DESKTOP_VIEWPORT);
+      await page.goto(`${baseUrl}/settings`, { waitUntil: 'domcontentloaded' });
+      await meshCard.getByRole('heading', { name: 'Organic 3D Mesh Provider' }).waitFor({
+        state: 'visible',
+        timeout: STEP_TIMEOUT_MS,
+      });
+
+      if ((await readDocumentTheme(page)) === 'dark') {
+        await page.locator('button.navbar-theme-toggle').click();
+        assert.equal(await readDocumentTheme(page), 'light', 'Switch back to light theme for M12 captures');
+      }
+
+      const meshyPreset = meshCard.getByRole('button', { name: 'Meshy API', exact: true });
+      const tripoPreset = meshCard.getByRole('button', { name: 'Tripo3D API', exact: true });
+      const selfHostedPreset = meshCard.getByRole('button', {
+        name: 'Self-Hosted (Hunyuan3D)',
+        exact: true,
+      });
+      await meshyPreset.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+      await tripoPreset.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+      await selfHostedPreset.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+
+      await meshyPreset.click();
+      assert.equal(await providerSelect.inputValue(), 'meshy');
+      assert.equal(await baseUrlInput.inputValue(), M12_MESHY_PRESET_URL);
+      await waitForVisibleText(presetNote, 'meshy.ai', STEP_TIMEOUT_MS);
+
+      await tripoPreset.click();
+      assert.equal(await providerSelect.inputValue(), 'tripo');
+      assert.equal(await baseUrlInput.inputValue(), M12_TRIPO_PRESET_URL);
+      await waitForVisibleText(presetNote, 'platform.tripo3d.ai', STEP_TIMEOUT_MS);
+
+      await selfHostedPreset.click();
+      assert.equal(await providerSelect.inputValue(), 'self_hosted');
+      assert.equal(await baseUrlInput.inputValue(), M12_SELF_HOSTED_PRESET_URL);
+      await waitForVisibleText(presetNote, 'ssh -L 8085:127.0.0.1:8085', STEP_TIMEOUT_MS);
+
+      await baseUrlInput.fill(meshServer.baseUrl());
+      await apiKeyInput.fill('');
+      await saveButton.click();
+      await waitForVisibleText(statusNote, 'Organic 3D provider settings saved.', STEP_TIMEOUT_MS);
+
+      await waitForEnabledState(testButton, true, STEP_TIMEOUT_MS);
+      await testButton.click();
+      await waitForVisibleText(statusNote, M12_SELF_HOSTED_GPU, STEP_TIMEOUT_MS);
+
+      await saveScreenshot(page, 'm12-01-settings-mesh-provider.png');
+    },
+  );
+
+  const organicProjectId = await tracker.run(
+    'M12: Studio Parametric/Organic mode toggle preserves prompt & Self-Hosted Text-to-3D + Image-to-3D',
+    async () => {
+      await page.getByRole('link', { name: 'Dashboard', exact: true }).click();
+      await page.waitForURL(`${baseUrl}/`, { timeout: STEP_TIMEOUT_MS });
+      await page.getByLabel('New project title').fill(M12_PROJECT_TITLE);
+      await page.getByRole('button', { name: 'New Project' }).click();
+      await page.waitForURL(/\/projects\/\d+$/, { timeout: STEP_TIMEOUT_MS });
+      await page.getByRole('heading', { name: M12_PROJECT_TITLE }).waitFor({
+        state: 'visible',
+        timeout: STEP_TIMEOUT_MS,
+      });
+      await waitForDimensions(page, STARTER_DIMENSIONS);
+      const projectId = extractProjectIdFromUrl(page.url());
+
+      const pngBytes = await createContrastPng(page);
+      await page.locator('input.image-panel-file-input').setInputFiles({
+        name: M12_REFERENCE_FILENAME,
+        mimeType: 'image/png',
+        buffer: pngBytes,
+      });
+      await imageItem(page, M12_REFERENCE_FILENAME).waitFor({
+        state: 'visible',
+        timeout: STEP_TIMEOUT_MS,
+      });
+
+      const parametricTab = page.locator('#prompt-tab-parametric');
+      const organicTab = page.locator('#prompt-tab-organic');
+      const organicPanel = page.locator('#prompt-panel-organic');
+      const organicPrompt = page.locator('#organic-mesh-prompt');
+      const organicRefSelect = page.locator('#organic-mesh-reference-image');
+      const generateMeshButton = organicPanel.getByRole('button', { name: 'Generate 3D Mesh' });
+
+      await organicTab.click();
+      assert.equal(await organicTab.getAttribute('aria-selected'), 'true');
+      assert.equal(await parametricTab.getAttribute('aria-selected'), 'false');
+
+      await organicPrompt.fill(M12_SELF_HOSTED_PROMPT);
+      await parametricTab.click();
+      assert.equal(await parametricTab.getAttribute('aria-selected'), 'true');
+      await organicTab.click();
+      assert.equal(await organicTab.getAttribute('aria-selected'), 'true');
+      assert.equal(
+        await organicPrompt.inputValue(),
+        M12_SELF_HOSTED_PROMPT,
+        'Switching between Parametric CAD and Organic 3D must preserve the Organic 3D prompt',
+      );
+
+      // Self-Hosted Text-to-3D
+      meshServer.takeSelfHostedRequests();
+      await waitForEnabledState(generateMeshButton, true, STEP_TIMEOUT_MS);
+      await generateMeshButton.click();
+
+      await verifyVersionEntry(page, 2, 'AI', true);
+      await waitForVisibleText(
+        versionItem(page, 2).locator('.version-prompt'),
+        M12_SELF_HOSTED_PROMPT,
+        STEP_TIMEOUT_MS,
+      );
+      await waitForVisibleText(page.locator('.cm-content'), 'import("cad_', STEP_TIMEOUT_MS);
+      await waitForVisibleText(page.locator('.cm-content'), '.stl")', STEP_TIMEOUT_MS);
+      await waitForDimensions(page, M12_SELF_HOSTED_DIMENSIONS);
+      await waitForVisibleText(page.locator('.model-preview-mesh-badge-ok'), 'Watertight', STEP_TIMEOUT_MS);
+
+      const cadTab = page.getByRole('tab', { name: /CAD Files/ });
+      await waitForVisibleText(cadTab, 'CAD Files (1)', STEP_TIMEOUT_MS);
+      await cadTab.click();
+      await cadItem(page, M12_SELF_HOSTED_FILENAME).waitFor({
+        state: 'visible',
+        timeout: STEP_TIMEOUT_MS,
+      });
+
+      const textRequests = meshServer.takeSelfHostedRequests();
+      assert.equal(textRequests.length, 1, 'Self-hosted Text-to-3D must send one /generate request');
+      assert.equal(textRequests[0].prompt, M12_SELF_HOSTED_PROMPT);
+      assert.equal(textRequests[0].imageDataUrl, null);
+      assert.equal(textRequests[0].authorization, null);
+
+      await captureWebGlDataUrl(page);
+      await saveScreenshot(page, 'm12-02-organic-self-hosted-studio.png');
+
+      // Self-Hosted Image-to-3D using the uploaded project image
+      await organicRefSelect.selectOption({ label: M12_REFERENCE_FILENAME });
+      assert.equal(await organicPrompt.inputValue(), '', 'Organic prompt must clear after generation');
+      await waitForEnabledState(generateMeshButton, true, STEP_TIMEOUT_MS);
+      await generateMeshButton.click();
+
+      await verifyVersionEntry(page, 3, 'AI', true);
+      await waitForVisibleText(cadTab, 'CAD Files (2)', STEP_TIMEOUT_MS);
+      await waitForDimensions(page, M12_SELF_HOSTED_DIMENSIONS);
+      await waitForVisibleText(page.locator('.model-preview-mesh-badge-ok'), 'Watertight', STEP_TIMEOUT_MS);
+
+      const imageRequests = meshServer.takeSelfHostedRequests();
+      assert.equal(imageRequests.length, 1, 'Self-hosted Image-to-3D must send one /generate request');
+      assert.ok(
+        imageRequests[0].imageDataUrl !== null && imageRequests[0].imageDataUrl.startsWith('data:image/png;base64,'),
+        `Self-hosted Image-to-3D must send a data:image/png;base64,... payload, got ${String(imageRequests[0].imageDataUrl).slice(0, 40)}`,
+      );
+      verifyPngBytes(
+        Buffer.from(imageRequests[0].imageDataUrl.slice('data:image/png;base64,'.length), 'base64'),
+        'Self-hosted Image-to-3D imageDataUrl',
+      );
+
+      return projectId;
+    },
+  );
+
+  await tracker.run(
+    'M12: Meshy API Settings, remote .glb -> client STL conversion, WebGL render & mobile audit',
+    async () => {
+      await page.goto(`${baseUrl}/settings`, { waitUntil: 'domcontentloaded' });
+      await meshCard.getByRole('heading', { name: 'Organic 3D Mesh Provider' }).waitFor({
+        state: 'visible',
+        timeout: STEP_TIMEOUT_MS,
+      });
+
+      await meshCard.getByRole('button', { name: 'Meshy API', exact: true }).click();
+      assert.equal(await providerSelect.inputValue(), 'meshy');
+      await baseUrlInput.fill(meshServer.baseUrl());
+      await apiKeyInput.fill(M12_MESHY_API_KEY);
+      await saveButton.click();
+
+      await waitForVisibleText(statusNote, 'Organic 3D provider settings saved.', STEP_TIMEOUT_MS);
+      await waitForVisibleText(keyBadge, 'Saved (ends in ••••9999)', STEP_TIMEOUT_MS);
+      assert.equal(await apiKeyInput.inputValue(), '', 'Mesh API key input must clear after save');
+
+      const summaryResponse = await page.request.get(`${baseUrl}/api/settings/mesh-ai`);
+      const summaryText = await summaryResponse.text();
+      assert.ok(
+        !summaryText.includes(M12_MESHY_API_KEY),
+        'GET /api/settings/mesh-ai must never return plaintext API key',
+      );
+
+      meshServer.takeMeshySummary();
+      await waitForEnabledState(testButton, true, STEP_TIMEOUT_MS);
+      await testButton.click();
+      await waitForVisibleText(statusNote, 'Connected to Meshy API', STEP_TIMEOUT_MS);
+      assert.equal(meshServer.takeMeshySummary().testCount, 1, 'Meshy Test Connection must hit /openapi/v2/text-to-3d?page_size=1');
+
+      await page.goto(`${baseUrl}/projects/${organicProjectId}`, { waitUntil: 'domcontentloaded' });
+      await waitForDimensions(page, M12_SELF_HOSTED_DIMENSIONS);
+
+      await page.locator('#prompt-tab-organic').click();
+      await page.locator('#organic-mesh-prompt').fill(M12_MESHY_PROMPT);
+      const generateMeshButton = page.locator('#prompt-panel-organic').getByRole('button', {
+        name: 'Generate 3D Mesh',
+      });
+
+      meshServer.takeMeshySummary();
+      await waitForEnabledState(generateMeshButton, true, STEP_TIMEOUT_MS);
+      await generateMeshButton.click();
+
+      await verifyVersionEntry(page, 4, 'CAD Import', true);
+      await waitForVisibleText(
+        versionItem(page, 4).locator('.version-prompt'),
+        M12_MESHY_PROMPT,
+        STEP_TIMEOUT_MS,
+      );
+      await waitForVisibleText(page.locator('.cm-content'), 'import("cad_', STEP_TIMEOUT_MS);
+      await waitForDimensions(page, M12_MESHY_DIMENSIONS);
+      await waitForVisibleText(page.locator('.model-preview-mesh-badge-ok'), 'Watertight', STEP_TIMEOUT_MS);
+
+      const cadTab = page.getByRole('tab', { name: /CAD Files/ });
+      await waitForVisibleText(cadTab, 'CAD Files (3)', STEP_TIMEOUT_MS);
+      await cadTab.click();
+      const glbRow = cadItem(page, M12_MESHY_FILENAME);
+      await glbRow.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+      await waitForVisibleText(glbRow.locator('.cad-format-badge'), 'GLB → STL', STEP_TIMEOUT_MS);
+
+      const meshySummary = meshServer.takeMeshySummary();
+      assert.deepEqual(meshySummary.createPrompts, [M12_MESHY_PROMPT]);
+      assert.ok(meshySummary.pollCount >= 1, 'Meshy generation must poll task status');
+      assert.equal(meshySummary.downloadCount, 1, 'Meshy generation must download the GLB once');
+      assert.deepEqual(
+        meshySummary.downloadAuthorizations,
+        [null],
+        'Meshy GLB download must never forward the Authorization header',
+      );
+
+      await captureWebGlDataUrl(page);
+      await saveScreenshot(page, 'm12-03-organic-meshy-glb-studio.png');
+
+      await page.setViewportSize(NARROW_VIEWPORT);
+      await captureWebGlDataUrl(page);
+      await auditPageLayout(
+        {
+          label: 'alice m12 organic studio mobile',
+          page,
+          path: `/projects/${organicProjectId}`,
+          waitUntilReady: async () => {},
+        },
+        'narrow 390×844',
+      );
+    },
+  );
+
+  await tracker.run(
+    'M12: Mobile /settings overflow audit, screenshot & Remove Key on Organic 3D provider',
+    async () => {
+      await page.setViewportSize(NARROW_VIEWPORT);
+      await page.goto(`${baseUrl}/settings`, { waitUntil: 'domcontentloaded' });
+      await waitForVisibleText(keyBadge, 'Saved (ends in ••••9999)', STEP_TIMEOUT_MS);
+
+      await auditPageLayout(
+        {
+          label: 'alice m12 settings mobile',
+          page,
+          path: '/settings',
+          waitUntilReady: async () => {},
+        },
+        'narrow 390×844',
+      );
+      await saveScreenshot(page, 'm12-04-settings-mobile.png');
+
+      page.once('dialog', (dialog) => {
+        assert.ok(
+          dialog.message().includes('Remove the stored organic 3D API key'),
+          `Unexpected remove key dialog: ${dialog.message()}`,
+        );
+        void dialog.accept();
+      });
+      await meshCard.getByRole('button', { name: 'Remove Key' }).click();
+      await waitForVisibleText(statusNote, 'Organic 3D API key removed.', STEP_TIMEOUT_MS);
+      await keyBadge.waitFor({ state: 'hidden', timeout: STEP_TIMEOUT_MS });
+
+      const afterDeleteResponse = await page.request.get(`${baseUrl}/api/settings/mesh-ai`);
+      const afterDelete = (await afterDeleteResponse.json()) as {
+        settings: { hasKey: boolean; keyLast4: string | null } | null;
+      };
+      assert.ok(afterDelete.settings !== null, 'Mesh provider settings row must remain after removing key');
+      assert.equal(afterDelete.settings.hasKey, false);
+      assert.equal(afterDelete.settings.keyLast4, null);
+    },
+  );
+}
+
 async function runE2eSuite(): Promise<void> {
   const pool = await setupTestDatabase();
   const llm = new MockLlmServer();
+  const meshServer = new MockMeshServer();
   let llmStarted = false;
+  let meshStarted = false;
   let expressServer: http.Server | null = null;
   let viteServer: ViteDevServer | null = null;
   let browser: Browser | null = null;
@@ -2976,6 +3615,8 @@ async function runE2eSuite(): Promise<void> {
     await resetDatabase(pool);
     await llm.start();
     llmStarted = true;
+    await meshServer.start();
+    meshStarted = true;
 
     const api = await startExpressServer(createTestApp(pool));
     expressServer = api.server;
@@ -3045,9 +3686,13 @@ async function runE2eSuite(): Promise<void> {
     console.log('Journey 11: M10 + M11 Full Studio, BOSL2/MCAD, Dark Mode & Accessibility');
     await runM11Journey(tracker, alicePage, bobPage, baseUrl);
 
+    console.log('Journey 12: M12 Organic 3D Mesh Settings & Studio Generation');
+    await runM12Journey(tracker, alicePage, baseUrl, meshServer);
+
     assert.deepEqual(llm.takeRequests(), [], 'No unexpected LLM requests may be sent');
+    assert.deepEqual(meshServer.takeSelfHostedRequests(), [], 'No unexpected self-hosted mesh requests may be sent');
     tracker.throwIfFailed();
-    console.log('Playwright full-workflow browser E2E suite passed (11 journeys).');
+    console.log('Playwright full-workflow browser E2E suite passed (12 journeys).');
   } finally {
     if (bobContext !== null) {
       await bobContext.close();
@@ -3063,6 +3708,9 @@ async function runE2eSuite(): Promise<void> {
     }
     if (expressServer !== null) {
       await closeHttpServer(expressServer);
+    }
+    if (meshStarted) {
+      await meshServer.stop();
     }
     if (llmStarted) {
       await llm.stop();
