@@ -2,6 +2,10 @@ import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import { TooManyRequestsError } from '../errors';
 
 const MAX_TRACKED_KEYS = 10000;
+const MAX_KEY_LENGTH = 256;
+const MAX_LOGIN_USERNAME_INPUT_LENGTH = 128;
+const MAX_LOGIN_USERNAME_KEY_LENGTH = 64;
+const MAX_CAPACITY_PRUNE_INTERVAL_MS = 5000;
 
 interface RateLimitCheck {
   allowed: boolean;
@@ -26,14 +30,20 @@ export class RateLimiter {
   }
 
   consume(key: string): RateLimitCheck {
+    const boundedKey = key.length > MAX_KEY_LENGTH ? key.slice(0, MAX_KEY_LENGTH) : key;
     const now = Date.now();
     const cutoff = now - this.windowMs;
-    if (now - this.lastPruneMs >= this.windowMs || this.buckets.size >= MAX_TRACKED_KEYS) {
+    const elapsedSincePrune = now - this.lastPruneMs;
+    const capacityPruneIntervalMs = Math.min(this.windowMs, MAX_CAPACITY_PRUNE_INTERVAL_MS);
+    if (
+      elapsedSincePrune >= this.windowMs ||
+      (this.buckets.size >= MAX_TRACKED_KEYS && elapsedSincePrune >= capacityPruneIntervalMs)
+    ) {
       this.pruneExpired(cutoff);
       this.lastPruneMs = now;
     }
 
-    const existing = this.buckets.get(key);
+    const existing = this.buckets.get(boundedKey);
     const active: number[] = [];
     if (existing !== undefined) {
       for (const timestamp of existing) {
@@ -44,7 +54,7 @@ export class RateLimiter {
     }
 
     if (active.length >= this.maxRequests) {
-      this.buckets.set(key, active);
+      this.buckets.set(boundedKey, active);
       const oldest = active[0];
       const retryAfterMs = Math.max(1000, oldest + this.windowMs - now);
       return {
@@ -55,7 +65,7 @@ export class RateLimiter {
       };
     }
 
-    if (this.buckets.size >= MAX_TRACKED_KEYS && !this.buckets.has(key)) {
+    if (this.buckets.size >= MAX_TRACKED_KEYS && !this.buckets.has(boundedKey)) {
       const firstKey = this.buckets.keys().next();
       if (!firstKey.done) {
         this.buckets.delete(firstKey.value);
@@ -63,7 +73,7 @@ export class RateLimiter {
     }
 
     active.push(now);
-    this.buckets.set(key, active);
+    this.buckets.set(boundedKey, active);
     return {
       allowed: true,
       limit: this.maxRequests,
@@ -115,8 +125,13 @@ export function sessionUserKey(req: Request): string {
 export function loginAccountKey(req: Request): string {
   const body = req.body as Record<string, unknown> | undefined;
   let normalizedUsername = '';
-  if (body !== undefined && typeof body.username === 'string') {
-    normalizedUsername = body.username.normalize('NFC').trim().toLowerCase();
+  if (body !== undefined && body !== null && typeof body.username === 'string') {
+    const rawUsername = body.username.slice(0, MAX_LOGIN_USERNAME_INPUT_LENGTH);
+    normalizedUsername = rawUsername
+      .normalize('NFC')
+      .trim()
+      .toLowerCase()
+      .slice(0, MAX_LOGIN_USERNAME_KEY_LENGTH);
   }
   return `${clientIpKey(req)}:${normalizedUsername}`;
 }

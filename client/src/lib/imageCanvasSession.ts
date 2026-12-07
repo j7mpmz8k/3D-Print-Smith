@@ -25,6 +25,11 @@ const DEFAULT_ADJUSTMENTS: ImageAdjustments = {
 // Bounds memory: each undo entry is a full canvas snapshot of the working image.
 const MAX_UNDO_SNAPSHOTS = 10;
 
+function releaseCanvas(canvas: HTMLCanvasElement): void {
+  canvas.width = 0;
+  canvas.height = 0;
+}
+
 function cloneCanvas(source: HTMLCanvasElement): HTMLCanvasElement {
   const copy = createCanvas(source.width, source.height);
   const context = require2dContext(copy);
@@ -388,7 +393,9 @@ export class ImageCanvasSession {
       return false;
     }
     this.endActiveStroke();
+    const previous = this.baseCanvas;
     this.baseCanvas = snapshot;
+    releaseCanvas(previous);
     return true;
   }
 
@@ -431,14 +438,22 @@ export class ImageCanvasSession {
     const cropped = createCanvas(width, height);
     const context = require2dContext(cropped);
     context.drawImage(this.baseCanvas, x, y, width, height, 0, 0, width, height);
+    const previous = this.baseCanvas;
     this.baseCanvas = cropped;
+    releaseCanvas(previous);
   }
 
   reset(): void {
+    const previousBase = this.baseCanvas;
+    const previousStack = this.undoStack;
     this.baseCanvas = createCanvas(this.sourceWidth, this.sourceHeight);
     const context = require2dContext(this.baseCanvas);
     context.drawImage(this.source, 0, 0);
     this.undoStack = [];
+    releaseCanvas(previousBase);
+    for (const snapshot of previousStack) {
+      releaseCanvas(snapshot);
+    }
     this.endActiveStroke();
     this.adjustments = {
       brightness: DEFAULT_ADJUSTMENTS.brightness,
@@ -446,6 +461,15 @@ export class ImageCanvasSession {
       invert: DEFAULT_ADJUSTMENTS.invert,
       grayscale: DEFAULT_ADJUSTMENTS.grayscale,
     };
+  }
+
+  dispose(): void {
+    this.endActiveStroke();
+    releaseCanvas(this.baseCanvas);
+    for (const snapshot of this.undoStack) {
+      releaseCanvas(snapshot);
+    }
+    this.undoStack = [];
   }
 
   renderToCanvas(target: HTMLCanvasElement): void {
@@ -463,13 +487,17 @@ export class ImageCanvasSession {
 
   async exportPngBlob(): Promise<Blob> {
     const output = createCanvas(this.baseCanvas.width, this.baseCanvas.height);
-    const context = require2dContext(output);
-    context.fillStyle = '#ffffff';
-    context.fillRect(0, 0, output.width, output.height);
-    context.filter = buildFilterString(this.adjustments);
-    context.drawImage(this.baseCanvas, 0, 0);
-    context.filter = 'none';
-    return canvasToPngBlob(output);
+    try {
+      const context = require2dContext(output);
+      context.fillStyle = '#ffffff';
+      context.fillRect(0, 0, output.width, output.height);
+      context.filter = buildFilterString(this.adjustments);
+      context.drawImage(this.baseCanvas, 0, 0);
+      context.filter = 'none';
+      return await canvasToPngBlob(output);
+    } finally {
+      releaseCanvas(output);
+    }
   }
 
   getDimensions(): CanvasDimensions {
@@ -484,7 +512,10 @@ export class ImageCanvasSession {
   private pushUndoSnapshot(): void {
     this.undoStack.push(cloneCanvas(this.baseCanvas));
     if (this.undoStack.length > MAX_UNDO_SNAPSHOTS) {
-      this.undoStack.shift();
+      const evicted = this.undoStack.shift();
+      if (evicted !== undefined) {
+        releaseCanvas(evicted);
+      }
     }
   }
 

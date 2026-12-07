@@ -176,7 +176,9 @@ export default function ModelPreviewToolbar(props: ModelPreviewToolbarProps) {
             </span>
           ) : null}
           {exceedsBuildPlate ? (
-            <span className="model-preview-plate-warning">Exceeds 220×220 mm plate</span>
+            <span className="model-preview-plate-warning" role="status">
+              Exceeds 220×220 mm plate
+            </span>
           ) : null}
           {floatingWarningLabel.length > 0 ? (
             <span className="model-preview-floating-warning" role="status">
@@ -313,7 +315,7 @@ export default function ModelPreviewToolbar(props: ModelPreviewToolbarProps) {
             <button
               type="button"
               className="btn btn-ghost model-preview-export-btn"
-              title="Download binary glTF (GLB)"
+              title="Download binary glTF (GLB, Y-up, mm)"
               disabled={exportDisabled}
               onClick={() => {
                 void handleExport('glb');

@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { getApiErrorMessage } from '../api/httpClient';
 import { versionsApi } from '../api/versionsApi';
 import type { VersionSummary } from '../api/versionsApi';
+import { useModalFocusTrap } from '../hooks/useModalFocusTrap';
 import { computeLineDiff } from '../lib/lineDiff';
 import type { DiffLineKind, DiffSummary } from '../lib/lineDiff';
 import ErrorBanner from './ErrorBanner';
@@ -34,6 +35,9 @@ export default function VersionDiffModal(props: VersionDiffModalProps) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [diff, setDiff] = useState<DiffSummary | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+
+  useModalFocusTrap(dialogRef);
 
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent): void {
@@ -91,6 +95,8 @@ export default function VersionDiffModal(props: VersionDiffModalProps) {
       }}
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         className="version-diff-modal card"
         role="dialog"
         aria-modal="true"
@@ -136,7 +142,12 @@ export default function VersionDiffModal(props: VersionDiffModalProps) {
         )}
 
         {!loading && diff !== null && (
-          <div className="version-diff-scroll" role="region" aria-label="Unified code diff">
+          <div
+            className="version-diff-scroll"
+            role="region"
+            aria-label="Unified code diff"
+            tabIndex={0}
+          >
             {diff.lines.length === 0 ? (
               <p className="version-diff-empty muted">Both versions are empty.</p>
             ) : (

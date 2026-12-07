@@ -228,6 +228,12 @@ function validateStlBuffer(buffer: Buffer): ValidatedCadAsset {
   let triangleIndex = 0;
   while (triangleIndex < triangleCount) {
     const baseOffset = STL_HEADER_BYTES + triangleIndex * STL_TRIANGLE_BYTES;
+    const nx = buffer.readFloatLE(baseOffset);
+    const ny = buffer.readFloatLE(baseOffset + 4);
+    const nz = buffer.readFloatLE(baseOffset + 8);
+    if (!Number.isFinite(nx) || !Number.isFinite(ny) || !Number.isFinite(nz)) {
+      throw new BadRequestError('STL file contains invalid non-finite normal values');
+    }
     let vertexIndex = 0;
     while (vertexIndex < 3) {
       const vertexOffset = baseOffset + 12 + vertexIndex * 12;

@@ -126,7 +126,6 @@
   text-align: right;
   color: var(--text-muted);
   user-select: none;
-  opacity: 0.8;
 }
 
 .version-diff-marker {

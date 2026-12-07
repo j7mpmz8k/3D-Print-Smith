@@ -111,8 +111,7 @@ export default function PreviewScene(props: PreviewSceneProps) {
   onCameraInteractRef.current = props.onCameraInteract;
   const thumbnailCallbackRef = useRef(props.onThumbnailCaptured);
   thumbnailCallbackRef.current = props.onThumbnailCaptured;
-  const capturedModelRef = useRef<ParsedModel | null>(null);
-  const capturedVersionIdRef = useRef<number | null>(null);
+  const capturedVersionByModelRef = useRef<WeakMap<ParsedModel, number>>(new WeakMap());
 
   const sectionPlane = useMemo(
     () => new THREE.Plane(new THREE.Vector3(0, -1, 0), 0),
@@ -242,6 +241,7 @@ export default function PreviewScene(props: PreviewSceneProps) {
     if (model === null || captureVersionId === null) {
       return;
     }
+    const currentModel = model;
     const targetVersionId = captureVersionId;
 
     let cancelled = false;
@@ -251,14 +251,10 @@ export default function PreviewScene(props: PreviewSceneProps) {
       if (cancelled) {
         return;
       }
-      if (
-        capturedModelRef.current === model
-        && capturedVersionIdRef.current === targetVersionId
-      ) {
+      if (capturedVersionByModelRef.current.get(currentModel) === targetVersionId) {
         return;
       }
-      capturedModelRef.current = model;
-      capturedVersionIdRef.current = targetVersionId;
+      capturedVersionByModelRef.current.set(currentModel, targetVersionId);
       const callback = thumbnailCallbackRef.current;
       if (callback === null) {
         return;

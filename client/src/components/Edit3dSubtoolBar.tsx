@@ -378,22 +378,24 @@ export default function Edit3dSubtoolBar(props: Edit3dSubtoolBarProps) {
         <div className="edit3d-subbar">
           <div className="edit3d-group">
             <span className="edit3d-label">Diameter</span>
-            {DRILL_PRESETS.map((preset) => (
-              <button
-                key={preset.label}
-                type="button"
-                className={subtoolBtnClass(
-                  Math.abs(props.drillDiameterMm - preset.diameterMm) < 0.01,
-                )}
-                disabled={props.controlsDisabled}
-                onClick={() => {
-                  props.onLocalError('');
-                  props.onDrillDiameterChange(preset.diameterMm);
-                }}
-              >
-                {preset.label}
-              </button>
-            ))}
+            {DRILL_PRESETS.map((preset) => {
+              const isPresetActive = Math.abs(props.drillDiameterMm - preset.diameterMm) < 0.01;
+              return (
+                <button
+                  key={preset.label}
+                  type="button"
+                  aria-pressed={isPresetActive}
+                  className={subtoolBtnClass(isPresetActive)}
+                  disabled={props.controlsDisabled}
+                  onClick={() => {
+                    props.onLocalError('');
+                    props.onDrillDiameterChange(preset.diameterMm);
+                  }}
+                >
+                  {preset.label}
+                </button>
+              );
+            })}
             <input
               type="number"
               className="edit3d-mm-input"

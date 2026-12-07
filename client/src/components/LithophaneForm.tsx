@@ -3,6 +3,7 @@ import type { FormEvent } from 'react';
 import type { CadAssetMeta, CadStoredFormat } from '../api/cadAssetsApi';
 import { fetchBytes, formatActionError } from '../api/httpClient';
 import type { ImageMeta } from '../api/imagesApi';
+import { useModalFocusTrap } from '../hooks/useModalFocusTrap';
 import { generateCadImportScad } from '../lib/cadConverter';
 import { generateCurvedLithophaneStl } from '../lib/curvedLithophane';
 import type { CurvedLithophaneOptions, LithophaneShape } from '../lib/curvedLithophane';
@@ -223,6 +224,9 @@ export default function LithophaneForm(props: LithophaneFormProps) {
   const [error, setError] = useState('');
 
   const abortControllerRef = useRef<AbortController | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+
+  useModalFocusTrap(dialogRef);
 
   useEffect(() => {
     return () => {
@@ -397,6 +401,8 @@ export default function LithophaneForm(props: LithophaneFormProps) {
   return (
     <div className="lithophane-modal-backdrop" role="presentation">
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         className="lithophane-modal card"
         role="dialog"
         aria-modal="true"

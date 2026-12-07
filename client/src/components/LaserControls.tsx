@@ -65,7 +65,9 @@ export default function LaserControls(props: LaserControlsProps) {
         </button>
       </div>
 
-      <span className="laser-controls-hint muted">{hintText}</span>
+      <span className="laser-controls-hint muted" role="status" aria-live="polite">
+        {hintText}
+      </span>
     </div>
   );
 }

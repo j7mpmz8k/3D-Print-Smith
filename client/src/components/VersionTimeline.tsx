@@ -123,7 +123,7 @@ export default function VersionTimeline(props: VersionTimelineProps) {
 
   if (props.versions.length === 0) {
     return (
-      <aside className="version-timeline card">
+      <aside className="version-timeline card" aria-label="Versions">
         <h2 className="panel-title">Versions</h2>
         <p className="muted version-timeline-empty">No versions yet.</p>
       </aside>
@@ -140,7 +140,7 @@ export default function VersionTimeline(props: VersionTimelineProps) {
   }
 
   return (
-    <aside className="version-timeline card">
+    <aside className="version-timeline card" aria-label="Versions">
       <h2 className="panel-title">Versions</h2>
       <ErrorBanner message={error} />
       <ol className="version-list">
@@ -164,6 +164,7 @@ export default function VersionTimeline(props: VersionTimelineProps) {
               <button
                 type="button"
                 className="version-item-main"
+                aria-current={isSelected ? 'true' : undefined}
                 onClick={() => props.onSelect(version.versionId)}
               >
                 <span className="timeline-thumb">

@@ -1,14 +1,104 @@
 import OpenSCAD from '@lofcz/openscad-wasm';
+import type { FS, OpenSCAD as OpenSCADInstance } from '@lofcz/openscad-wasm';
 
 interface WorkerScope {
   onmessage: ((event: MessageEvent<RenderWorkerRequest>) => void) | null;
   postMessage: (message: RenderWorkerResponse, transfer: Transferable[]) => void;
 }
 
+interface CachedFontFile {
+  path: string;
+  bytes: Uint8Array;
+}
+
+interface CachedFontBundle {
+  directories: string[];
+  files: CachedFontFile[];
+}
+
 const LOCALIZATION_NOISE = "Could not initialize localization (application path is '/').";
 const ALLOWED_ASSET_FILENAME_PATTERN =
   /^(?:img_[1-9]\d*\.png|cad_[1-9]\d*\.(?:stl|svg|dxf|off))$/;
 const TEXT_CALL_PATTERN = /\btext\s*\(/;
+
+let cachedFonts: CachedFontBundle | null = null;
+
+async function getCachedFonts(): Promise<CachedFontBundle> {
+  if (cachedFonts !== null) {
+    return cachedFonts;
+  }
+  const fontsModule = await import('@lofcz/openscad-wasm/fonts');
+  const directories: string[] = [];
+  const createdDirs = new Set<string>();
+  const files: CachedFontFile[] = [];
+
+  const recorderFs: FS = {
+    mkdir(path: string): void {
+      if (!createdDirs.has(path)) {
+        createdDirs.add(path);
+        directories.push(path);
+      }
+    },
+    rename(): void {},
+    rmdir(): void {},
+    stat(path: string): unknown {
+      if (createdDirs.has(path)) {
+        return {};
+      }
+      throw new Error('ENOENT');
+    },
+    readFile: ((_path: string) => new Uint8Array(0)) as FS['readFile'],
+    writeFile(path: string, data: string | ArrayBufferView): void {
+      if (data instanceof Uint8Array) {
+        files.push({ path, bytes: data });
+      } else if (typeof data === 'string') {
+        files.push({ path, bytes: new TextEncoder().encode(data) });
+      } else {
+        files.push({
+          path,
+          bytes: new Uint8Array(data.buffer, data.byteOffset, data.byteLength),
+        });
+      }
+    },
+    unlink(): void {},
+  };
+
+  const recorderInstance: OpenSCADInstance = {
+    callMain(): number {
+      return 0;
+    },
+    FS: recorderFs,
+  };
+  fontsModule.addFonts(recorderInstance);
+
+  cachedFonts = { directories, files };
+  return cachedFonts;
+}
+
+function mountCachedFonts(fs: FS, bundle: CachedFontBundle): void {
+  for (const dir of bundle.directories) {
+    let exists = true;
+    try {
+      fs.stat(dir);
+    } catch {
+      exists = false;
+    }
+    if (!exists) {
+      fs.mkdir(dir);
+    }
+  }
+  for (const file of bundle.files) {
+    fs.writeFile(file.path, file.bytes);
+  }
+}
+
+function safeUnlink(fs: FS, path: string): void {
+  try {
+    fs.unlink(path);
+  } catch {
+    // Ignore cleanup errors if the file was already removed or never written.
+  }
+}
 
 function sanitizeFilename(filename: string): string {
   if (!ALLOWED_ASSET_FILENAME_PATTERN.test(filename)) {
@@ -60,17 +150,22 @@ async function compileScad(request: RenderWorkerRequest): Promise<RenderWorkerRe
       },
     });
 
+    const mountedPaths: string[] = [];
     for (const asset of request.assets) {
       const safeName = sanitizeFilename(asset.filename);
-      instance.FS.writeFile('/' + safeName, new Uint8Array(asset.bytes));
+      const mountPath = '/' + safeName;
+      instance.FS.writeFile(mountPath, new Uint8Array(asset.bytes));
+      mountedPaths.push(mountPath);
     }
+    request.assets.length = 0;
 
     if (TEXT_CALL_PATTERN.test(request.scadCode)) {
-      const fontsModule = await import('@lofcz/openscad-wasm/fonts');
-      fontsModule.addFonts(instance);
+      const fontBundle = await getCachedFonts();
+      mountCachedFonts(instance.FS, fontBundle);
     }
 
     instance.FS.writeFile('/input.scad', request.scadCode);
+    mountedPaths.push('/input.scad');
 
     const exitCode = instance.callMain([
       '/input.scad',
@@ -80,9 +175,14 @@ async function compileScad(request: RenderWorkerRequest): Promise<RenderWorkerRe
       '/output.stl',
     ]);
 
+    for (const mountedPath of mountedPaths) {
+      safeUnlink(instance.FS, mountedPath);
+    }
+
     const log = [...stdoutLines, ...stderrLines].join('\n').trim();
 
     if (exitCode !== 0) {
+      safeUnlink(instance.FS, '/output.stl');
       return {
         requestId: request.requestId,
         ok: false,
@@ -93,6 +193,7 @@ async function compileScad(request: RenderWorkerRequest): Promise<RenderWorkerRe
 
     const rawBytes = instance.FS.readFile('/output.stl', { encoding: 'binary' });
     if (isEmptyBinaryStl(rawBytes)) {
+      safeUnlink(instance.FS, '/output.stl');
       return {
         requestId: request.requestId,
         ok: false,
@@ -103,6 +204,7 @@ async function compileScad(request: RenderWorkerRequest): Promise<RenderWorkerRe
 
     // Copy out of Emscripten's WASM heap before transferring ownership back to the main thread.
     const stl = rawBytes.slice().buffer;
+    safeUnlink(instance.FS, '/output.stl');
     return {
       requestId: request.requestId,
       ok: true,

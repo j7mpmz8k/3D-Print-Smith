@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import type { ImageMeta } from '../api/imagesApi';
 import { formatActionError } from '../api/httpClient';
+import { useModalFocusTrap } from '../hooks/useModalFocusTrap';
 import { buildDerivedFilename } from '../lib/imageUtils';
 import { ImageCanvasSession } from '../lib/imageCanvasSession';
 import type {
@@ -95,8 +96,19 @@ export default function ImageEditor(props: ImageEditorProps) {
 
   const sessionRef = useRef<ImageCanvasSession | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const mountedRef = useRef(true);
   const activeStrokeRef = useRef<ActiveStroke>('none');
   const cropStartRef = useRef<Point | null>(null);
+
+  useModalFocusTrap(dialogRef);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   function renderSessionCanvas(): void {
     const session = sessionRef.current;
@@ -151,6 +163,18 @@ export default function ImageEditor(props: ImageEditorProps) {
 
     return () => {
       cancelled = true;
+      img.onload = null;
+      img.onerror = null;
+      img.src = '';
+      if (sessionRef.current !== null) {
+        sessionRef.current.dispose();
+        sessionRef.current = null;
+      }
+      const canvas = canvasRef.current;
+      if (canvas !== null) {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
     };
   }, [props.image.imageId, props.image.url, props.image.width, props.image.height]);
 
@@ -382,11 +406,17 @@ export default function ImageEditor(props: ImageEditorProps) {
       const pngBlob = await session.exportPngBlob();
       const filename = buildDerivedFilename(props.image.originalFilename, '-edited');
       await props.onSaveNewImage(pngBlob, filename, props.image.imageId);
-      onClose();
+      if (mountedRef.current) {
+        onClose();
+      }
     } catch (caught) {
-      setError(formatActionError(caught, 'Unable to save edited image.'));
+      if (mountedRef.current) {
+        setError(formatActionError(caught, 'Unable to save edited image.'));
+      }
     } finally {
-      setSaving(false);
+      if (mountedRef.current) {
+        setSaving(false);
+      }
     }
   }
 
@@ -404,6 +434,8 @@ export default function ImageEditor(props: ImageEditorProps) {
   return (
     <div className="editor-modal-backdrop" role="presentation">
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         className="editor-modal card"
         role="dialog"
         aria-modal="true"
@@ -455,13 +487,14 @@ export default function ImageEditor(props: ImageEditorProps) {
             </div>
           </div>
 
-          <aside className="image-editor-controls">
+          <aside className="image-editor-controls" aria-label="Image editing tools">
             <div className="image-editor-section">
               <span className="field-label">Tool</span>
               <div className="image-editor-mode-toggle" role="group" aria-label="Editing tool">
                 <button
                   type="button"
                   className={`btn ${mode === 'erase' ? 'btn-primary' : 'btn-ghost'}`}
+                  aria-pressed={mode === 'erase'}
                   onClick={() => handleModeChange('erase')}
                   disabled={saving}
                 >
@@ -470,6 +503,7 @@ export default function ImageEditor(props: ImageEditorProps) {
                 <button
                   type="button"
                   className={`btn ${mode === 'wand' ? 'btn-primary' : 'btn-ghost'}`}
+                  aria-pressed={mode === 'wand'}
                   onClick={() => handleModeChange('wand')}
                   disabled={saving}
                 >
@@ -478,6 +512,7 @@ export default function ImageEditor(props: ImageEditorProps) {
                 <button
                   type="button"
                   className={`btn ${mode === 'draw' ? 'btn-primary' : 'btn-ghost'}`}
+                  aria-pressed={mode === 'draw'}
                   onClick={() => handleModeChange('draw')}
                   disabled={saving}
                 >
@@ -486,6 +521,7 @@ export default function ImageEditor(props: ImageEditorProps) {
                 <button
                   type="button"
                   className={`btn ${mode === 'crop' ? 'btn-primary' : 'btn-ghost'}`}
+                  aria-pressed={mode === 'crop'}
                   onClick={() => handleModeChange('crop')}
                   disabled={saving}
                 >

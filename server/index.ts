@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { createApp } from './app';
+import { createManagedApp } from './app';
 import { createPool } from './db';
 
 const PLACEHOLDER_SESSION_SECRET = 'change-me-to-a-long-random-string';
@@ -74,7 +74,7 @@ if (process.env.NODE_ENV === 'production') {
 }
 
 const pool = createPool(databaseUrl);
-const app = createApp({
+const managedApp = createManagedApp({
   pool,
   sessionSecret,
   encryptionKey,
@@ -83,7 +83,7 @@ const app = createApp({
   serveStaticDir,
 });
 
-const server = app.listen(port, () => {
+const server = managedApp.app.listen(port, () => {
   console.log(`3DPrintSmith server listening on port ${port}`);
 });
 
@@ -98,6 +98,7 @@ function handleShutdown(signal: string): void {
   shuttingDown = true;
   console.log(`Received ${signal}, shutting down gracefully...`);
   server.close(() => {
+    managedApp.close();
     pool.end().then(
       () => {
         process.exit(0);

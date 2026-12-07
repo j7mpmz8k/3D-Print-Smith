@@ -68,7 +68,12 @@ interface AppOptions {
   quotas?: StorageQuotas;
 }
 
-export function createApp(options: AppOptions): Express {
+interface ManagedApp {
+  app: Express;
+  close(): void;
+}
+
+export function createManagedApp(options: AppOptions): ManagedApp {
   const app = express();
   app.disable('x-powered-by');
   if (options.trustProxy !== undefined && options.trustProxy !== false) {
@@ -95,13 +100,15 @@ export function createApp(options: AppOptions): Express {
   app.use(express.json({ limit: '1mb' }));
 
   const PgSessionStore = connectPgSimple(session);
+  const sessionStore = new PgSessionStore({
+    pool: options.pool,
+    tableName: 'session',
+    createTableIfMissing: false,
+    pruneSessionInterval: options.disableRateLimit === true ? false : undefined,
+  });
   app.use(
     session({
-      store: new PgSessionStore({
-        pool: options.pool,
-        tableName: 'session',
-        createTableIfMissing: false,
-      }),
+      store: sessionStore,
       secret: options.sessionSecret,
       resave: false,
       saveUninitialized: false,
@@ -235,5 +242,14 @@ export function createApp(options: AppOptions): Express {
 
   app.use(errorHandler);
 
-  return app;
+  return {
+    app,
+    close(): void {
+      sessionStore.close();
+    },
+  };
+}
+
+export function createApp(options: AppOptions): Express {
+  return createManagedApp(options).app;
 }

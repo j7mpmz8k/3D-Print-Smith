@@ -85,6 +85,121 @@ function assertNonEmptyGeometry(geometry: THREE.BufferGeometry): void {
   }
 }
 
+function hasValidUnitNormals(geometry: THREE.BufferGeometry): boolean {
+  const positionAttr = geometry.getAttribute('position');
+  const normalAttr = geometry.getAttribute('normal');
+  if (
+    positionAttr === undefined
+    || normalAttr === undefined
+    || normalAttr.count < positionAttr.count
+  ) {
+    return false;
+  }
+  let index = 0;
+  while (index < normalAttr.count) {
+    const nx = normalAttr.getX(index);
+    const ny = normalAttr.getY(index);
+    const nz = normalAttr.getZ(index);
+    if (!Number.isFinite(nx) || !Number.isFinite(ny) || !Number.isFinite(nz)) {
+      return false;
+    }
+    const lenSq = nx * nx + ny * ny + nz * nz;
+    if (!Number.isFinite(lenSq) || lenSq < 1e-12 || Math.abs(lenSq - 1) > 1e-2) {
+      return false;
+    }
+    index += 1;
+  }
+  return true;
+}
+
+function centerAndGroundBinaryStl(stlBytes: ArrayBuffer): ArrayBuffer {
+  if (stlBytes.byteLength < 84) {
+    return stlBytes;
+  }
+  const sourceView = new DataView(stlBytes);
+  const triCount = sourceView.getUint32(80, true);
+  if (triCount < 1 || stlBytes.byteLength !== 84 + triCount * 50) {
+    return stlBytes;
+  }
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let minZ = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let maxZ = -Infinity;
+
+  let offset = 84;
+  while (offset < stlBytes.byteLength) {
+    let vertexOffset = offset + 12;
+    const vertexEnd = offset + 48;
+    while (vertexOffset < vertexEnd) {
+      const vx = sourceView.getFloat32(vertexOffset, true);
+      const vy = sourceView.getFloat32(vertexOffset + 4, true);
+      const vz = sourceView.getFloat32(vertexOffset + 8, true);
+      if (!Number.isFinite(vx) || !Number.isFinite(vy) || !Number.isFinite(vz)) {
+        return stlBytes;
+      }
+      if (vx < minX) {
+        minX = vx;
+      }
+      if (vy < minY) {
+        minY = vy;
+      }
+      if (vz < minZ) {
+        minZ = vz;
+      }
+      if (vx > maxX) {
+        maxX = vx;
+      }
+      if (vy > maxY) {
+        maxY = vy;
+      }
+      if (vz > maxZ) {
+        maxZ = vz;
+      }
+      vertexOffset += 12;
+    }
+    offset += 50;
+  }
+
+  const rawCenterX = (minX + maxX) / 2;
+  const rawCenterY = (minY + maxY) / 2;
+  const rawMinZ = minZ;
+  if (
+    !Number.isFinite(rawCenterX)
+    || !Number.isFinite(rawCenterY)
+    || !Number.isFinite(rawMinZ)
+  ) {
+    return stlBytes;
+  }
+  if (rawCenterX === 0 && rawCenterY === 0 && rawMinZ === 0) {
+    return stlBytes;
+  }
+
+  const copy = new Uint8Array(stlBytes.byteLength);
+  copy.set(new Uint8Array(stlBytes));
+  const targetView = new DataView(copy.buffer);
+
+  let writeOffset = 84;
+  while (writeOffset < copy.byteLength) {
+    let vertexOffset = writeOffset + 12;
+    const vertexEnd = writeOffset + 48;
+    while (vertexOffset < vertexEnd) {
+      const vx = targetView.getFloat32(vertexOffset, true) - rawCenterX;
+      const vy = targetView.getFloat32(vertexOffset + 4, true) - rawCenterY;
+      const vz = targetView.getFloat32(vertexOffset + 8, true) - rawMinZ;
+      targetView.setFloat32(vertexOffset, vx, true);
+      targetView.setFloat32(vertexOffset + 4, vy, true);
+      targetView.setFloat32(vertexOffset + 8, vz, true);
+      vertexOffset += 12;
+    }
+    writeOffset += 50;
+  }
+
+  return copy.buffer;
+}
+
 function createExportMaterial(): THREE.MeshStandardMaterial {
   return new THREE.MeshStandardMaterial({
     color: EXPORT_COLOR_HEX,
@@ -213,10 +328,16 @@ export function convertGeometryTo3mf(geometry: THREE.BufferGeometry): Uint8Array
  */
 export function convertGeometryToObj(geometry: THREE.BufferGeometry): string {
   assertNonEmptyGeometry(geometry);
+  const needsSanitizedNormals = !hasValidUnitNormals(geometry);
+  const exportGeometry = needsSanitizedNormals ? geometry.clone() : geometry;
   const material = createExportMaterial();
-  const mesh = new THREE.Mesh(geometry, material);
-  mesh.name = EXPORT_MESH_NAME;
   try {
+    if (needsSanitizedNormals) {
+      exportGeometry.deleteAttribute('normal');
+      exportGeometry.computeVertexNormals();
+    }
+    const mesh = new THREE.Mesh(exportGeometry, material);
+    mesh.name = EXPORT_MESH_NAME;
     const exporter = new OBJExporter();
     const objText = exporter.parse(mesh);
     if (objText.trim().length === 0) {
@@ -224,21 +345,31 @@ export function convertGeometryToObj(geometry: THREE.BufferGeometry): string {
     }
     return objText;
   } finally {
+    if (needsSanitizedNormals) {
+      exportGeometry.dispose();
+    }
     material.dispose();
   }
 }
 
 /**
- * Serializes a Three.js BufferGeometry into a binary glTF 2.0 (.glb) buffer.
+ * Serializes a Three.js BufferGeometry into a binary glTF 2.0 (.glb) buffer
+ * rotated from OpenSCAD Z-up into glTF 2.0 mandatory right-handed Y-up.
  */
 export async function convertGeometryToGlb(
   geometry: THREE.BufferGeometry,
 ): Promise<ArrayBuffer> {
   assertNonEmptyGeometry(geometry);
+  const clonedGeometry = geometry.clone();
   const material = createExportMaterial();
-  const mesh = new THREE.Mesh(geometry, material);
-  mesh.name = EXPORT_MESH_NAME;
   try {
+    clonedGeometry.rotateX(-Math.PI / 2);
+    if (!hasValidUnitNormals(clonedGeometry)) {
+      clonedGeometry.deleteAttribute('normal');
+      clonedGeometry.computeVertexNormals();
+    }
+    const mesh = new THREE.Mesh(clonedGeometry, material);
+    mesh.name = EXPORT_MESH_NAME;
     const exporter = new GLTFExporter();
     const result = await exporter.parseAsync(mesh, { binary: true });
     if (!(result instanceof ArrayBuffer) || result.byteLength < 12) {
@@ -246,6 +377,7 @@ export async function convertGeometryToGlb(
     }
     return result;
   } finally {
+    clonedGeometry.dispose();
     material.dispose();
   }
 }
@@ -261,7 +393,8 @@ export async function exportModelFile(
 ): Promise<void> {
   switch (format) {
     case 'stl': {
-      downloadStl(stlBytes, normalizeExportFileName(baseFileName, 'stl'));
+      const centeredStl = centerAndGroundBinaryStl(stlBytes);
+      downloadStl(centeredStl, normalizeExportFileName(baseFileName, 'stl'));
       return;
     }
     case 'obj': {

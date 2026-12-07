@@ -43,6 +43,11 @@
   background: var(--surface-elevated);
 }
 
+.code-panel-editor:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-ring);
+}
+
 .code-panel-editor .cm-editor {
   font-family: var(--font-mono);
   font-size: 0.88rem;

@@ -230,9 +230,9 @@ export function applyScadScale(
     throw new Error(`Scale factors must be at least ${MIN_SCALE_FACTOR}.`);
   }
 
-  const fx = formatScadNumber(factorX);
-  const fy = formatScadNumber(factorY);
-  const fz = formatScadNumber(factorZ);
+  const fx = formatPreciseScadNumber(factorX);
+  const fy = formatPreciseScadNumber(factorY);
+  const fz = formatPreciseScadNumber(factorZ);
   if (Number(fx) <= 0 || Number(fy) <= 0 || Number(fz) <= 0) {
     throw new Error(`Scale factors must be at least ${MIN_SCALE_FACTOR}.`);
   }

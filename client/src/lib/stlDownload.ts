@@ -13,13 +13,19 @@ export function triggerBlobDownload(blob: Blob, fileName: string): void {
   link.href = url;
   link.download = fileName;
   link.style.display = 'none';
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-
-  window.setTimeout(() => {
-    URL.revokeObjectURL(url);
-  }, OBJECT_URL_REVOKE_MS);
+  let appended = false;
+  try {
+    document.body.appendChild(link);
+    appended = true;
+    link.click();
+  } finally {
+    if (appended) {
+      document.body.removeChild(link);
+    }
+    window.setTimeout(() => {
+      URL.revokeObjectURL(url);
+    }, OBJECT_URL_REVOKE_MS);
+  }
 }
 
 /**

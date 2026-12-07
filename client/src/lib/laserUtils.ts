@@ -15,6 +15,33 @@ interface DimensionsMm {
   z: number;
 }
 
+function hasValidUnitNormals(geometry: THREE.BufferGeometry): boolean {
+  const positionAttr = geometry.getAttribute('position');
+  const normalAttr = geometry.getAttribute('normal');
+  if (
+    positionAttr === undefined
+    || normalAttr === undefined
+    || normalAttr.count < positionAttr.count
+  ) {
+    return false;
+  }
+  let index = 0;
+  while (index < normalAttr.count) {
+    const nx = normalAttr.getX(index);
+    const ny = normalAttr.getY(index);
+    const nz = normalAttr.getZ(index);
+    if (!Number.isFinite(nx) || !Number.isFinite(ny) || !Number.isFinite(nz)) {
+      return false;
+    }
+    const lenSq = nx * nx + ny * ny + nz * nz;
+    if (!Number.isFinite(lenSq) || lenSq < 1e-12 || Math.abs(lenSq - 1) > 1e-2) {
+      return false;
+    }
+    index += 1;
+  }
+  return true;
+}
+
 function roundCoord(value: number): number {
   const rounded = Number(value.toFixed(2));
   if (Object.is(rounded, -0)) {
@@ -117,7 +144,8 @@ export function parseAndCenterStl(stl: ArrayBuffer): ParsedModel {
   geometry.computeBoundingBox();
   geometry.computeBoundingSphere();
 
-  if (!geometry.getAttribute('normal')) {
+  if (!hasValidUnitNormals(geometry)) {
+    geometry.deleteAttribute('normal');
     geometry.computeVertexNormals();
   }
 

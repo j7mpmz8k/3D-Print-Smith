@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { EditorView } from '@codemirror/view';
 import CodeMirror from '@uiw/react-codemirror';
 import { getApiErrorMessage } from '../api/httpClient';
 import { extractCustomizerParams, updateCustomizerParam } from '../lib/scadParams';
@@ -18,6 +19,10 @@ interface CodePanelProps {
 }
 
 const COPY_FEEDBACK_MS = 1800;
+const CODEMIRROR_BASIC_SETUP = { lineNumbers: true, foldGutter: false };
+const EDITOR_EXTENSIONS = [
+  EditorView.contentAttributes.of({ 'aria-label': 'OpenSCAD code editor' }),
+];
 
 export default function CodePanel(props: CodePanelProps) {
   const [saving, setSaving] = useState(false);
@@ -105,6 +110,9 @@ export default function CodePanel(props: CodePanelProps) {
     }
     function handleKeyDown(event: KeyboardEvent): void {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+        if (event.altKey || document.querySelector('[role="dialog"]') !== null) {
+          return;
+        }
         event.preventDefault();
         saveActionRef.current();
       }
@@ -189,7 +197,9 @@ export default function CodePanel(props: CodePanelProps) {
           height="240px"
           theme="none"
           readOnly={props.readOnly}
-          basicSetup={{ lineNumbers: true, foldGutter: false }}
+          indentWithTab={false}
+          basicSetup={CODEMIRROR_BASIC_SETUP}
+          extensions={EDITOR_EXTENSIONS}
           onChange={props.onChange}
         />
       </div>

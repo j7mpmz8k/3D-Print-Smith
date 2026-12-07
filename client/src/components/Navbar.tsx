@@ -86,8 +86,7 @@ export default function Navbar() {
           type="button"
           className="btn btn-ghost navbar-theme-toggle"
           onClick={themeState.toggleTheme}
-          aria-label="Toggle dark mode"
-          aria-pressed={isDark}
+          aria-label={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
         >
           {isDark ? <SunIcon /> : <MoonIcon />}
           <span>{isDark ? 'Light' : 'Dark'}</span>

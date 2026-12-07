@@ -5,7 +5,6 @@
 // (.scad/.svg/.dxf/.off). Zero React imports.
 
 import * as THREE from 'three';
-import { STLExporter } from 'three/examples/jsm/exporters/STLExporter.js';
 import { ThreeMFLoader } from 'three/examples/jsm/loaders/3MFLoader.js';
 import { AMFLoader } from 'three/examples/jsm/loaders/AMFLoader.js';
 import { ColladaLoader } from 'three/examples/jsm/loaders/ColladaLoader.js';
@@ -79,6 +78,7 @@ interface CadScadOptions {
   center2d: boolean;
 }
 
+const CAD_STL_HEADER_LABEL = 'PrintSmith CAD binary STL';
 const MAX_SCAD_BYTES = 1 * 1024 * 1024;
 const MAX_ASSET_BYTES = 25 * 1024 * 1024;
 const MAX_RAW_INPUT_BYTES = 50 * 1024 * 1024;
@@ -263,21 +263,40 @@ async function readUtf8Text(file: File, maxBytes: number, label: string): Promis
   }
 }
 
+function disposeMaterial(material: THREE.Material): void {
+  for (const value of Object.values(material)) {
+    if (value instanceof THREE.Texture) {
+      const image: unknown = value.image;
+      if (typeof ImageBitmap !== 'undefined' && image instanceof ImageBitmap) {
+        image.close();
+      }
+      value.dispose();
+    }
+  }
+  material.dispose();
+}
+
 function disposeObject3D(root: THREE.Object3D): void {
   root.traverse((child) => {
-    if (child instanceof THREE.Mesh) {
+    if (
+      child instanceof THREE.Mesh
+      || child instanceof THREE.Line
+      || child instanceof THREE.Points
+    ) {
       if (child.geometry instanceof THREE.BufferGeometry) {
         child.geometry.dispose();
       }
       if (Array.isArray(child.material)) {
         for (const material of child.material) {
           if (material instanceof THREE.Material) {
-            material.dispose();
+            disposeMaterial(material);
           }
         }
       } else if (child.material instanceof THREE.Material) {
-        child.material.dispose();
+        disposeMaterial(child.material);
       }
+    } else if (child instanceof THREE.Sprite) {
+      disposeMaterial(child.material);
     }
   });
 }
@@ -323,6 +342,12 @@ function inspectBinaryStl(buffer: ArrayBuffer): BinaryStlMetrics {
 
   let offset = 84;
   while (offset < buffer.byteLength) {
+    const nx = view.getFloat32(offset, true);
+    const ny = view.getFloat32(offset + 4, true);
+    const nz = view.getFloat32(offset + 8, true);
+    if (!Number.isFinite(nx) || !Number.isFinite(ny) || !Number.isFinite(nz)) {
+      throw new Error('Converted STL contains non-finite facet normal values.');
+    }
     let vertexOffset = offset + 12;
     const vertexEnd = offset + 48;
     while (vertexOffset < vertexEnd) {
@@ -375,6 +400,124 @@ function inspectBinaryStl(buffer: ArrayBuffer): BinaryStlMetrics {
   };
 }
 
+interface BinaryStlMeshEntry {
+  position: THREE.BufferAttribute | THREE.InterleavedBufferAttribute;
+  index: THREE.BufferAttribute | null;
+  matrixWorld: THREE.Matrix4;
+  mirrored: boolean;
+  triangleCount: number;
+}
+
+function writeObject3DToBinaryStl(root: THREE.Object3D): ArrayBuffer {
+  const entries: BinaryStlMeshEntry[] = [];
+  let totalTriangles = 0;
+
+  root.traverse((child) => {
+    if (!(child instanceof THREE.Mesh)) {
+      return;
+    }
+    if (!(child.geometry instanceof THREE.BufferGeometry)) {
+      return;
+    }
+    const position = child.geometry.getAttribute('position');
+    if (position === undefined) {
+      return;
+    }
+    const index = child.geometry.getIndex();
+    const triangleCount =
+      index !== null ? Math.floor(index.count / 3) : Math.floor(position.count / 3);
+    if (triangleCount < 1) {
+      return;
+    }
+    totalTriangles += triangleCount;
+    if (totalTriangles > MAX_STL_TRIANGLES) {
+      throw new Error(
+        `Converted model has ${totalTriangles.toLocaleString()} triangles, exceeding the ${MAX_STL_TRIANGLES.toLocaleString()} triangle limit.`,
+      );
+    }
+    entries.push({
+      position,
+      index,
+      matrixWorld: child.matrixWorld,
+      mirrored: child.matrixWorld.determinant() < 0,
+      triangleCount,
+    });
+  });
+
+  if (totalTriangles < 1) {
+    throw new Error('Converted model contains no triangles.');
+  }
+
+  const buffer = new ArrayBuffer(84 + totalTriangles * 50);
+  const headerBytes = new Uint8Array(buffer, 0, 80);
+  for (const [index, char] of Array.from(CAD_STL_HEADER_LABEL).entries()) {
+    if (index >= 80) {
+      break;
+    }
+    headerBytes[index] = char.charCodeAt(0);
+  }
+
+  const view = new DataView(buffer);
+  view.setUint32(80, totalTriangles, true);
+
+  const vA = new THREE.Vector3();
+  const vB = new THREE.Vector3();
+  const vC = new THREE.Vector3();
+  const edge1 = new THREE.Vector3();
+  const edge2 = new THREE.Vector3();
+  const normal = new THREE.Vector3();
+
+  let offset = 84;
+  for (const entry of entries) {
+    const position = entry.position;
+    const indexAttr = entry.index;
+    const matrixWorld = entry.matrixWorld;
+    let triIndex = 0;
+    while (triIndex < entry.triangleCount) {
+      const base = triIndex * 3;
+      const i0 = indexAttr !== null ? indexAttr.getX(base) : base;
+      const i1 = indexAttr !== null ? indexAttr.getX(base + 1) : base + 1;
+      const i2 = indexAttr !== null ? indexAttr.getX(base + 2) : base + 2;
+
+      vA.fromBufferAttribute(position, i0).applyMatrix4(matrixWorld);
+      vB.fromBufferAttribute(position, i1).applyMatrix4(matrixWorld);
+      vC.fromBufferAttribute(position, i2).applyMatrix4(matrixWorld);
+
+      const v1 = entry.mirrored ? vC : vB;
+      const v2 = entry.mirrored ? vB : vC;
+
+      edge1.subVectors(v1, vA);
+      edge2.subVectors(v2, vA);
+      normal.crossVectors(edge1, edge2);
+      const normalLength = normal.length();
+      if (normalLength > 0) {
+        normal.divideScalar(normalLength);
+      } else {
+        normal.set(0, 0, 0);
+      }
+
+      view.setFloat32(offset, normal.x, true);
+      view.setFloat32(offset + 4, normal.y, true);
+      view.setFloat32(offset + 8, normal.z, true);
+      view.setFloat32(offset + 12, vA.x, true);
+      view.setFloat32(offset + 16, vA.y, true);
+      view.setFloat32(offset + 20, vA.z, true);
+      view.setFloat32(offset + 24, v1.x, true);
+      view.setFloat32(offset + 28, v1.y, true);
+      view.setFloat32(offset + 32, v1.z, true);
+      view.setFloat32(offset + 36, v2.x, true);
+      view.setFloat32(offset + 40, v2.y, true);
+      view.setFloat32(offset + 44, v2.z, true);
+      view.setUint16(offset + 48, 0, true);
+
+      offset += 50;
+      triIndex += 1;
+    }
+  }
+
+  return buffer;
+}
+
 function applyTransformAndExportStl(
   sourceObject: THREE.Object3D,
   transform: CadImportTransform,
@@ -410,9 +553,7 @@ function applyTransformAndExportStl(
       }
     }
 
-    const exporter = new STLExporter();
-    const dataView = exporter.parse(pivot, { binary: true });
-    const buffer = toExactArrayBuffer(dataView);
+    const buffer = writeObject3DToBinaryStl(pivot);
     const metrics = inspectBinaryStl(buffer);
     return { buffer, metrics };
   } finally {
@@ -451,6 +592,12 @@ function ensureOcctWorker(): Worker {
     const job = activeOcctJob;
     activeOcctJob = null;
     clearTimeout(job.timeoutId);
+    if (occtWorker === worker) {
+      occtWorker.terminate();
+      occtWorker = null;
+    } else {
+      worker.terminate();
+    }
     if (response.ok) {
       job.resolve(response.meshes);
     } else {
@@ -629,7 +776,19 @@ async function parseMeshObject(
       const gltf = await new GLTFLoader().parseAsync(buffer, '');
       const scene: THREE.Object3D | undefined = gltf.scene;
       if (scene === undefined || scene === null) {
+        if (Array.isArray(gltf.scenes)) {
+          for (const extraScene of gltf.scenes) {
+            disposeObject3D(extraScene);
+          }
+        }
         throw new Error('GLB file contains no 3D scene.');
+      }
+      if (Array.isArray(gltf.scenes)) {
+        for (const extraScene of gltf.scenes) {
+          if (extraScene !== scene) {
+            disposeObject3D(extraScene);
+          }
+        }
       }
       return scene;
     }
@@ -640,7 +799,19 @@ async function parseMeshObject(
       const gltf = await new GLTFLoader().parseAsync(text, '');
       const scene: THREE.Object3D | undefined = gltf.scene;
       if (scene === undefined || scene === null) {
+        if (Array.isArray(gltf.scenes)) {
+          for (const extraScene of gltf.scenes) {
+            disposeObject3D(extraScene);
+          }
+        }
         throw new Error('glTF file contains no 3D scene.');
+      }
+      if (Array.isArray(gltf.scenes)) {
+        for (const extraScene of gltf.scenes) {
+          if (extraScene !== scene) {
+            disposeObject3D(extraScene);
+          }
+        }
       }
       return scene;
     }

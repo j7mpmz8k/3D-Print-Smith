@@ -19,7 +19,7 @@ function isEditableShortcutTarget(target: EventTarget | null): boolean {
   if (target.isContentEditable) {
     return true;
   }
-  return target.closest('.cm-content') !== null;
+  return target.closest('.cm-editor') !== null;
 }
 
 /**

@@ -235,6 +235,28 @@ function redactSecret(text: string, apiKey: string | null): string {
 
 async function readBoundedResponseText(response: Response, maxBytes: number): Promise<string> {
   const body = response.body;
+  const contentLengthHeader = response.headers.get('content-length');
+  if (contentLengthHeader !== null) {
+    const trimmedLength = contentLengthHeader.trim();
+    if (/^\d+$/.test(trimmedLength)) {
+      const declaredBytes = Number(trimmedLength);
+      if (
+        Number.isFinite(declaredBytes) &&
+        Number.isInteger(declaredBytes) &&
+        declaredBytes > maxBytes
+      ) {
+        if (body !== null) {
+          try {
+            await body.cancel();
+          } catch {
+            // Ignore stream cancellation errors so the size limit error surfaces cleanly.
+          }
+        }
+        throw new UpstreamError('AI response exceeded maximum allowed size');
+      }
+    }
+  }
+
   if (body === null) {
     const text = await response.text();
     if (Buffer.byteLength(text, 'utf8') > maxBytes) {

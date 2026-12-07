@@ -309,7 +309,11 @@ export default function PromptPanel(props: PromptPanelProps) {
           Open AI Settings
         </Link>
       )}
-      {notice.length > 0 && <p className="prompt-notice muted">{notice}</p>}
+      {notice.length > 0 && (
+        <p className="prompt-notice muted" role="status" aria-live="polite">
+          {notice}
+        </p>
+      )}
 
       <div className="prompt-field">
         <label className="field-label" htmlFor="prompt-textarea">
@@ -480,7 +484,9 @@ export default function PromptPanel(props: PromptPanelProps) {
       <div className="prompt-actions">
         {generating ? (
           <>
-            <span className="prompt-thinking muted">AI is thinking…</span>
+            <span className="prompt-thinking muted" role="status" aria-live="polite">
+              AI is thinking…
+            </span>
             <button type="button" className="btn btn-ghost prompt-cancel-btn" onClick={handleCancel}>
               Cancel
             </button>

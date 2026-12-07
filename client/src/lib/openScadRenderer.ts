@@ -26,6 +26,8 @@ interface PendingTask {
 
 const RENDER_TIMEOUT_MS = 60000;
 const RENDER_TIMEOUT_MESSAGE = 'OpenSCAD render timed out after 60 seconds';
+const IDLE_WORKER_TERMINATE_MS = 30000;
+const MAX_COMPILES_PER_WORKER = 15;
 
 function toTransferableArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   const copy = new Uint8Array(bytes.byteLength);
@@ -71,6 +73,8 @@ export class OpenScadRenderer {
   private nextRequestId = 0;
   private activeTask: PendingTask | null = null;
   private queuedTask: PendingTask | null = null;
+  private idleTimerId: ReturnType<typeof setTimeout> | null = null;
+  private workerCompileCount = 0;
 
   render(scadCode: string): Promise<RenderResult> {
     if (this.disposed) {
@@ -162,7 +166,34 @@ export class OpenScadRenderer {
     }
   }
 
+  private clearIdleTimer(): void {
+    if (this.idleTimerId !== null) {
+      clearTimeout(this.idleTimerId);
+      this.idleTimerId = null;
+    }
+  }
+
+  private scheduleIdleWorkerTermination(): void {
+    this.clearIdleTimer();
+    if (
+      this.disposed
+      || this.worker === null
+      || this.activeTask !== null
+      || this.queuedTask !== null
+    ) {
+      return;
+    }
+    this.idleTimerId = setTimeout(() => {
+      this.idleTimerId = null;
+      if (this.activeTask === null && this.queuedTask === null) {
+        this.terminateWorker();
+      }
+    }, IDLE_WORKER_TERMINATE_MS);
+  }
+
   private terminateWorker(): void {
+    this.clearIdleTimer();
+    this.workerCompileCount = 0;
     if (this.worker !== null) {
       this.worker.terminate();
       this.worker = null;
@@ -212,6 +243,7 @@ export class OpenScadRenderer {
 
       this.clearTaskTimeout(task);
       this.activeTask = null;
+      this.workerCompileCount += 1;
       if (!this.disposed && !task.superseded) {
         if (response.ok) {
           task.resolve({ stl: response.stl, log: response.log });
@@ -220,7 +252,14 @@ export class OpenScadRenderer {
         }
       }
 
+      if (this.workerCompileCount >= MAX_COMPILES_PER_WORKER) {
+        this.terminateWorker();
+      }
+
       this.flushQueue();
+      if (this.activeTask === null && this.queuedTask === null) {
+        this.scheduleIdleWorkerTermination();
+      }
     };
 
     worker.onerror = (event: ErrorEvent) => {
@@ -231,6 +270,8 @@ export class OpenScadRenderer {
       this.activeTask = null;
       worker.terminate();
       if (this.worker === worker) {
+        this.clearIdleTimer();
+        this.workerCompileCount = 0;
         this.worker = null;
       }
 
@@ -294,6 +335,7 @@ export class OpenScadRenderer {
   }
 
   private async startTask(task: PendingTask): Promise<void> {
+    this.clearIdleTimer();
     this.activeTask = task;
 
     let assets: WorkerAsset[];
@@ -307,6 +349,9 @@ export class OpenScadRenderer {
         task.reject(toRenderError(err));
       }
       this.flushQueue();
+      if (this.activeTask === null && this.queuedTask === null) {
+        this.scheduleIdleWorkerTermination();
+      }
       return;
     }
 
@@ -315,6 +360,9 @@ export class OpenScadRenderer {
         this.activeTask = null;
       }
       this.flushQueue();
+      if (this.activeTask === null && this.queuedTask === null) {
+        this.scheduleIdleWorkerTermination();
+      }
       return;
     }
 

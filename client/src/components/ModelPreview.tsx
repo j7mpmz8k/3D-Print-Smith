@@ -21,6 +21,7 @@ import { analyzeMeshIslands, exportGeometryWithoutIsland } from '../lib/meshIsla
 import { analyzePrintability, type MeasurePoint3d } from '../lib/printabilityCheck';
 import {
   applyScadDrillHole,
+  applyScadDropToBed,
   applyScadLayFlat,
   type PlaneCutKeep,
 } from '../lib/scadTransforms';
@@ -106,6 +107,36 @@ function confirmUnsavedDiscard(hasUnsavedCode: boolean): boolean {
   return window.confirm(
     'Applying this 3D edit will create a new version and discard your unsaved code edits. Continue?',
   );
+}
+
+function computeLayFlatRotatedMinZ(
+  model: ParsedModel,
+  faceNormal: { x: number; y: number; z: number },
+): number | null {
+  const length = Math.hypot(faceNormal.x, faceNormal.y, faceNormal.z);
+  if (!Number.isFinite(length) || length < 1e-8) {
+    return null;
+  }
+  const nx = faceNormal.x / length;
+  const ny = faceNormal.y / length;
+  const nz = faceNormal.z / length;
+  const positionAttr = model.geometry.getAttribute('position');
+  if (positionAttr === undefined || positionAttr.count === 0) {
+    return null;
+  }
+  let minRotatedZ = Infinity;
+  let index = 0;
+  while (index < positionAttr.count) {
+    const px = positionAttr.getX(index) + model.rawCenterX;
+    const py = positionAttr.getY(index) + model.rawCenterY;
+    const pz = positionAttr.getZ(index) + model.rawMinZ;
+    const rotatedZ = -(nx * px + ny * py + nz * pz);
+    if (Number.isFinite(rotatedZ) && rotatedZ < minRotatedZ) {
+      minRotatedZ = rotatedZ;
+    }
+    index += 1;
+  }
+  return Number.isFinite(minRotatedZ) ? minRotatedZ : null;
 }
 
 export default function ModelPreview(props: ModelPreviewProps) {
@@ -202,9 +233,12 @@ export default function ModelPreview(props: ModelPreviewProps) {
   }, [props.scadCode, renderState.error]);
 
   useEffect(() => {
+    if (renderState.stl === null) {
+      setSuccessfulRender(null);
+      return;
+    }
     if (
       renderState.status === 'success'
-      && renderState.stl !== null
       && renderState.renderedCode === props.scadCode
     ) {
       setSuccessfulRender({ fileName: props.downloadFileName, stl: renderState.stl });
@@ -390,7 +424,10 @@ export default function ModelPreview(props: ModelPreviewProps) {
     setEditError('');
     let nextCode: string;
     try {
-      nextCode = applyScadLayFlat(props.scadCode, faceNormal);
+      const laidCode = applyScadLayFlat(props.scadCode, faceNormal);
+      const rotatedMinZ = computeLayFlatRotatedMinZ(parsedModel, faceNormal);
+      nextCode =
+        rotatedMinZ !== null ? applyScadDropToBed(laidCode, rotatedMinZ) : laidCode;
     } catch (caught) {
       setEditError(caught instanceof Error ? caught.message : 'Unable to lay face flat.');
       return;
@@ -693,6 +730,7 @@ export default function ModelPreview(props: ModelPreviewProps) {
               <button
                 key={btn.preset}
                 type="button"
+                aria-pressed={cameraPreset === btn.preset}
                 className={
                   cameraPreset === btn.preset
                     ? 'btn btn-ghost model-preview-camera-btn model-preview-camera-btn-active'
@@ -707,9 +745,12 @@ export default function ModelPreview(props: ModelPreviewProps) {
         ) : null}
 
         {showRenderingOverlay ? (
-          <div className="model-preview-overlay" role="status" aria-live="polite">
+          <div className="model-preview-overlay">
             <span className="model-preview-spinner" aria-hidden="true" />
-            <span>{`Compiling… ${(renderState.elapsedMs / 1000).toFixed(1)}s`}</span>
+            <span>
+              <span role="status" aria-live="polite">Compiling…</span>
+              <span aria-hidden="true">{` ${(renderState.elapsedMs / 1000).toFixed(1)}s`}</span>
+            </span>
             <button
               type="button"
               className="btn btn-ghost model-preview-cancel-btn"

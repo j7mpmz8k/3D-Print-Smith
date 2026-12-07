@@ -12,7 +12,7 @@ import {
   isMeshOrBrepFormat,
 } from '../lib/cadConverter';
 import type { CadConversionResult, CadImportTransform } from '../lib/cadConverter';
-import { downloadStl } from '../lib/stlDownload';
+import { normalizeExportFileName, triggerBlobDownload } from '../lib/stlDownload';
 
 interface CadStagedCardProps {
   projectId: number;
@@ -108,13 +108,15 @@ export default function CadStagedCard(props: CadStagedCardProps) {
     });
   }
 
-  async function handleDownloadStagedStl(): Promise<void> {
+  function handleDownloadStagedStl(): void {
     if (props.stagedResult.kind !== 'asset' || !props.stagedResult.canDownloadStl) {
       return;
     }
     try {
-      const buffer = await props.stagedResult.blob.arrayBuffer();
-      downloadStl(buffer, props.stagedResult.uploadFilename);
+      triggerBlobDownload(
+        props.stagedResult.blob,
+        normalizeExportFileName(props.stagedResult.uploadFilename, 'stl'),
+      );
     } catch (caught) {
       props.onError(formatActionError(caught, 'Unable to download converted STL.'));
     }

@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import type { CadAssetMeta, CadStoredFormat } from '../api/cadAssetsApi';
 import type { ImageMeta } from '../api/imagesApi';
@@ -49,6 +50,8 @@ export default function AssetsPanel(props: AssetsPanelProps) {
   const [activeTab, setActiveTab] = useState<AssetsTab>(requestedTab);
   const [pendingImageFile, setPendingImageFile] = useState<File | null>(null);
   const [pendingCadFile, setPendingCadFile] = useState<File | null>(null);
+  const imagesTabRef = useRef<HTMLButtonElement | null>(null);
+  const cadTabRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     setActiveTab(requestedTab);
@@ -86,26 +89,60 @@ export default function AssetsPanel(props: AssetsPanelProps) {
   const panelId = activeTab === 'images' ? 'assets-panel-images' : 'assets-panel-cad';
   const labelledBy = activeTab === 'images' ? 'assets-tab-images' : 'assets-tab-cad';
 
+  function handleTabListKeyDown(event: ReactKeyboardEvent<HTMLDivElement>): void {
+    let nextTab: AssetsTab | null = null;
+    switch (event.key) {
+      case 'ArrowLeft':
+      case 'ArrowRight':
+        nextTab = activeTab === 'images' ? 'cad' : 'images';
+        break;
+      case 'Home':
+        nextTab = 'images';
+        break;
+      case 'End':
+        nextTab = 'cad';
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    setActiveTab(nextTab);
+    if (nextTab === 'images' && imagesTabRef.current !== null) {
+      imagesTabRef.current.focus();
+    } else if (nextTab === 'cad' && cadTabRef.current !== null) {
+      cadTabRef.current.focus();
+    }
+  }
+
   return (
     <aside className="assets-panel card" aria-label="Project assets">
-      <div className="assets-panel-tabs" role="tablist" aria-label="Asset categories">
+      <div
+        className="assets-panel-tabs"
+        role="tablist"
+        aria-label="Asset categories"
+        onKeyDown={handleTabListKeyDown}
+      >
         <button
+          ref={imagesTabRef}
           id="assets-tab-images"
           type="button"
           role="tab"
+          tabIndex={activeTab === 'images' ? 0 : -1}
           aria-selected={activeTab === 'images'}
-          aria-controls="assets-panel-images"
+          aria-controls={activeTab === 'images' ? 'assets-panel-images' : undefined}
           className={`assets-panel-tab${activeTab === 'images' ? ' assets-panel-tab-active' : ''}`}
           onClick={() => setActiveTab('images')}
         >
           {`Images (${props.images.length})`}
         </button>
         <button
+          ref={cadTabRef}
           id="assets-tab-cad"
           type="button"
           role="tab"
+          tabIndex={activeTab === 'cad' ? 0 : -1}
           aria-selected={activeTab === 'cad'}
-          aria-controls="assets-panel-cad"
+          aria-controls={activeTab === 'cad' ? 'assets-panel-cad' : undefined}
           className={`assets-panel-tab${activeTab === 'cad' ? ' assets-panel-tab-active' : ''}`}
           onClick={() => setActiveTab('cad')}
         >

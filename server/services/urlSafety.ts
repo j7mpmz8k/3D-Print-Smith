@@ -536,6 +536,7 @@ export function createPinnedSafeFetch(dnsLookup: DnsLookupFn): typeof fetch {
         method,
         headers,
         lookup,
+        agent: false,
       };
       if (isHttps && net.isIP(hostWithoutBrackets) === 0) {
         requestOptions.servername = hostWithoutBrackets;
@@ -551,28 +552,64 @@ export function createPinnedSafeFetch(dnsLookup: DnsLookupFn): typeof fetch {
         }
 
         const webHeaders = incomingHeadersToWebHeaders(res.headers);
+        let closed = false;
+        const removeAbortListener = (): void => {
+          if (signal !== null) {
+            signal.removeEventListener('abort', onAbort);
+          }
+        };
         const bodyStream = new ReadableStream<Uint8Array>({
           start(controller) {
             res.on('data', (chunk: Buffer) => {
-              controller.enqueue(new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength));
+              if (closed) {
+                return;
+              }
+              controller.enqueue(Uint8Array.from(chunk));
+              if (controller.desiredSize !== null && controller.desiredSize <= 0) {
+                res.pause();
+              }
             });
             res.on('end', () => {
-              if (signal !== null) {
-                signal.removeEventListener('abort', onAbort);
+              if (closed) {
+                return;
               }
+              closed = true;
+              removeAbortListener();
               controller.close();
             });
             res.on('error', (err) => {
-              if (signal !== null) {
-                signal.removeEventListener('abort', onAbort);
+              if (closed) {
+                return;
               }
+              closed = true;
+              removeAbortListener();
               controller.error(err);
             });
+            res.on('close', () => {
+              if (closed || res.complete) {
+                return;
+              }
+              closed = true;
+              removeAbortListener();
+              const closeErr =
+                signal !== null && signal.aborted
+                  ? createAbortError(signal)
+                  : new Error('Upstream connection closed prematurely');
+              controller.error(closeErr);
+            });
+            res.pause();
+          },
+          pull() {
+            if (!closed) {
+              res.resume();
+            }
           },
           cancel() {
-            if (signal !== null) {
-              signal.removeEventListener('abort', onAbort);
+            if (closed) {
+              return;
             }
+            closed = true;
+            removeAbortListener();
             res.destroy();
           },
         });
