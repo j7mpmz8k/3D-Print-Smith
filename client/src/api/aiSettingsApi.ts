@@ -46,6 +46,8 @@ export interface AiModelOption {
   supportsVision: boolean | null;
 }
 
+export type AiUsageKind = 'llm' | 'mesh';
+
 export interface AiUsageEntry {
   aiRequestId: number;
   model: string;
@@ -62,6 +64,7 @@ export interface AiUsageSummary {
   errorCount: number;
   totalPromptTokens: number;
   totalCompletionTokens: number;
+  averageLatencyMs: number | null;
   recent: AiUsageEntry[];
 }
 
@@ -102,8 +105,11 @@ export const aiSettingsApi = {
     return response.models;
   },
 
-  async getUsage(): Promise<AiUsageSummary> {
-    const response = await requestJson<UsageResponse>('/api/settings/ai/usage', {});
+  async getUsage(kind: AiUsageKind, signal: AbortSignal): Promise<AiUsageSummary> {
+    const response = await requestJson<UsageResponse>(
+      `/api/settings/ai/usage?kind=${encodeURIComponent(kind)}`,
+      { signal },
+    );
     return response.usage;
   },
 };

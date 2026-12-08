@@ -2059,14 +2059,6 @@ async function captureWebGlDataUrl(page: Page): Promise<string> {
   });
 }
 
-async function waitForPrintStats(page: Page): Promise<string> {
-  return await waitForTextMatch(
-    page.locator('.model-preview-stats'),
-    /\d+(?:\.\d+)? cm³ · ~\d+(?:\.\d+)?g PLA · [\d,]+ tris/,
-    STEP_TIMEOUT_MS,
-  );
-}
-
 // Locate solid interior rendered orange mesh pixels (#c86414 / #f97316,
 // excluding thin grid lines and light background) on the WebGL canvas.
 async function findRenderedMeshPoints(
@@ -2145,8 +2137,11 @@ async function runM8ToolsJourney(
     await page.waitForURL(/\/projects\/\d+$/, { timeout: STEP_TIMEOUT_MS });
     await page.getByRole('heading', { name: M8_PROJECT_TITLE }).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
     await waitForDimensions(page, STARTER_DIMENSIONS);
-    const statsText = await waitForPrintStats(page);
-    assert.ok(statsText.includes('12 tris'), `Expected 12 tris for starter cube, got "${statsText}"`);
+    assert.equal(
+      await page.locator('.model-preview-stats').count(),
+      0,
+      'Toolbar mesh stats pill must not render',
+    );
     return extractProjectIdFromUrl(page.url());
   });
 
@@ -2161,8 +2156,6 @@ async function runM8ToolsJourney(
 
     await verifyVersionEntry(page, 2, 'Manual', true);
     await waitForDimensions(page, PARAMETRIC_DIMENSIONS);
-    const statsText = await waitForPrintStats(page);
-    assert.ok(statsText.includes('3.0 cm³'), `Expected 3.0 cm³ for 20×15×10 box, got "${statsText}"`);
 
     // Tag the mounted CodePanel DOM node and watch dimensions for "(previous version)" while switching versions.
     await page.evaluate(() => {
@@ -2276,8 +2269,6 @@ async function runM8ToolsJourney(
 
     await verifyVersionEntry(page, 6, 'Manual', true);
     await waitForDimensions(page, TWO_OBJECT_DIMENSIONS);
-    const twoObjStats = await waitForPrintStats(page);
-    assert.ok(twoObjStats.includes('24 tris'), `Expected 24 tris for 2 cubes, got "${twoObjStats}"`);
 
     const toolbar = page.locator('.edit3d-toolbar');
     await toolbar.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
@@ -2330,8 +2321,6 @@ async function runM8ToolsJourney(
 
     await verifyVersionEntry(page, 7, 'CAD Import', true);
     await waitForDimensions(page, STARTER_DIMENSIONS);
-    const remainingStats = await waitForPrintStats(page);
-    assert.ok(remainingStats.includes('12 tris'), `Expected 12 tris after deleting 1 cube, got "${remainingStats}"`);
   });
 
   await tracker.run('M8: Multi-color 3D Laser Pointer (Red + Green) + AI snapshot & desktop screenshot', async () => {
@@ -2593,7 +2582,6 @@ async function runMobileCustomizeAudit(
     await page.setViewportSize(NARROW_VIEWPORT);
     await page.goto(`${baseUrl}/projects/${m8ProjectId}`, { waitUntil: 'domcontentloaded' });
     await waitForDimensions(page, LASER_AI_DIMENSIONS);
-    await waitForPrintStats(page);
 
     const actions = page.locator('.model-preview-actions');
     await actions.getByRole('button', { name: 'Laser' }).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
@@ -3348,7 +3336,7 @@ async function runM12Journey(
       await selfHostedPreset.click();
       assert.equal(await providerSelect.inputValue(), 'self_hosted');
       assert.equal(await baseUrlInput.inputValue(), M12_SELF_HOSTED_PRESET_URL);
-      await waitForVisibleText(presetNote, 'ssh -L 8085:127.0.0.1:8085', STEP_TIMEOUT_MS);
+      await waitForVisibleText(presetNote, 'Connect to a local Hunyuan3D server', STEP_TIMEOUT_MS);
 
       await baseUrlInput.fill(meshServer.baseUrl());
       await apiKeyInput.fill('');
@@ -3393,7 +3381,7 @@ async function runM12Journey(
       const organicTab = page.locator('#prompt-tab-organic');
       const organicPanel = page.locator('#prompt-panel-organic');
       const organicPrompt = page.locator('#organic-mesh-prompt');
-      const organicRefSelect = page.locator('#organic-mesh-reference-image');
+      const organicRefSelect = organicPanel.getByLabel(`Attachment role for ${M12_REFERENCE_FILENAME} (Organic 3D)`);
       const generateMeshButton = organicPanel.getByRole('button', { name: 'Generate 3D Mesh' });
 
       await organicTab.click();
@@ -3444,9 +3432,11 @@ async function runM12Journey(
       await captureWebGlDataUrl(page);
       await saveScreenshot(page, 'm12-02-organic-self-hosted-studio.png');
 
-      // Self-Hosted Image-to-3D using the uploaded project image
-      await organicRefSelect.selectOption({ label: M12_REFERENCE_FILENAME });
+      // Self-Hosted Image-to-3D using the uploaded project image attachment card
       assert.equal(await organicPrompt.inputValue(), '', 'Organic prompt must clear after generation');
+      await organicPanel.getByRole('button', { name: 'Image-to-3D', exact: true }).click();
+      await waitForImageLoaded(organicPanel.locator('img.prompt-attachment-thumb').first(), 'Organic 3D attachment thumbnail');
+      await organicRefSelect.selectOption('reference');
       await waitForEnabledState(generateMeshButton, true, STEP_TIMEOUT_MS);
       await generateMeshButton.click();
 

@@ -322,9 +322,22 @@ export class AiController {
         projectId,
         input.referenceImageIds,
       );
+      const mergedGeometryImageIds: number[] = [];
+      for (const imageId of input.geometryImageIds) {
+        mergedGeometryImageIds.push(imageId);
+      }
+      for (const activeImage of project.latestVersion.images) {
+        if (
+          activeImage.role === 'geometry'
+          && !mergedGeometryImageIds.includes(activeImage.imageId)
+          && mergedGeometryImageIds.length < MAX_GEOMETRY_IMAGE_IDS
+        ) {
+          mergedGeometryImageIds.push(activeImage.imageId);
+        }
+      }
       const loadedGeometries = await this.imageModel.getForProjectByIds(
         projectId,
-        input.geometryImageIds,
+        mergedGeometryImageIds,
       );
       const mergedCadAssetIds: number[] = [];
       for (const cadAssetId of input.cadAssetIds) {

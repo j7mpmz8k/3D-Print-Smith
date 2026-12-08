@@ -5,7 +5,7 @@ import type { AiFixRequest } from '../hooks/useViewportBridge';
 import type { ParsedModel } from '../lib/laserUtils';
 import { exportModelFile, type ExportFormat } from '../lib/meshExporter';
 import type { PrintabilityAnalysis } from '../lib/printabilityCheck';
-import { computeStlPrintStats } from '../lib/stlPrintStats';
+import { extractCadAssetReferences } from '../lib/scadCadRefs';
 import ErrorBanner from './ErrorBanner';
 
 const BUILD_PLATE_MM = 220;
@@ -43,18 +43,21 @@ function formatMm(value: number): string {
   return value.toFixed(1);
 }
 
-function formatCompactStat(value: number): string {
-  if (value > 0 && value < 1) {
-    return value.toFixed(2);
-  }
-  return value.toFixed(1);
-}
-
 function controlClassName(active: boolean): string {
   if (active) {
     return 'btn btn-ghost model-preview-control model-preview-control-active';
   }
   return 'btn btn-ghost model-preview-control';
+}
+
+function hasImportedMeshAsset(scadCode: string): boolean {
+  const cadRefs = extractCadAssetReferences(scadCode);
+  for (const ref of cadRefs) {
+    if (ref.filename.endsWith('.stl') || ref.filename.endsWith('.off')) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export default function ModelPreviewToolbar(props: ModelPreviewToolbarProps) {
@@ -79,12 +82,10 @@ export default function ModelPreviewToolbar(props: ModelPreviewToolbarProps) {
   const parsedModel = props.parsedModel;
   const printability = props.printability;
 
-  const printStats = useMemo(() => {
-    if (parsedModel === null) {
-      return null;
-    }
-    return computeStlPrintStats(parsedModel.geometry);
-  }, [parsedModel]);
+  const importsMeshAsset = useMemo(
+    () => hasImportedMeshAsset(props.scadCode),
+    [props.scadCode],
+  );
 
   async function handleExport(format: ExportFormat): Promise<void> {
     if (
@@ -150,6 +151,16 @@ export default function ModelPreviewToolbar(props: ModelPreviewToolbarProps) {
   const showMeshHealth = printability !== null && printability.totalTriangleCount > 0;
   const canFixPrintability =
     props.isOwner && props.exportReady && props.onFixWithAi !== null;
+  let openEdgesTooltip = '';
+  if (printability !== null && !printability.isWatertight) {
+    if (importsMeshAsset) {
+      openEdgesTooltip =
+        'Non-manifold edge(s) may live inside the imported .stl/.off mesh file. OpenSCAD code cannot repair triangles inside an imported mesh; most slicers auto-repair minor pinch edges on import.';
+    } else {
+      openEdgesTooltip =
+        'Non-manifold or open edges detected in the rendered OpenSCAD geometry.';
+    }
+  }
 
   return (
     <>
@@ -165,11 +176,6 @@ export default function ModelPreviewToolbar(props: ModelPreviewToolbarProps) {
               <span className="muted">No model rendered</span>
             )}
           </div>
-          {printStats !== null && printStats.triangleCount > 0 ? (
-            <div className="model-preview-stats">
-              {`${formatCompactStat(printStats.volumeCm3)} cm³ · ~${formatCompactStat(printStats.estimatedWeightGrams)}g PLA · ${printStats.triangleCount.toLocaleString()} tris`}
-            </div>
-          ) : null}
           {showMeshHealth && printability !== null ? (
             <span className="model-preview-badge-group">
               <span
@@ -179,12 +185,13 @@ export default function ModelPreviewToolbar(props: ModelPreviewToolbarProps) {
                     : 'model-preview-mesh-badge model-preview-mesh-badge-warn'
                 }
                 role="status"
+                title={openEdgesTooltip.length > 0 ? openEdgesTooltip : undefined}
               >
                 {printability.isWatertight
                   ? 'Watertight'
                   : `Open edges (${printability.openEdgeCount})`}
               </span>
-              {canFixPrintability && printability.openEdgeCount > 0 ? (
+              {canFixPrintability && printability.openEdgeCount > 0 && !importsMeshAsset ? (
                 <button
                   type="button"
                   className="btn model-preview-warn-fix-btn"

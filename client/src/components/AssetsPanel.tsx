@@ -16,7 +16,9 @@ interface AssetsPanelProps {
   projectId: number;
   isOwner: boolean;
   editingEnabled: boolean;
+  aiGenerating: boolean;
   hasUnsavedCode: boolean;
+  scadCode: string;
   currentVersion: VersionDetail;
   onSaveVersion: (
     scadCode: string,
@@ -31,6 +33,7 @@ interface AssetsPanelProps {
     filename: string,
     derivedFromImageId: number | null,
   ) => Promise<ImageMeta>;
+  onDeleteImage: (imageId: number) => Promise<void>;
   cadAssets: CadAssetMeta[];
   cadLoading: boolean;
   cadError: string;
@@ -40,6 +43,7 @@ interface AssetsPanelProps {
     storedFormat: CadStoredFormat,
     sourceFormat: string,
   ) => Promise<CadAssetMeta>;
+  onDeleteCadAsset: (cadAssetId: number) => Promise<void>;
   droppedFile: File | null;
   onDroppedFileConsumed: () => void;
 }
@@ -164,9 +168,11 @@ export default function AssetsPanel(props: AssetsPanelProps) {
             error={props.imagesError}
             isOwner={props.isOwner}
             editingEnabled={props.editingEnabled}
+            aiGenerating={props.aiGenerating}
             hasUnsavedCode={props.hasUnsavedCode}
             currentVersion={props.currentVersion}
             onUploadImage={props.onUploadImage}
+            onDeleteImage={props.onDeleteImage}
             onUploadCadAsset={props.onUploadCadAsset}
             droppedImageFile={pendingImageFile}
             onDroppedImageConsumed={consumePendingImage}
@@ -176,14 +182,17 @@ export default function AssetsPanel(props: AssetsPanelProps) {
           <CadPanel
             projectId={props.projectId}
             cadAssets={props.cadAssets}
+            scadCode={props.scadCode}
             loading={props.cadLoading}
             error={props.cadError}
             isOwner={props.isOwner}
             editingEnabled={props.editingEnabled}
+            aiGenerating={props.aiGenerating}
             hasUnsavedCode={props.hasUnsavedCode}
             droppedCadFile={pendingCadFile}
             onDroppedCadConsumed={consumePendingCad}
             onUploadCadAsset={props.onUploadCadAsset}
+            onDeleteCadAsset={props.onDeleteCadAsset}
             onSaveVersion={props.onSaveVersion}
           />
         )}

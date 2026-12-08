@@ -3,6 +3,7 @@ import { cadAssetsApi } from '../api/cadAssetsApi';
 import type { CadAssetMeta, CadStoredFormat } from '../api/cadAssetsApi';
 import { getApiErrorMessage } from '../api/httpClient';
 import { useAuth } from '../contexts/AuthContext';
+import { renderStlThumbnailPng } from '../lib/cadThumbnail';
 
 interface UseCadAssetsValue {
   cadAssets: CadAssetMeta[];
@@ -14,6 +15,7 @@ interface UseCadAssetsValue {
     storedFormat: CadStoredFormat,
     sourceFormat: string,
   ) => Promise<CadAssetMeta>;
+  deleteCadAsset: (cadAssetId: number) => Promise<void>;
   refresh: () => Promise<void>;
 }
 
@@ -95,7 +97,46 @@ export function useCadAssets(projectId: number | null): UseCadAssetsValue {
       }
       setCadAssets((current) => [created, ...current]);
       setError('');
+
+      if (created.storedFormat === 'stl') {
+        void (async () => {
+          try {
+            const pngBlob = await renderStlThumbnailPng(file);
+            if (pngBlob === null) {
+              return;
+            }
+            await cadAssetsApi.uploadThumbnail(created.cadAssetId, pngBlob);
+            if (projectIdRef.current !== targetProjectId) {
+              return;
+            }
+            setCadAssets((current) =>
+              current.map((item) =>
+                item.cadAssetId === created.cadAssetId ? { ...item, hasThumbnail: true } : item,
+              ),
+            );
+          } catch {
+            // Standalone thumbnail generation is best-effort; never fail CAD upload.
+          }
+        })();
+      }
+
       return created;
+    },
+    [projectId],
+  );
+
+  const deleteCadAsset = useCallback(
+    async (cadAssetId: number): Promise<void> => {
+      if (projectId === null) {
+        throw new Error('CAD assets can only be deleted inside a project');
+      }
+      const targetProjectId = projectId;
+      await cadAssetsApi.deleteCadAsset(cadAssetId);
+      if (projectIdRef.current !== targetProjectId) {
+        return;
+      }
+      setCadAssets((current) => current.filter((item) => item.cadAssetId !== cadAssetId));
+      setError('');
     },
     [projectId],
   );
@@ -130,6 +171,7 @@ export function useCadAssets(projectId: number | null): UseCadAssetsValue {
     loading,
     error,
     uploadCadAsset,
+    deleteCadAsset,
     refresh,
   };
 }

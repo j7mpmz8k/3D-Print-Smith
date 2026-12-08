@@ -15,6 +15,7 @@
   align-items: center;
   gap: 0.35rem;
   flex-wrap: wrap;
+  min-width: 0;
 }
 
 .laser-swatch-btn {
@@ -41,6 +42,7 @@
   display: flex;
   align-items: center;
   gap: 0.35rem;
+  flex-wrap: wrap;
 }
 
 .laser-action-btn {
@@ -49,6 +51,8 @@
 }
 
 .laser-controls-hint {
+  flex-basis: 100%;
+  min-width: 0;
   font-size: 0.76rem;
   line-height: 1.35;
 }

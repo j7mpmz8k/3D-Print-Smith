@@ -161,9 +161,15 @@
   background: #ffffff;
 }
 
-.image-editor-crop-apply {
-  padding: 0.45rem 0.6rem;
-  font-size: 0.88rem;
+.image-editor-crop-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.45rem;
+}
+
+.image-editor-crop-actions .btn {
+  padding: 0.45rem 0.5rem;
+  font-size: 0.85rem;
 }
 
 .image-editor-slider-head {

@@ -131,13 +131,68 @@
   font-weight: 700;
 }
 
+.version-prompt-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  padding: 0 0.75rem 0.6rem;
+}
+
 .version-prompt {
+  margin: 0;
   font-size: 0.85rem;
+  line-height: 1.4;
   color: var(--text);
   overflow: hidden;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
+  user-select: text;
+  cursor: text;
+}
+
+.version-prompt-expanded {
+  display: block;
+  overflow: visible;
+  -webkit-line-clamp: unset;
+  white-space: pre-wrap;
+}
+
+.version-prompt-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.version-prompt-toggle {
+  padding: 0;
+  background: none;
+  border: none;
+  color: var(--accent);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.version-prompt-toggle:hover {
+  color: var(--accent-hover);
+  text-decoration: underline;
+}
+
+.version-prompt-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+
+.version-prompt-copy {
+  color: var(--text-muted);
+}
+
+.version-prompt-copy:hover {
+  color: var(--text);
 }
 
 .version-time {

@@ -5,15 +5,18 @@ import {
   TooManyRequestsError,
   UpstreamError,
 } from '../errors';
+import { AiRequestModel } from '../models/aiRequestModel';
 import { CadAssetModel } from '../models/cadAssetModel';
 import { ImageModel } from '../models/imageModel';
 import {
   MeshAiSettingsModel,
+  type MeshAiProvider,
   type UpsertMeshAiSettingsInput,
 } from '../models/meshAiSettingsModel';
 import { ProjectModel } from '../models/projectModel';
 import { containsForbiddenDescriptionCharacter } from '../models/textValidation';
 import { VersionModel, type VersionDetail } from '../models/versionModel';
+import { redactSecret } from '../services/aiSecretRedaction';
 import { validateCadBuffer } from '../services/cadValidation';
 import { MeshAiService, type MeshReferenceImage } from '../services/meshAiService';
 import { parsePositiveIntId, requireSessionUserId } from './requestHelpers';
@@ -97,13 +100,38 @@ function parseGenerateInput(req: Request): MeshGenerateInput {
   };
 }
 
-function buildMeshFilename(prompt: string, extension: 'stl' | 'glb'): string {
-  const rawSlug = prompt
+function stripFileExtension(filename: string): string {
+  const trimmed = filename.trim();
+  const lastDot = trimmed.lastIndexOf('.');
+  if (lastDot > 0) {
+    return trimmed.slice(0, lastDot);
+  }
+  return trimmed;
+}
+
+function slugifyMeshName(raw: string, maxLength: number): string {
+  return raw
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
-    .slice(0, MAX_SLUG_LENGTH)
+    .slice(0, maxLength)
     .replace(/-+$/, '');
+}
+
+function buildMeshFilename(
+  prompt: string,
+  referenceImageFilename: string | null,
+  extension: 'stl' | 'glb',
+): string {
+  if (prompt.length === 0 && referenceImageFilename !== null) {
+    const stem = stripFileExtension(referenceImageFilename);
+    const imageSlug = slugifyMeshName(stem, MAX_SLUG_LENGTH - 3);
+    if (imageSlug.length > 0) {
+      return `${imageSlug}-3d.${extension}`;
+    }
+    return `organic-mesh.${extension}`;
+  }
+  const rawSlug = slugifyMeshName(prompt, MAX_SLUG_LENGTH);
   const baseName = rawSlug.length > 0 ? rawSlug : 'organic-mesh';
   return `${baseName}.${extension}`;
 }
@@ -117,12 +145,30 @@ function buildSelfHostedScadCode(cadAssetId: number): string {
   );
 }
 
+function formatMeshUsageModel(provider: MeshAiProvider, hasReferenceImage: boolean): string {
+  let providerLabel: string;
+  switch (provider) {
+    case 'self_hosted':
+      providerLabel = 'Self-Hosted Hunyuan3D';
+      break;
+    case 'meshy':
+      providerLabel = 'Meshy';
+      break;
+    case 'tripo':
+      providerLabel = 'Tripo3D';
+      break;
+  }
+  const inputModeLabel = hasReferenceImage ? 'Image-to-3D' : 'Text-to-3D';
+  return `${providerLabel} (${inputModeLabel})`;
+}
+
 export class MeshAiController {
   private projectModel: ProjectModel;
   private versionModel: VersionModel;
   private imageModel: ImageModel;
   private cadAssetModel: CadAssetModel;
   private meshAiSettingsModel: MeshAiSettingsModel;
+  private aiRequestModel: AiRequestModel;
   private meshAiService: MeshAiService;
   private inFlightByUser: Map<number, number>;
 
@@ -132,6 +178,7 @@ export class MeshAiController {
     imageModel: ImageModel,
     cadAssetModel: CadAssetModel,
     meshAiSettingsModel: MeshAiSettingsModel,
+    aiRequestModel: AiRequestModel,
     meshAiService: MeshAiService,
   ) {
     this.projectModel = projectModel;
@@ -139,8 +186,33 @@ export class MeshAiController {
     this.imageModel = imageModel;
     this.cadAssetModel = cadAssetModel;
     this.meshAiSettingsModel = meshAiSettingsModel;
+    this.aiRequestModel = aiRequestModel;
     this.meshAiService = meshAiService;
     this.inFlightByUser = new Map<number, number>();
+  }
+
+  private async logMeshAttempt(
+    userId: number,
+    projectId: number,
+    versionId: number | null,
+    model: string,
+    status: 'success' | 'error',
+    errorMessage: string | null,
+    durationMs: number,
+  ): Promise<void> {
+    try {
+      await this.aiRequestModel.logMesh({
+        userId,
+        projectId,
+        versionId,
+        model,
+        status,
+        errorMessage,
+        durationMs,
+      });
+    } catch {
+      // Never let usage logging failures break generation responses or mask errors.
+    }
   }
 
   getSettings = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
@@ -225,6 +297,7 @@ export class MeshAiController {
       }
 
       let referenceImage: MeshReferenceImage | null = null;
+      let referenceImageFilename: string | null = null;
       if (input.referenceImageId !== null) {
         const loaded = await this.imageModel.getForProjectByIds(projectId, [
           input.referenceImageId,
@@ -238,6 +311,7 @@ export class MeshAiController {
           data: image.data,
           dataUrl: `data:${image.mimeType};base64,${image.data.toString('base64')}`,
         };
+        referenceImageFilename = image.originalFilename;
       }
 
       const baseVersionId = project.latestVersion.versionId;
@@ -261,6 +335,8 @@ export class MeshAiController {
         }
       };
       res.on('close', onClose);
+      const startMs = Date.now();
+      const usageModel = formatMeshUsageModel(settings.provider, referenceImage !== null);
       try {
         if (settings.provider === 'self_hosted') {
           const stlBuffer = await this.meshAiService.generateSelfHostedStl({
@@ -288,7 +364,7 @@ export class MeshAiController {
 
           const cadAsset = await this.cadAssetModel.create({
             projectId,
-            originalFilename: buildMeshFilename(input.prompt, 'stl'),
+            originalFilename: buildMeshFilename(input.prompt, referenceImageFilename, 'stl'),
             sourceFormat: 'stl',
             storedFormat: validated.storedFormat,
             mimeType: validated.mimeType,
@@ -324,6 +400,16 @@ export class MeshAiController {
             throw err;
           }
 
+          await this.logMeshAttempt(
+            userId,
+            projectId,
+            version.versionId,
+            usageModel,
+            'success',
+            null,
+            Date.now() - startMs,
+          );
+
           res.status(201).json({
             kind: 'version',
             version,
@@ -344,13 +430,37 @@ export class MeshAiController {
           throw new UpstreamError('Mesh AI request was cancelled');
         }
 
+        await this.logMeshAttempt(
+          userId,
+          projectId,
+          null,
+          usageModel,
+          'success',
+          null,
+          Date.now() - startMs,
+        );
+
         res.status(200).json({
           kind: 'glb',
-          filename: buildMeshFilename(input.prompt, 'glb'),
+          filename: buildMeshFilename(input.prompt, referenceImageFilename, 'glb'),
           glbBase64: remoteResult.glbBuffer.toString('base64'),
           promptLabel,
           provider: remoteResult.provider,
         });
+      } catch (err) {
+        const rawErrorMessage =
+          err instanceof Error ? err.message : 'Organic 3D mesh generation failed';
+        const redactedErrorMessage = redactSecret(rawErrorMessage, settings.apiKey);
+        await this.logMeshAttempt(
+          userId,
+          projectId,
+          null,
+          usageModel,
+          'error',
+          redactedErrorMessage,
+          Date.now() - startMs,
+        );
+        throw err;
       } finally {
         res.off('close', onClose);
         const remaining = this.inFlightByUser.get(userId);

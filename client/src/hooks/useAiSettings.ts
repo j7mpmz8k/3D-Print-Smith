@@ -5,9 +5,15 @@ import type {
   AiSettingsSaveInput,
   AiSettingsSummary,
   AiTestResult,
+  AiUsageKind,
   AiUsageSummary,
 } from '../api/aiSettingsApi';
-import { getApiErrorMessage } from '../api/httpClient';
+import { getApiErrorMessage, isAbortError } from '../api/httpClient';
+
+interface UsageCache {
+  llm: AiUsageSummary | null;
+  mesh: AiUsageSummary | null;
+}
 
 interface UseAiSettingsValue {
   settings: AiSettingsSummary | null;
@@ -17,6 +23,8 @@ interface UseAiSettingsValue {
   deleteKey: () => Promise<AiSettingsSummary | null>;
   testConnection: () => Promise<AiTestResult>;
   listModels: () => Promise<AiModelOption[]>;
+  usageKind: AiUsageKind;
+  selectUsageKind: (kind: AiUsageKind) => void;
   usage: AiUsageSummary | null;
   usageLoading: boolean;
   usageError: string;
@@ -27,30 +35,47 @@ export function useAiSettings(): UseAiSettingsValue {
   const [settings, setSettings] = useState<AiSettingsSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [usage, setUsage] = useState<AiUsageSummary | null>(null);
+  const [usageKind, setUsageKind] = useState<AiUsageKind>('llm');
+  const [usageByKind, setUsageByKind] = useState<UsageCache>({ llm: null, mesh: null });
   const [usageLoading, setUsageLoading] = useState(true);
   const [usageError, setUsageError] = useState('');
 
   const mountedRef = useRef(true);
+  const usageKindRef = useRef<AiUsageKind>('llm');
   const usageRequestIdRef = useRef(0);
+  const usageAbortRef = useRef<AbortController | null>(null);
 
-  const loadUsage = useCallback(async (): Promise<void> => {
+  const loadUsage = useCallback(async (targetKind: AiUsageKind): Promise<void> => {
+    if (usageAbortRef.current !== null) {
+      usageAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    usageAbortRef.current = controller;
     usageRequestIdRef.current += 1;
     const requestId = usageRequestIdRef.current;
     setUsageLoading(true);
+    setUsageError('');
     try {
-      const loaded = await aiSettingsApi.getUsage();
+      const loaded = await aiSettingsApi.getUsage(targetKind, controller.signal);
       if (!mountedRef.current || usageRequestIdRef.current !== requestId) {
         return;
       }
-      setUsage(loaded);
+      setUsageByKind((current) => {
+        if (targetKind === 'llm') {
+          return { llm: loaded, mesh: current.mesh };
+        }
+        return { llm: current.llm, mesh: loaded };
+      });
       setUsageError('');
     } catch (caught) {
-      if (!mountedRef.current || usageRequestIdRef.current !== requestId) {
+      if (isAbortError(caught) || !mountedRef.current || usageRequestIdRef.current !== requestId) {
         return;
       }
       setUsageError(getApiErrorMessage(caught));
     } finally {
+      if (usageAbortRef.current === controller) {
+        usageAbortRef.current = null;
+      }
       if (mountedRef.current && usageRequestIdRef.current === requestId) {
         setUsageLoading(false);
       }
@@ -79,12 +104,32 @@ export function useAiSettings(): UseAiSettingsValue {
         }
       });
 
-    void loadUsage();
+    void loadUsage(usageKindRef.current);
 
     return () => {
       cancelled = true;
       mountedRef.current = false;
+      if (usageAbortRef.current !== null) {
+        usageAbortRef.current.abort();
+        usageAbortRef.current = null;
+      }
     };
+  }, [loadUsage]);
+
+  const selectUsageKind = useCallback(
+    (nextKind: AiUsageKind): void => {
+      if (nextKind === usageKindRef.current) {
+        return;
+      }
+      usageKindRef.current = nextKind;
+      setUsageKind(nextKind);
+      void loadUsage(nextKind);
+    },
+    [loadUsage],
+  );
+
+  const refreshUsage = useCallback(async (): Promise<void> => {
+    await loadUsage(usageKindRef.current);
   }, [loadUsage]);
 
   const saveSettings = useCallback(async (input: AiSettingsSaveInput): Promise<AiSettingsSummary> => {
@@ -107,6 +152,8 @@ export function useAiSettings(): UseAiSettingsValue {
     return aiSettingsApi.listModels();
   }, []);
 
+  const usage = usageKind === 'llm' ? usageByKind.llm : usageByKind.mesh;
+
   return {
     settings,
     loading,
@@ -115,9 +162,11 @@ export function useAiSettings(): UseAiSettingsValue {
     deleteKey,
     testConnection,
     listModels,
+    usageKind,
+    selectUsageKind,
     usage,
     usageLoading,
     usageError,
-    refreshUsage: loadUsage,
+    refreshUsage,
   };
 }

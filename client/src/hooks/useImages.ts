@@ -9,6 +9,7 @@ interface UseImagesValue {
   loading: boolean;
   error: string;
   uploadImage: (file: Blob, filename: string, derivedFromImageId: number | null) => Promise<ImageMeta>;
+  deleteImage: (imageId: number) => Promise<void>;
   refresh: () => Promise<void>;
 }
 
@@ -95,6 +96,35 @@ export function useImages(projectId: number | null): UseImagesValue {
     [projectId],
   );
 
+  const deleteImage = useCallback(
+    async (imageId: number): Promise<void> => {
+      if (projectId === null) {
+        throw new Error('Images can only be deleted inside a project');
+      }
+      const targetProjectId = projectId;
+      await imagesApi.deleteImage(imageId);
+      if (projectIdRef.current !== targetProjectId) {
+        return;
+      }
+      setImages((current) => {
+        const next: ImageMeta[] = [];
+        for (const image of current) {
+          if (image.imageId === imageId) {
+            continue;
+          }
+          if (image.derivedFromImageId === imageId) {
+            next.push({ ...image, derivedFromImageId: null });
+          } else {
+            next.push(image);
+          }
+        }
+        return next;
+      });
+      setError('');
+    },
+    [projectId],
+  );
+
   const refresh = useCallback(async (): Promise<void> => {
     const activeProjectId = projectIdRef.current;
     if (activeProjectId === null) {
@@ -125,6 +155,7 @@ export function useImages(projectId: number | null): UseImagesValue {
     loading,
     error,
     uploadImage,
+    deleteImage,
     refresh,
   };
 }

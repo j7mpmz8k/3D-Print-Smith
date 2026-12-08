@@ -24,6 +24,7 @@ interface ImagePanelProps {
     filename: string,
     derivedFromImageId: number | null,
   ) => Promise<ImageMeta>;
+  onDeleteImage: (imageId: number) => Promise<void>;
   onUploadCadAsset: (
     file: Blob,
     filename: string,
@@ -37,6 +38,7 @@ interface ImagePanelProps {
   // and lithophane saves create versions, so they must not run against a
   // historical preview.
   editingEnabled: boolean;
+  aiGenerating: boolean;
   // True when the CodePanel holds unsaved edits that a new version would
   // silently wipe; destructive image actions confirm first.
   hasUnsavedCode: boolean;
@@ -139,6 +141,7 @@ export default function ImagePanel(props: ImagePanelProps) {
   projectIdRef.current = props.projectId;
   const [uploading, setUploading] = useState(false);
   const [applyingImageId, setApplyingImageId] = useState<number | null>(null);
+  const [deletingImageId, setDeletingImageId] = useState<number | null>(null);
   const [actionError, setActionError] = useState('');
   const [editingImage, setEditingImage] = useState<ImageMeta | null>(null);
   const [lithophaneImage, setLithophaneImage] = useState<ImageMeta | null>(null);
@@ -146,6 +149,7 @@ export default function ImagePanel(props: ImagePanelProps) {
   useEffect(() => {
     setUploading(false);
     setApplyingImageId(null);
+    setDeletingImageId(null);
     setActionError('');
     setEditingImage(null);
     setLithophaneImage(null);
@@ -164,7 +168,7 @@ export default function ImagePanel(props: ImagePanelProps) {
   }
 
   async function uploadImageFile(file: File): Promise<void> {
-    if (uploading) {
+    if (uploading || deletingImageId !== null) {
       return;
     }
 
@@ -206,7 +210,7 @@ export default function ImagePanel(props: ImagePanelProps) {
 
   function handleUploadClick(): void {
     const input = fileInputRef.current;
-    if (input !== null && !uploading) {
+    if (input !== null && !uploading && deletingImageId === null) {
       input.click();
     }
   }
@@ -230,7 +234,7 @@ export default function ImagePanel(props: ImagePanelProps) {
   }
 
   function handleLithophaneClick(image: ImageMeta): void {
-    if (applyingImageId !== null) {
+    if (applyingImageId !== null || deletingImageId !== null) {
       return;
     }
     if (props.hasUnsavedCode && !confirmDiscardsUnsavedEdits('Generating a lithophane')) {
@@ -240,7 +244,7 @@ export default function ImagePanel(props: ImagePanelProps) {
   }
 
   async function handleUseInModel(image: ImageMeta, ancestorId: number): Promise<void> {
-    if (applyingImageId !== null) {
+    if (applyingImageId !== null || deletingImageId !== null) {
       return;
     }
     if (props.hasUnsavedCode && !confirmDiscardsUnsavedEdits('Updating the model image')) {
@@ -282,6 +286,38 @@ export default function ImagePanel(props: ImagePanelProps) {
     }
   }
 
+  async function handleDeleteImage(image: ImageMeta): Promise<void> {
+    if (
+      deletingImageId !== null
+      || applyingImageId !== null
+      || uploading
+      || props.aiGenerating
+    ) {
+      return;
+    }
+    const confirmed = window.confirm(
+      `Delete "${image.originalFilename}"? This cannot be undone.`,
+    );
+    if (!confirmed) {
+      return;
+    }
+    const targetProjectId = props.projectId;
+    setActionError('');
+    setDeletingImageId(image.imageId);
+    try {
+      await props.onDeleteImage(image.imageId);
+    } catch (caught) {
+      if (projectIdRef.current !== targetProjectId) {
+        return;
+      }
+      setActionError(getApiErrorMessage(caught));
+    } finally {
+      if (projectIdRef.current === targetProjectId) {
+        setDeletingImageId(null);
+      }
+    }
+  }
+
   const combinedError = actionError.length > 0 ? actionError : props.error;
 
   return (
@@ -301,7 +337,7 @@ export default function ImagePanel(props: ImagePanelProps) {
               type="button"
               className="btn btn-primary image-panel-upload-btn"
               onClick={handleUploadClick}
-              disabled={uploading}
+              disabled={uploading || deletingImageId !== null}
             >
               {uploading ? 'Uploading…' : 'Upload'}
             </button>
@@ -331,6 +367,9 @@ export default function ImagePanel(props: ImagePanelProps) {
               : null;
             const isDerived = image.derivedFromImageId !== null;
             const isApplying = applyingImageId === image.imageId;
+            const isDeleting = deletingImageId === image.imageId;
+            const cardBusy = applyingImageId !== null || deletingImageId !== null;
+            const deleteDisabled = cardBusy || uploading || props.aiGenerating;
 
             return (
               <li key={image.imageId} className="image-item">
@@ -360,7 +399,7 @@ export default function ImagePanel(props: ImagePanelProps) {
                       type="button"
                       className="btn btn-ghost image-action-btn"
                       onClick={() => setEditingImage(image)}
-                      disabled={applyingImageId !== null}
+                      disabled={cardBusy}
                     >
                       Edit
                     </button>
@@ -368,7 +407,7 @@ export default function ImagePanel(props: ImagePanelProps) {
                       type="button"
                       className="btn btn-ghost image-action-btn"
                       onClick={() => handleLithophaneClick(image)}
-                      disabled={!props.editingEnabled || applyingImageId !== null}
+                      disabled={!props.editingEnabled || cardBusy}
                       title={
                         props.editingEnabled
                           ? undefined
@@ -377,12 +416,25 @@ export default function ImagePanel(props: ImagePanelProps) {
                     >
                       Lithophane
                     </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost image-action-btn image-delete-btn"
+                      onClick={() => handleDeleteImage(image)}
+                      disabled={deleteDisabled}
+                      title={
+                        props.aiGenerating
+                          ? 'Wait for the current AI generation to finish'
+                          : undefined
+                      }
+                    >
+                      {isDeleting ? 'Deleting…' : 'Delete'}
+                    </button>
                     {ancestorId !== null && (
                       <button
                         type="button"
                         className="btn btn-primary image-action-btn image-use-btn"
                         onClick={() => handleUseInModel(image, ancestorId)}
-                        disabled={!props.editingEnabled || applyingImageId !== null}
+                        disabled={!props.editingEnabled || cardBusy}
                         title={
                           props.editingEnabled
                             ? undefined

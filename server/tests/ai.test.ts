@@ -745,4 +745,74 @@ describe('AI generation API', () => {
     assertErrorJson(response, 502);
     assert.match(response.body.error as string, /cut off before finishing/i);
   });
+
+  it('auto-merges latest version geometry images when omitted and includes the hull guardrail', async () => {
+    const recorded: RecordedAiRequest[] = [];
+    const heightmapBytes = buildPng(40, 24);
+    const referenceBytes = buildPng(16, 16);
+    let replyText = '';
+    const stubbedApp = createTestAppWithAi(
+      pool,
+      stubChatReply(() => replyText, recorded),
+      TEST_AI_TIMEOUT_MS,
+    );
+
+    const alice = await signUp(stubbedApp, 'alice');
+    await configureAi(alice, BASE_URL, MODEL, API_KEY);
+    const project = await createProject(alice, 'Lithophane Fix');
+    const heightmapId = await uploadPngImage(
+      alice,
+      project.projectId,
+      'heightmap.png',
+      heightmapBytes,
+    );
+    const refOnlyId = await uploadPngImage(
+      alice,
+      project.projectId,
+      'ref-only.png',
+      referenceBytes,
+    );
+
+    // Save a latest version that uses heightmapId as a geometry image and
+    // refOnlyId strictly as a reference image.
+    const lithophaneCode =
+      'union() {\n  cube([60, 40, 1]);\n  translate([0, 0, 1]) surface(file = "img_' +
+      heightmapId +
+      '.png", invert = true);\n}';
+    const seedVersionRes = await alice
+      .post(`/api/projects/${project.projectId}/versions`)
+      .send({
+        scadCode: lithophaneCode,
+        source: 'lithophane',
+        prompt: 'Initial lithophane',
+        referenceImageIds: [refOnlyId],
+      });
+    assert.equal(seedVersionRes.status, 201);
+
+    replyText = '```openscad\n' + lithophaneCode + '\n```';
+
+    // Omit geometryImageIds completely (matching Fix with AI requests).
+    const response = await alice
+      .post(`/api/projects/${project.projectId}/ai`)
+      .send({ prompt: 'Fix non-manifold edges on this lithophane' });
+    assert.equal(response.status, 201);
+    assert.equal(recorded.length, 1);
+
+    const payload = recorded[0].payload as ChatPayload;
+    const systemText = payload.messages[0].content as string;
+    assert.ok(
+      systemText.includes('hull()') && systemText.includes('minkowski()'),
+      'the system prompt must forbid hull()/minkowski() shortcuts on imported/concave models',
+    );
+
+    const userText = payload.messages[1].content as string;
+    assert.ok(
+      userText.includes(`- img_${heightmapId}.png (40x24 px)`),
+      'latest version geometry image must be auto-merged when geometryImageIds is omitted',
+    );
+    assert.ok(
+      !userText.includes(`- img_${refOnlyId}.png`),
+      'reference-only images on the latest version must not be merged as geometry images',
+    );
+  });
 });

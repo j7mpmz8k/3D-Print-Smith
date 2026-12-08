@@ -402,6 +402,14 @@ export async function resolveAndValidateHost(
     }
   }
 
+  if (allowLoopbackResolution) {
+    for (const record of resolved) {
+      if (record.family === 4) {
+        return record;
+      }
+    }
+  }
+
   return resolved[0];
 }
 

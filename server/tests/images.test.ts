@@ -574,4 +574,130 @@ describe('images API', () => {
     assert.equal(await countRowsWhere(pool, 'version_images', 'image_id', image.imageId), 0);
     assertErrorJson(await aliceAgent.get(`/api/projects/${project.projectId}`), 404);
   });
+
+  it('lets the owner delete an unused image and nulls derivedFromImageId on child images', async () => {
+    const aliceAgent = await signUp(app, 'alice');
+    const project = await createProject(aliceAgent, 'Delete Unused');
+
+    const parentResp = await uploadImage(
+      aliceAgent,
+      project.projectId,
+      { data: buildPng(32, 32, 0), filename: 'parent.png', contentType: 'image/png' },
+      null,
+    );
+    assert.equal(parentResp.status, 201);
+    const parent = imageOf(parentResp);
+
+    const childResp = await uploadImage(
+      aliceAgent,
+      project.projectId,
+      { data: buildPng(32, 32, 0), filename: 'child.png', contentType: 'image/png' },
+      parent.imageId,
+    );
+    assert.equal(childResp.status, 201);
+    const child = imageOf(childResp);
+    assert.equal(child.derivedFromImageId, parent.imageId);
+
+    const deleted = await aliceAgent.delete(`/api/images/${parent.imageId}`);
+    assert.equal(deleted.status, 200);
+    assert.deepEqual(deleted.body, { ok: true });
+
+    assertErrorJson(await aliceAgent.get(`/api/images/${parent.imageId}`), 404);
+    assertErrorJson(await aliceAgent.delete(`/api/images/${parent.imageId}`), 404);
+
+    const remaining = imagesOf(await aliceAgent.get(`/api/projects/${project.projectId}/images`));
+    assert.equal(remaining.length, 1);
+    assert.equal(remaining[0].imageId, child.imageId);
+    assert.equal(remaining[0].derivedFromImageId, null);
+  });
+
+  it('rejects deleting an image referenced by a saved version with 409 and preserves the image', async () => {
+    const aliceAgent = await signUp(app, 'alice');
+    const project = await createProject(aliceAgent, 'Referenced Images');
+
+    const geoResp = await uploadImage(
+      aliceAgent,
+      project.projectId,
+      { data: buildPng(32, 32, 0), filename: 'geo.png', contentType: 'image/png' },
+      null,
+    );
+    assert.equal(geoResp.status, 201);
+    const geoImage = imageOf(geoResp);
+
+    const refResp = await uploadImage(
+      aliceAgent,
+      project.projectId,
+      { data: buildPng(32, 32, 0), filename: 'ref.png', contentType: 'image/png' },
+      null,
+    );
+    assert.equal(refResp.status, 201);
+    const refImage = imageOf(refResp);
+
+    const saved = await aliceAgent
+      .post(`/api/projects/${project.projectId}/versions`)
+      .send({
+        scadCode: `surface(file = "img_${geoImage.imageId}.png", invert = true);\ncube(10);`,
+        source: 'lithophane',
+        prompt: null,
+      });
+    assert.equal(saved.status, 201);
+    const version = versionOf(saved);
+
+    // Link refImage as a reference image on the saved version (as AI generation does).
+    await pool.query(
+      'INSERT INTO version_images (version_id, image_id, role) VALUES ($1, $2, $3)',
+      [version.versionId, refImage.imageId, 'reference'],
+    );
+
+    const geoDelete = await aliceAgent.delete(`/api/images/${geoImage.imageId}`);
+    assertErrorJson(geoDelete, 409);
+
+    const refDelete = await aliceAgent.delete(`/api/images/${refImage.imageId}`);
+    assertErrorJson(refDelete, 409);
+
+    const remaining = imagesOf(await aliceAgent.get(`/api/projects/${project.projectId}/images`));
+    assert.equal(remaining.length, 2, 'referenced images must remain after 409');
+    assert.equal((await aliceAgent.get(`/api/images/${geoImage.imageId}`)).status, 200);
+    assert.equal((await aliceAgent.get(`/api/images/${refImage.imageId}`)).status, 200);
+  });
+
+  it('blocks anonymous, non-owner, and invalid image delete requests without leaking existence', async () => {
+    const aliceAgent = await signUp(app, 'alice');
+    const bobAgent = await signUp(app, 'bob');
+    const project = await createProject(aliceAgent, 'Delete Auth');
+
+    const uploaded = await uploadImage(
+      aliceAgent,
+      project.projectId,
+      { data: buildPng(16, 16, 0), filename: 'guarded.png', contentType: 'image/png' },
+      null,
+    );
+    assert.equal(uploaded.status, 201);
+    const image = imageOf(uploaded);
+
+    assertErrorJson(await request(app).delete(`/api/images/${image.imageId}`), 401);
+
+    const bobPrivate = await bobAgent.delete(`/api/images/${image.imageId}`);
+    assertErrorJson(bobPrivate, 404);
+    assert.deepEqual(bobPrivate.body, { error: 'Image not found' });
+
+    const published = await aliceAgent
+      .patch(`/api/projects/${project.projectId}`)
+      .send({ visibility: 'public' });
+    assert.equal(published.status, 200);
+
+    const bobPublic = await bobAgent.delete(`/api/images/${image.imageId}`);
+    assertErrorJson(bobPublic, 404);
+    assert.deepEqual(bobPublic.body, { error: 'Image not found' });
+
+    const missing = await aliceAgent.delete('/api/images/999999');
+    assertErrorJson(missing, 404);
+    assert.deepEqual(missing.body, { error: 'Image not found' });
+
+    assertErrorJson(await aliceAgent.delete('/api/images/abc'), 404);
+    assertErrorJson(await aliceAgent.delete('/api/images/2147483648'), 404);
+
+    const remaining = imagesOf(await aliceAgent.get(`/api/projects/${project.projectId}/images`));
+    assert.equal(remaining.length, 1, 'unauthorized deletes must not remove the image');
+  });
 });

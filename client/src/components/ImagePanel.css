@@ -131,6 +131,16 @@
   font-size: 0.79rem;
 }
 
+.image-delete-btn {
+  color: var(--danger);
+  border-color: var(--danger-border);
+}
+
+.image-delete-btn:hover:not(:disabled) {
+  background: var(--danger-bg);
+  border-color: var(--danger);
+}
+
 .image-use-btn {
   flex: 1 1 100%;
 }

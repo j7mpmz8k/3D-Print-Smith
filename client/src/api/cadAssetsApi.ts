@@ -8,6 +8,10 @@ interface CadAssetResponse {
   cadAsset: CadAssetMeta;
 }
 
+interface OkResponse {
+  ok: boolean;
+}
+
 export type CadStoredFormat = 'stl' | 'svg' | 'dxf' | 'off';
 
 export interface CadAssetMeta {
@@ -28,11 +32,16 @@ export interface CadAssetMeta {
   bboxMaxY: number;
   bboxMaxZ: number;
   byteLength: number;
+  hasThumbnail: boolean;
   createdAt: string;
 }
 
 export function getCadAssetUrl(cadAssetId: number): string {
   return `/api/cad-assets/${cadAssetId}`;
+}
+
+export function getCadAssetThumbnailUrl(cadAssetId: number): string {
+  return `/api/cad-assets/${cadAssetId}/thumbnail`;
 }
 
 export const cadAssetsApi = {
@@ -66,5 +75,19 @@ export const cadAssetsApi = {
       },
     );
     return response.cadAsset;
+  },
+
+  async uploadThumbnail(cadAssetId: number, pngBlob: Blob): Promise<void> {
+    const formData = new FormData();
+    formData.append('file', pngBlob, 'thumbnail.png');
+
+    await requestJson<OkResponse>(`/api/cad-assets/${cadAssetId}/thumbnail`, {
+      method: 'PUT',
+      body: formData,
+    });
+  },
+
+  async deleteCadAsset(cadAssetId: number): Promise<void> {
+    await requestJson<OkResponse>(`/api/cad-assets/${cadAssetId}`, { method: 'DELETE' });
   },
 };

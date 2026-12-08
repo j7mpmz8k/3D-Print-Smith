@@ -9,6 +9,8 @@ import type { VersionDetail } from '../api/versionsApi';
 import type { VersionSaveSource } from '../hooks/useProject';
 import { formatCadDimensions, hasCadDimensions } from '../lib/cadConverter';
 import { getLaserColorHex, getLaserColorLabel } from '../lib/laserUtils';
+import { extractCadAssetReferences } from '../lib/scadCadRefs';
+import CadAssetThumb from './CadAssetThumb';
 import ErrorBanner from './ErrorBanner';
 import OrganicMeshPanel from './OrganicMeshPanel';
 import './PromptPanel.css';
@@ -18,6 +20,7 @@ type PromptMode = 'parametric' | 'organic';
 
 interface PromptPanelProps {
   projectId: number;
+  scadCode: string;
   images: ImageMeta[];
   cadAssets: CadAssetMeta[];
   // False while viewing a historical version or while another AI job runs:
@@ -192,6 +195,11 @@ export default function PromptPanel(props: PromptPanelProps) {
     if (activeCadIdSet.has(asset.cadAssetId)) {
       activeSelectedCadIds.push(asset.cadAssetId);
     }
+  }
+
+  const inModelCadAssetIds = new Set<number>();
+  for (const ref of extractCadAssetReferences(props.scadCode)) {
+    inModelCadAssetIds.add(ref.cadAssetId);
   }
 
   function handleCadToggle(cadAssetId: number): void {
@@ -544,6 +552,7 @@ export default function PromptPanel(props: PromptPanelProps) {
           <ul className="prompt-attachment-list">
             {props.cadAssets.map((asset) => {
               const isSelected = activeCadIdSet.has(asset.cadAssetId);
+              const inModel = inModelCadAssetIds.has(asset.cadAssetId);
               return (
                 <li key={asset.cadAssetId} className="prompt-cad-attachment">
                   <label className="prompt-cad-label">
@@ -554,9 +563,17 @@ export default function PromptPanel(props: PromptPanelProps) {
                       disabled={generating}
                       aria-label={`Attach CAD file ${asset.originalFilename}`}
                     />
+                    <CadAssetThumb
+                      cadAssetId={asset.cadAssetId}
+                      originalFilename={asset.originalFilename}
+                      hasThumbnail={asset.hasThumbnail}
+                    />
                     <span className="prompt-attachment-meta">
-                      <span className="prompt-attachment-name" title={asset.originalFilename}>
-                        {asset.originalFilename}
+                      <span className="prompt-cad-name-row">
+                        <span className="prompt-attachment-name" title={asset.originalFilename}>
+                          {asset.originalFilename}
+                        </span>
+                        {inModel && <span className="cad-in-model-badge">In model</span>}
                       </span>
                       <span className="prompt-cad-sub muted">
                         <span>{asset.filename}</span>

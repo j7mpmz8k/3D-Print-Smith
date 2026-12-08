@@ -16,6 +16,13 @@ interface VersionTimelineProps {
   onRestore: (versionId: number) => Promise<void>;
 }
 
+const EXPANDABLE_PROMPT_MIN_LENGTH = 36;
+const COPY_FEEDBACK_MS = 1800;
+
+function isExpandablePrompt(prompt: string): boolean {
+  return prompt.length >= EXPANDABLE_PROMPT_MIN_LENGTH || prompt.includes('\n');
+}
+
 function sourceLabel(source: VersionSummary['source']): string {
   switch (source) {
     case 'lithophane':
@@ -81,25 +88,75 @@ function CubePlaceholder() {
 export default function VersionTimeline(props: VersionTimelineProps) {
   const [restoringVersionId, setRestoringVersionId] = useState<number | null>(null);
   const [failedThumbIds, setFailedThumbIds] = useState(new Set<number>());
+  const [expandedPromptIds, setExpandedPromptIds] = useState(new Set<number>());
+  const [copiedVersionId, setCopiedVersionId] = useState<number | null>(null);
   const [comparingVersion, setComparingVersion] = useState<VersionSummary | null>(null);
   const [error, setError] = useState('');
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
   const projectIdRef = useRef(props.projectId);
   projectIdRef.current = props.projectId;
+
+  function clearCopyTimer(): void {
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+  }
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      clearCopyTimer();
     };
   }, []);
 
   useEffect(() => {
     setRestoringVersionId(null);
     setFailedThumbIds(new Set<number>());
+    setExpandedPromptIds(new Set<number>());
+    setCopiedVersionId(null);
     setComparingVersion(null);
     setError('');
+    clearCopyTimer();
   }, [props.projectId]);
+
+  async function handleCopyPrompt(versionId: number, prompt: string): Promise<void> {
+    clearCopyTimer();
+    setError('');
+    try {
+      await navigator.clipboard.writeText(prompt);
+      if (!mountedRef.current) {
+        return;
+      }
+      setCopiedVersionId(versionId);
+      copyTimerRef.current = setTimeout(() => {
+        copyTimerRef.current = null;
+        if (mountedRef.current) {
+          setCopiedVersionId(null);
+        }
+      }, COPY_FEEDBACK_MS);
+    } catch {
+      if (!mountedRef.current) {
+        return;
+      }
+      setCopiedVersionId(null);
+      setError('Could not copy prompt to clipboard. Select and copy it manually.');
+    }
+  }
+
+  function toggleExpandedPrompt(versionId: number): void {
+    setExpandedPromptIds((currentIds) => {
+      const nextIds = new Set(currentIds);
+      if (nextIds.has(versionId)) {
+        nextIds.delete(versionId);
+      } else {
+        nextIds.add(versionId);
+      }
+      return nextIds;
+    });
+  }
 
   async function handleRestore(versionId: number): Promise<void> {
     if (restoringVersionId !== null) {
@@ -149,6 +206,10 @@ export default function VersionTimeline(props: VersionTimelineProps) {
           const isLatest = version.versionId === props.latestVersionId;
           const isRestoring = restoringVersionId === version.versionId;
           const showVersionThumb = version.hasThumbnail && !failedThumbIds.has(version.versionId);
+          const promptText = version.prompt;
+          const canExpandPrompt = promptText !== null && isExpandablePrompt(promptText);
+          const isPromptExpanded = canExpandPrompt && expandedPromptIds.has(version.versionId);
+          const isPromptCopied = copiedVersionId === version.versionId;
           const itemClasses = `version-item${isSelected ? ' version-item-selected' : ''}`;
           const parentVersionNumber =
             version.parentVersionId !== null
@@ -196,12 +257,39 @@ export default function VersionTimeline(props: VersionTimelineProps) {
                     )}
                     {isLatest && <span className="version-latest-badge">Latest</span>}
                   </span>
-                  {version.prompt !== null && (
-                    <span className="version-prompt">“{version.prompt}”</span>
-                  )}
                   <span className="version-time muted">{formatRelativeTime(version.createdAt)}</span>
                 </span>
               </button>
+              {promptText !== null && (
+                <div className="version-prompt-section">
+                  <p
+                    className={`version-prompt${isPromptExpanded ? ' version-prompt-expanded' : ''}`}
+                    title={promptText}
+                  >
+                    “{promptText}”
+                  </p>
+                  <div className="version-prompt-controls">
+                    {canExpandPrompt && (
+                      <button
+                        type="button"
+                        className="version-prompt-toggle"
+                        aria-expanded={isPromptExpanded}
+                        onClick={() => toggleExpandedPrompt(version.versionId)}
+                      >
+                        {isPromptExpanded ? 'Show less' : 'Show full prompt'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="version-prompt-toggle version-prompt-copy"
+                      aria-label={`Copy prompt for version ${version.versionNumber}`}
+                      onClick={() => handleCopyPrompt(version.versionId, promptText)}
+                    >
+                      {isPromptCopied ? 'Copied!' : 'Copy prompt'}
+                    </button>
+                  </div>
+                </div>
+              )}
               {!isLatest && (latestVersion !== null || props.isOwner) && (
                 <div className="version-item-actions">
                   {latestVersion !== null && (

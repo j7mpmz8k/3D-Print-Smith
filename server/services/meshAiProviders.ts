@@ -9,6 +9,8 @@ import {
   type RequestDeadline,
 } from './meshAiHttp';
 
+const MAX_PROVIDER_ERROR_LENGTH = 1000;
+
 function imageExtensionForMimeType(mimeType: ImageMimeType): string {
   switch (mimeType) {
     case 'image/png':
@@ -41,7 +43,7 @@ function extractMeshyErrorDetail(record: Record<string, unknown>, apiKey: string
   if (taskError !== null && typeof taskError.message === 'string') {
     const cleaned = stripControlChars(taskError.message).trim();
     if (cleaned.length > 0) {
-      return `: ${redactSecret(cleaned, apiKey).slice(0, 200)}`;
+      return `: ${redactSecret(cleaned, apiKey).slice(0, MAX_PROVIDER_ERROR_LENGTH)}`;
     }
   }
   return '';
@@ -80,7 +82,8 @@ export function assertTripoSuccessEnvelope(
   if (typeof record.code === 'number' && record.code !== 0) {
     const rawMsg =
       typeof record.message === 'string' ? stripControlChars(record.message).trim() : '';
-    const detail = rawMsg.length > 0 ? `: ${redactSecret(rawMsg, apiKey).slice(0, 200)}` : '';
+    const detail =
+      rawMsg.length > 0 ? `: ${redactSecret(rawMsg, apiKey).slice(0, MAX_PROVIDER_ERROR_LENGTH)}` : '';
     throw new UpstreamError(`Tripo3D returned error code ${record.code}${detail}`);
   }
   return record;
@@ -251,7 +254,9 @@ export async function runTripoTask(
             ? stripControlChars(statusData.message).trim()
             : '';
         const detail =
-          rawMsg.length > 0 ? `: ${redactSecret(rawMsg, input.apiKey).slice(0, 200)}` : '';
+          rawMsg.length > 0
+            ? `: ${redactSecret(rawMsg, input.apiKey).slice(0, MAX_PROVIDER_ERROR_LENGTH)}`
+            : '';
         throw new UpstreamError(`Tripo3D 3D generation ${statusData.status}${detail}`);
       }
       default:

@@ -4,6 +4,7 @@ import type { AiLaserHighlight } from '../api/aiApi';
 import type { CadAssetMeta } from '../api/cadAssetsApi';
 import type { VersionDetail } from '../api/versionsApi';
 import { buildAiFixPrompt } from '../lib/projectPageUtils';
+import { extractCadAssetReferences } from '../lib/scadCadRefs';
 
 export type AiFixRequest =
   | { kind: 'compileError'; compileError: string }
@@ -63,6 +64,21 @@ interface ViewportBridgeValue {
 }
 
 const SLIDER_PREVIEW_DEBOUNCE_MS = 300;
+const MAX_FIX_CAD_ASSET_IDS = 6;
+
+function extractCadAssetIdsFromScad(scadCode: string): number[] {
+  const cadRefs = extractCadAssetReferences(scadCode);
+  const cadAssetIds: number[] = [];
+  for (const ref of cadRefs) {
+    if (!cadAssetIds.includes(ref.cadAssetId)) {
+      cadAssetIds.push(ref.cadAssetId);
+      if (cadAssetIds.length >= MAX_FIX_CAD_ASSET_IDS) {
+        break;
+      }
+    }
+  }
+  return cadAssetIds;
+}
 
 function hasFileTransfer(event: DragEvent<HTMLElement>): boolean {
   const types = event.dataTransfer.types;
@@ -88,6 +104,8 @@ function buildOpenEdgesFixPrompt(openEdgeCount: number): string {
     + 'To fix non-manifold edges in OpenSCAD:\n'
     + '- Eliminate coplanar or zero-thickness faces in union(), difference(), and intersection() by adding 0.05-0.1 mm overlaps on joined parts and extending subtracted cutouts past surfaces.\n'
     + '- Avoid self-intersecting 2D polygons, degenerate zero-area faces, and inconsistent face winding in polyhedron().\n'
+    + '- NEVER wrap an imported mesh (`import("cad_<id>.stl")` / `import("cad_<id>.off")`) or any concave/detailed 3D model in `hull()` or `minkowski()` as a shortcut to close edges, because `hull()` collapses concave geometry into a convex block.\n'
+    + '- OpenSCAD cannot repair triangle defects inside an external binary `.stl`/`.off` file — only repair OpenSCAD CSG overlaps, boolean cutouts, or `polyhedron()` definitions.\n'
     + '- Ensure every solid forms a clean, closed, watertight 3D volume.'
   );
 }
@@ -100,8 +118,9 @@ function buildFloatingPartsFixPrompt(floatingIslandCount: number): string {
   return (
     `Fix the disconnected floating geometry in the current OpenSCAD code (the rendered model currently has ${partLabel}) so it prints cleanly as a single piece without mid-air islands, while preserving the intended 3D design and dimensions.\n\n`
     + 'To fix floating parts in OpenSCAD:\n'
-    + '- Connect and fuse each floating part solidly to the main body with a 0.2-0.5 mm overlap (or add sturdy connecting bridges/ribs where appropriate), OR seat every separate part cleanly on the build plate at Z = 0.\n'
-    + '- Keep all joined solids watertight with no zero-thickness gaps.'
+    + '- Connect and fuse each floating part solidly to the main body with a 0.2-0.5 mm overlap (or add sturdy connecting bridges/ribs/base where appropriate), OR seat every separate part cleanly on the build plate at Z = 0.\n'
+    + '- NEVER wrap an imported mesh (`import("cad_<id>.stl")` / `import("cad_<id>.off")`) or any concave/detailed 3D model in `hull()` or `minkowski()` as a shortcut to connect parts, because `hull()` collapses concave geometry into a convex block.\n'
+    + '- Keep imported meshes intact and keep all joined solids watertight with no zero-thickness gaps.'
   );
 }
 
@@ -135,6 +154,9 @@ export function useViewportBridge(params: ViewportBridgeParams): ViewportBridgeV
     params.selectedVersion === null ? null : params.selectedVersion.versionId;
   const selectedScadCode = params.selectedVersion === null ? '' : params.selectedVersion.scadCode;
   const committedCode = params.previewVersion === null ? '' : params.previewVersion.scadCode;
+  const hasUnsavedCode = draftCode !== selectedScadCode;
+  const activeSliderPreview = hasUnsavedCode ? sliderPreviewCode : null;
+  const previewCode = activeSliderPreview !== null ? activeSliderPreview : committedCode;
 
   const mountedRef = useRef(true);
   const attemptedThumbnailVersionIds = useRef<Set<number>>(new Set());
@@ -145,6 +167,8 @@ export function useViewportBridge(params: ViewportBridgeParams): ViewportBridgeV
   const dragDepthRef = useRef(0);
   const selectedScadCodeRef = useRef(selectedScadCode);
   selectedScadCodeRef.current = selectedScadCode;
+  const previewCodeRef = useRef(previewCode);
+  previewCodeRef.current = previewCode;
   const projectIdRef = useRef(params.projectId);
   projectIdRef.current = params.projectId;
 
@@ -325,17 +349,20 @@ export function useViewportBridge(params: ViewportBridgeParams): ViewportBridgeV
         fixAbortRef.current.abort();
       }
       fixAbortRef.current = new AbortController();
+      const viewportSnapshot =
+        request.kind === 'compileError' ? null : captureViewportSnapshot(false);
+      const cadAssetIds = extractCadAssetIdsFromScad(previewCodeRef.current);
       return params.generateAiVersion(
         buildAiFixRequestPrompt(request),
         [],
         [],
-        [],
-        null,
+        cadAssetIds,
+        viewportSnapshot,
         [],
         fixAbortRef.current.signal,
       );
     },
-    [params.generateAiVersion],
+    [params.generateAiVersion, captureViewportSnapshot],
   );
 
   const handleGenerateAi = useCallback<GenerateAiFn>(
@@ -368,9 +395,17 @@ export function useViewportBridge(params: ViewportBridgeParams): ViewportBridgeV
   const handleThumbnailCaptured = useCallback(
     (capturedVersionId: number, pngBlob: Blob): void => {
       attemptedThumbnailVersionIds.current.add(capturedVersionId);
-      void params.uploadThumbnail(capturedVersionId, pngBlob);
+      const targetProjectId = params.projectId;
+      void params.uploadThumbnail(capturedVersionId, pngBlob).then(() => {
+        if (
+          projectIdRef.current === targetProjectId
+          && extractCadAssetReferences(previewCodeRef.current).length > 0
+        ) {
+          void params.refreshCadAssets();
+        }
+      });
     },
-    [params.uploadThumbnail],
+    [params.projectId, params.uploadThumbnail, params.refreshCadAssets],
   );
 
   const handleApplyOrganicVersion = useCallback(
@@ -382,9 +417,6 @@ export function useViewportBridge(params: ViewportBridgeParams): ViewportBridgeV
     [params.applyCreatedVersion, params.refreshCadAssets, clearLaserMarks],
   );
 
-  const hasUnsavedCode = draftCode !== selectedScadCode;
-  const activeSliderPreview = hasUnsavedCode ? sliderPreviewCode : null;
-  const previewCode = activeSliderPreview !== null ? activeSliderPreview : committedCode;
   const canCaptureThumb =
     params.isOwner
     && activeSliderPreview === null

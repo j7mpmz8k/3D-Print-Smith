@@ -64,6 +64,7 @@ interface AiUsageSummary {
   errorCount: number;
   totalPromptTokens: number;
   totalCompletionTokens: number;
+  averageLatencyMs: number | null;
   recent: AiUsageEntry[];
 }
 
@@ -545,6 +546,7 @@ describe('Milestone 8 API & Domain Features', () => {
           errorCount: 0,
           totalPromptTokens: 0,
           totalCompletionTokens: 0,
+          averageLatencyMs: null,
           recent: [],
         },
       });
@@ -570,6 +572,8 @@ describe('Milestone 8 API & Domain Features', () => {
       assert.equal(summary.errorCount, 1);
       assert.equal(summary.totalPromptTokens, 320);
       assert.equal(summary.totalCompletionTokens, 140);
+      assert.equal(typeof summary.averageLatencyMs, 'number');
+      assert.ok((summary.averageLatencyMs as number) >= 0);
       assert.equal(summary.recent.length, 2);
 
       const expectedKeys = [
@@ -599,6 +603,14 @@ describe('Milestone 8 API & Domain Features', () => {
       assert.equal(summary.recent[1].promptTokens, 320);
       assert.equal(summary.recent[1].completionTokens, 140);
 
+      const explicitLlmUsage = await alice.get('/api/settings/ai/usage?kind=llm');
+      assert.equal(explicitLlmUsage.status, 200);
+      assert.deepEqual(explicitLlmUsage.body, afterUsage.body);
+
+      assertErrorJson(await alice.get('/api/settings/ai/usage?kind=bogus'), 400);
+      assertErrorJson(await alice.get('/api/settings/ai/usage?kind='), 400);
+      assertErrorJson(await alice.get('/api/settings/ai/usage?kind=llm&kind=mesh'), 400);
+
       const bobUsage = await bob.get('/api/settings/ai/usage');
       assert.equal(bobUsage.status, 200);
       assert.deepEqual(bobUsage.body, {
@@ -608,6 +620,7 @@ describe('Milestone 8 API & Domain Features', () => {
           errorCount: 0,
           totalPromptTokens: 0,
           totalCompletionTokens: 0,
+          averageLatencyMs: null,
           recent: [],
         },
       });

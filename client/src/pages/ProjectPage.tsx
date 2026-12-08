@@ -57,11 +57,11 @@ export default function ProjectPage() {
         selectedVersionId={workspace.selectedVersionId === null ? project.latestVersion.versionId : workspace.selectedVersionId} />
       {workspace.error.length > 0 && <ErrorBanner message={workspace.error} />}
       <div className="project-layout">
-        <AssetsPanel projectId={project.projectId} isOwner={project.isOwner} editingEnabled={editingEnabled}
-          hasUnsavedCode={bridge.hasUnsavedCode} currentVersion={project.latestVersion} onSaveVersion={workspace.saveVersion}
-          images={images.images} imagesLoading={images.loading} imagesError={images.error} onUploadImage={images.uploadImage}
+        <AssetsPanel projectId={project.projectId} isOwner={project.isOwner} editingEnabled={editingEnabled} aiGenerating={workspace.aiGenerating}
+          hasUnsavedCode={bridge.hasUnsavedCode} scadCode={bridge.previewCode} currentVersion={project.latestVersion} onSaveVersion={workspace.saveVersion}
+          images={images.images} imagesLoading={images.loading} imagesError={images.error} onUploadImage={images.uploadImage} onDeleteImage={images.deleteImage}
           cadAssets={cadAssets.cadAssets} cadLoading={cadAssets.loading} cadError={cadAssets.error} onUploadCadAsset={cadAssets.uploadCadAsset}
-          droppedFile={bridge.droppedFile} onDroppedFileConsumed={bridge.clearDroppedFile} />
+          onDeleteCadAsset={cadAssets.deleteCadAsset} droppedFile={bridge.droppedFile} onDroppedFileConsumed={bridge.clearDroppedFile} />
         <section className="preview-pane card" aria-label="3D preview">
           <ModelPreview projectId={project.projectId} scadCode={bridge.previewCode}
             downloadFileName={downloadName} isOwner={project.isOwner} editingEnabled={editingEnabled}
@@ -75,7 +75,7 @@ export default function ProjectPage() {
         </section>
         <div className="project-right-column">
           {project.isOwner && (
-            <PromptPanel projectId={project.projectId} images={images.images} cadAssets={cadAssets.cadAssets}
+            <PromptPanel projectId={project.projectId} scadCode={bridge.previewCode} images={images.images} cadAssets={cadAssets.cadAssets}
               editingEnabled={editingEnabled} aiGenerating={workspace.aiGenerating} hasUnsavedCode={bridge.hasUnsavedCode}
               laserHighlights={bridge.laserHighlights} hasLaserStrokes={bridge.hasLaserStrokes} onClearLaserMarks={bridge.clearLaserMarks}
               captureViewportSnapshot={bridge.captureViewportSnapshot} onGenerate={bridge.handleGenerateAi}

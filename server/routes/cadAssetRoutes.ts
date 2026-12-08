@@ -1,6 +1,6 @@
 import { Router, type RequestHandler } from 'express';
 import { CadAssetController } from '../controllers/cadAssetController';
-import { cadAssetUpload } from '../middleware/upload';
+import { cadAssetUpload, cadThumbnailUpload } from '../middleware/upload';
 
 export function createProjectCadAssetRouter(
   cadAssetController: CadAssetController,
@@ -24,10 +24,24 @@ export function createProjectCadAssetRouter(
   return router;
 }
 
-export function createCadAssetRouter(cadAssetController: CadAssetController): Router {
+export function createCadAssetRouter(
+  cadAssetController: CadAssetController,
+  requireAuth: RequestHandler,
+  writeRateLimit: RequestHandler,
+): Router {
   const router = Router();
 
   router.get('/:cadAssetId', cadAssetController.getBinary);
+  router.get('/:cadAssetId/thumbnail', cadAssetController.getThumbnail);
+  router.put(
+    '/:cadAssetId/thumbnail',
+    requireAuth,
+    writeRateLimit,
+    cadAssetController.verifyCadThumbnailTarget,
+    cadThumbnailUpload,
+    cadAssetController.uploadThumbnail,
+  );
+  router.delete('/:cadAssetId', requireAuth, writeRateLimit, cadAssetController.destroy);
 
   return router;
 }

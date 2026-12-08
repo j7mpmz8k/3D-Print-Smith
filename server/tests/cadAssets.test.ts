@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { after, before, beforeEach, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { crc32 } from 'node:zlib';
 import OpenSCAD from '@lofcz/openscad-wasm';
 import type { Express } from 'express';
 import type { Pool } from 'pg';
@@ -37,6 +38,7 @@ interface CadAssetMeta {
   bboxMaxY: number;
   bboxMaxZ: number;
   byteLength: number;
+  hasThumbnail: boolean;
   createdAt: string;
 }
 
@@ -320,6 +322,30 @@ function buildValidOff(): Buffer {
   );
 }
 
+function pngChunk(type: string, data: Buffer): Buffer {
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(data.length);
+  const typeBytes = Buffer.from(type, 'ascii');
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(Buffer.concat([typeBytes, data])));
+  return Buffer.concat([length, typeBytes, data, crc]);
+}
+
+function buildMinimalPng(width: number, height: number, tagText: string): Buffer {
+  const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header[8] = 8;
+  header[9] = 0;
+  return Buffer.concat([
+    signature,
+    pngChunk('IHDR', header),
+    pngChunk('tEXt', Buffer.from(tagText, 'ascii')),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
 function readStlTriangleCount(bytes: Uint8Array): number {
   assert.ok(bytes.byteLength >= 84, 'compiled STL must include 84-byte header');
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -521,6 +547,7 @@ describe('CAD assets API & OpenSCAD WASM integration', () => {
     assertNear(stlMeta.bboxMaxY, 20, 1e-4);
     assertNear(stlMeta.bboxMaxZ, 30, 1e-4);
     assert.equal(stlMeta.byteLength, 684);
+    assert.equal(stlMeta.hasThumbnail, false);
     assert.ok(!Number.isNaN(Date.parse(stlMeta.createdAt)));
 
     // SVG
@@ -1084,5 +1111,257 @@ describe('CAD assets API & OpenSCAD WASM integration', () => {
       [{ filename: `cad_${dxfAsset.cadAssetId}.dxf`, data: new Uint8Array(fetchedDxf.body as Buffer) }],
     );
     assert.ok(readStlTriangleCount(dxfOutput) > 0, 'extruded DXF must produce non-empty triangles');
+  });
+
+  it('uploads and serves CAD asset thumbnails with PNG validation, privacy 404, and version thumbnail fallback', async () => {
+    const alice = await signUp(app, 'alice');
+    const bob = await signUp(app, 'bob');
+    const project = await createProject(alice, 'CAD Thumbnails');
+
+    const stlBytes = buildBoxStl(0, 0, 0, 10, 20, 30);
+    const directAsset = cadAssetOf(
+      await uploadCadAsset(
+        alice,
+        project.projectId,
+        { data: stlBytes, filename: 'direct.stl', contentType: 'application/octet-stream' },
+        'stl',
+        'stl',
+      ),
+    );
+    assert.equal(directAsset.hasThumbnail, false);
+
+    const directThumbUrl = `/api/cad-assets/${directAsset.cadAssetId}/thumbnail`;
+    const missingThumbUrl = '/api/cad-assets/999999/thumbnail';
+
+    // No thumbnail yet -> 404 JSON
+    const beforeThumb = await alice.get(directThumbUrl);
+    assertErrorJson(beforeThumb, 404);
+    assert.deepEqual(beforeThumb.body, { error: 'Thumbnail not found' });
+
+    const validPng = buildMinimalPng(160, 120, 'cad-direct');
+    const oversizedDimPng = buildMinimalPng(2049, 120, 'too-wide');
+
+    // Auth & ownership on PUT
+    assertErrorJson(
+      await request(app)
+        .put(directThumbUrl)
+        .attach('file', validPng, { filename: 'thumb.png', contentType: 'image/png' }),
+      401,
+    );
+    const bobPutPrivate = await bob
+      .put(directThumbUrl)
+      .attach('file', validPng, { filename: 'thumb.png', contentType: 'image/png' });
+    const missingPut = await alice
+      .put(missingThumbUrl)
+      .attach('file', validPng, { filename: 'thumb.png', contentType: 'image/png' });
+    assertErrorJson(bobPutPrivate, 404);
+    assertErrorJson(missingPut, 404);
+    assert.deepEqual(bobPutPrivate.body, { error: 'CAD asset not found' });
+    assert.deepEqual(missingPut.body, { error: 'CAD asset not found' });
+
+    // Reject non-PNG and oversized PNG dimensions -> 400
+    assertErrorJson(
+      await alice
+        .put(directThumbUrl)
+        .attach('file', Buffer.from('not-a-png', 'utf8'), {
+          filename: 'bad.png',
+          contentType: 'image/png',
+        }),
+      400,
+    );
+    assertErrorJson(
+      await alice
+        .put(directThumbUrl)
+        .attach('file', oversizedDimPng, { filename: 'wide.png', contentType: 'image/png' }),
+      400,
+    );
+
+    // Owner uploads valid PNG -> 200 { ok: true }
+    const uploadedThumb = await alice
+      .put(directThumbUrl)
+      .attach('file', validPng, { filename: 'thumb.png', contentType: 'image/png' });
+    assert.equal(uploadedThumb.status, 200);
+    assert.deepEqual(uploadedThumb.body, { ok: true });
+
+    // List now reports hasThumbnail: true
+    const listedAfterPut = cadAssetsOf(
+      await alice.get(`/api/projects/${project.projectId}/cad-assets`),
+    );
+    assert.equal(listedAfterPut[0].hasThumbnail, true);
+
+    // Owner can GET thumbnail; private non-owner & anon receive anti-oracle 404
+    const ownerThumb = await alice.get(directThumbUrl);
+    assert.equal(ownerThumb.status, 200);
+    assert.equal(ownerThumb.headers['content-type'], 'image/png');
+    assert.equal(ownerThumb.headers['x-content-type-options'], 'nosniff');
+    assert.ok(Buffer.isBuffer(ownerThumb.body));
+    assert.ok((ownerThumb.body as Buffer).equals(validPng));
+
+    const bobGetPrivate = await bob.get(directThumbUrl);
+    const anonGetPrivate = await request(app).get(directThumbUrl);
+    const missingGet = await request(app).get(missingThumbUrl);
+    assertErrorJson(bobGetPrivate, 404);
+    assertErrorJson(anonGetPrivate, 404);
+    assertErrorJson(missingGet, 404);
+    assert.deepEqual(bobGetPrivate.body, { error: 'Thumbnail not found' });
+    assert.deepEqual(anonGetPrivate.body, { error: 'Thumbnail not found' });
+    assert.deepEqual(missingGet.body, { error: 'Thumbnail not found' });
+
+    // Fallback: second CAD asset with NULL thumbnail falls back to earliest referencing version thumbnail
+    const fallbackAsset = cadAssetOf(
+      await uploadCadAsset(
+        alice,
+        project.projectId,
+        { data: stlBytes, filename: 'fallback.stl', contentType: 'application/octet-stream' },
+        'stl',
+        'stl',
+      ),
+    );
+    const version1 = versionOf(
+      await alice.post(`/api/projects/${project.projectId}/versions`).send({
+        scadCode: `import("cad_${fallbackAsset.cadAssetId}.stl");`,
+        source: 'cad_import',
+        prompt: null,
+      }),
+    );
+    const version2 = versionOf(
+      await alice.post(`/api/projects/${project.projectId}/versions`).send({
+        scadCode: `translate([1,0,0]) import("cad_${fallbackAsset.cadAssetId}.stl");`,
+        source: 'manual',
+        prompt: null,
+      }),
+    );
+
+    const earliestVersionPng = buildMinimalPng(160, 120, 'earliest-version');
+    const laterVersionPng = buildMinimalPng(160, 120, 'later-version');
+    assert.equal(
+      (
+        await alice
+          .put(`/api/projects/${project.projectId}/versions/${version1.versionId}/thumbnail`)
+          .attach('thumbnail', earliestVersionPng, {
+            filename: 'v1.png',
+            contentType: 'image/png',
+          })
+      ).status,
+      200,
+    );
+    assert.equal(
+      (
+        await alice
+          .put(`/api/projects/${project.projectId}/versions/${version2.versionId}/thumbnail`)
+          .attach('thumbnail', laterVersionPng, {
+            filename: 'v2.png',
+            contentType: 'image/png',
+          })
+      ).status,
+      200,
+    );
+
+    const listWithFallback = cadAssetsOf(
+      await alice.get(`/api/projects/${project.projectId}/cad-assets`),
+    );
+    const listedFallback = listWithFallback.find(
+      (item) => item.cadAssetId === fallbackAsset.cadAssetId,
+    );
+    assert.ok(listedFallback !== undefined);
+    assert.equal(listedFallback.hasThumbnail, true);
+
+    const fallbackThumbRes = await alice.get(
+      `/api/cad-assets/${fallbackAsset.cadAssetId}/thumbnail`,
+    );
+    assert.equal(fallbackThumbRes.status, 200);
+    assert.equal(fallbackThumbRes.headers['content-type'], 'image/png');
+    assert.ok((fallbackThumbRes.body as Buffer).equals(earliestVersionPng));
+
+    // Publishing makes both direct and fallback thumbnails viewable by public viewers; PUT still 404 for Bob
+    await alice.patch(`/api/projects/${project.projectId}`).send({ visibility: 'public' });
+    const publicDirect = await request(app).get(directThumbUrl);
+    assert.equal(publicDirect.status, 200);
+    assert.ok((publicDirect.body as Buffer).equals(validPng));
+
+    const publicFallback = await bob.get(
+      `/api/cad-assets/${fallbackAsset.cadAssetId}/thumbnail`,
+    );
+    assert.equal(publicFallback.status, 200);
+    assert.ok((publicFallback.body as Buffer).equals(earliestVersionPng));
+
+    const bobPutPublic = await bob
+      .put(directThumbUrl)
+      .attach('file', validPng, { filename: 'thumb.png', contentType: 'image/png' });
+    assertErrorJson(bobPutPublic, 404);
+    assert.deepEqual(bobPutPublic.body, { error: 'CAD asset not found' });
+  });
+
+  it('deletes unused CAD assets for owners and blocks deletion of referenced CAD assets with 409', async () => {
+    const alice = await signUp(app, 'alice');
+    const bob = await signUp(app, 'bob');
+    const project = await createProject(alice, 'CAD Deletion');
+    const stlBytes = buildBoxStl(0, 0, 0, 10, 20, 30);
+
+    const unusedAsset = cadAssetOf(
+      await uploadCadAsset(
+        alice,
+        project.projectId,
+        { data: stlBytes, filename: 'unused.stl', contentType: 'application/octet-stream' },
+        'stl',
+        'stl',
+      ),
+    );
+    const usedAsset = cadAssetOf(
+      await uploadCadAsset(
+        alice,
+        project.projectId,
+        { data: stlBytes, filename: 'used.stl', contentType: 'application/octet-stream' },
+        'stl',
+        'stl',
+      ),
+    );
+
+    const refVersion = await alice.post(`/api/projects/${project.projectId}/versions`).send({
+      scadCode: `import("cad_${usedAsset.cadAssetId}.stl");`,
+      source: 'cad_import',
+      prompt: null,
+    });
+    assert.equal(refVersion.status, 201);
+
+    // Anonymous -> 401
+    assertErrorJson(await request(app).delete(`/api/cad-assets/${unusedAsset.cadAssetId}`), 401);
+
+    // Non-owner -> anti-oracle 404 matching missing ID
+    const bobDeletePrivate = await bob.delete(`/api/cad-assets/${unusedAsset.cadAssetId}`);
+    const missingDelete = await alice.delete('/api/cad-assets/999999');
+    assertErrorJson(bobDeletePrivate, 404);
+    assertErrorJson(missingDelete, 404);
+    assert.deepEqual(bobDeletePrivate.body, { error: 'CAD asset not found' });
+    assert.deepEqual(missingDelete.body, { error: 'CAD asset not found' });
+
+    // Publish project: non-owner STILL gets 404 on DELETE
+    await alice.patch(`/api/projects/${project.projectId}`).send({ visibility: 'public' });
+    const bobDeletePublic = await bob.delete(`/api/cad-assets/${unusedAsset.cadAssetId}`);
+    assertErrorJson(bobDeletePublic, 404);
+    assert.deepEqual(bobDeletePublic.body, { error: 'CAD asset not found' });
+
+    // Owner deleting referenced CAD asset -> 409 Conflict
+    const conflictRes = await alice.delete(`/api/cad-assets/${usedAsset.cadAssetId}`);
+    assertErrorJson(conflictRes, 409);
+    assert.equal(
+      conflictRes.body.error,
+      'Cannot delete CAD file while it is referenced by a project version',
+    );
+    assert.equal((await alice.get(`/api/cad-assets/${usedAsset.cadAssetId}`)).status, 200);
+
+    // Owner deleting unused CAD asset -> 200 { ok: true }
+    const deleteRes = await alice.delete(`/api/cad-assets/${unusedAsset.cadAssetId}`);
+    assert.equal(deleteRes.status, 200);
+    assert.deepEqual(deleteRes.body, { ok: true });
+    assertErrorJson(await alice.get(`/api/cad-assets/${unusedAsset.cadAssetId}`), 404);
+
+    const remaining = cadAssetsOf(
+      await alice.get(`/api/projects/${project.projectId}/cad-assets`),
+    );
+    assert.deepEqual(
+      remaining.map((item) => item.cadAssetId),
+      [usedAsset.cadAssetId],
+    );
   });
 });

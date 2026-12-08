@@ -14,6 +14,8 @@ export default function SettingsPage() {
     deleteKey,
     testConnection,
     listModels,
+    usageKind,
+    selectUsageKind,
     usage,
     usageLoading,
     usageError,
@@ -40,6 +42,8 @@ export default function SettingsPage() {
       </section>
       <MeshAiSettingsForm />
       <AiUsageCard
+        kind={usageKind}
+        onSelectKind={selectUsageKind}
         usage={usage}
         loading={usageLoading}
         error={usageError}

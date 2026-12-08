@@ -36,6 +36,16 @@ interface LogAiRequestInput {
   completionTokens: number | null;
 }
 
+interface LogMeshAiRequestInput {
+  userId: number;
+  projectId: number;
+  versionId: number | null;
+  model: string;
+  status: AiRequestStatus;
+  errorMessage: string | null;
+  durationMs: number;
+}
+
 interface AiUsageEntry {
   aiRequestId: number;
   model: string;
@@ -52,6 +62,7 @@ interface AiUsageSummary {
   errorCount: number;
   totalPromptTokens: number;
   totalCompletionTokens: number;
+  averageLatencyMs: number | null;
   recent: AiUsageEntry[];
 }
 
@@ -61,6 +72,7 @@ interface UsageAggregateRow {
   error_count: string;
   total_prompt_tokens: string;
   total_completion_tokens: string;
+  average_latency_ms: string | null;
 }
 
 interface UsageRecentRow {
@@ -73,6 +85,8 @@ interface UsageRecentRow {
   created_at: Date;
 }
 
+export type AiRequestKind = 'llm' | 'mesh';
+
 export class AiRequestModel {
   private pool: Pool;
 
@@ -80,7 +94,10 @@ export class AiRequestModel {
     this.pool = pool;
   }
 
-  async log(entry: LogAiRequestInput): Promise<void> {
+  private async insertRequest(
+    requestKind: AiRequestKind,
+    entry: LogAiRequestInput,
+  ): Promise<void> {
     const rawResponse =
       entry.rawResponse === null ? null : sanitizeText(entry.rawResponse, MAX_RAW_RESPONSE_LENGTH);
     const errorMessage =
@@ -95,12 +112,13 @@ export class AiRequestModel {
 
     await this.pool.query(
       `INSERT INTO ai_requests
-         (user_id, project_id, version_id, prompt, model, status, raw_response, error_message, duration_ms, prompt_tokens, completion_tokens)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+         (user_id, project_id, version_id, request_kind, prompt, model, status, raw_response, error_message, duration_ms, prompt_tokens, completion_tokens)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
       [
         entry.userId,
         entry.projectId,
         entry.versionId,
+        requestKind,
         prompt,
         model,
         entry.status,
@@ -113,29 +131,54 @@ export class AiRequestModel {
     );
   }
 
-  async getUsageSummary(userId: number): Promise<AiUsageSummary> {
+  async log(entry: LogAiRequestInput): Promise<void> {
+    await this.insertRequest('llm', entry);
+  }
+
+  async logMesh(entry: LogMeshAiRequestInput): Promise<void> {
+    await this.insertRequest('mesh', {
+      userId: entry.userId,
+      projectId: entry.projectId,
+      versionId: entry.versionId,
+      prompt: '',
+      model: entry.model,
+      status: entry.status,
+      rawResponse: null,
+      errorMessage: entry.errorMessage,
+      durationMs: entry.durationMs,
+      promptTokens: null,
+      completionTokens: null,
+    });
+  }
+
+  async getUsageSummary(userId: number, requestKind: AiRequestKind): Promise<AiUsageSummary> {
     const aggregateResult = await this.pool.query<UsageAggregateRow>(
       `SELECT
          COUNT(*) AS total_requests,
          COALESCE(SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END), 0) AS success_count,
          COALESCE(SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END), 0) AS error_count,
          COALESCE(SUM(prompt_tokens), 0) AS total_prompt_tokens,
-         COALESCE(SUM(completion_tokens), 0) AS total_completion_tokens
+         COALESCE(SUM(completion_tokens), 0) AS total_completion_tokens,
+         AVG(duration_ms) AS average_latency_ms
        FROM ai_requests
-       WHERE user_id = $1`,
-      [userId],
+       WHERE user_id = $1 AND request_kind = $2`,
+      [userId, requestKind],
     );
 
     const recentResult = await this.pool.query<UsageRecentRow>(
       `SELECT ai_request_id, model, status, prompt_tokens, completion_tokens, duration_ms, created_at
        FROM ai_requests
-       WHERE user_id = $1
+       WHERE user_id = $1 AND request_kind = $2
        ORDER BY created_at DESC, ai_request_id DESC
-       LIMIT $2`,
-      [userId, RECENT_USAGE_LIMIT],
+       LIMIT $3`,
+      [userId, requestKind, RECENT_USAGE_LIMIT],
     );
 
     const aggregateRow = aggregateResult.rows[0];
+    const averageLatencyMs =
+      aggregateRow.average_latency_ms === null
+        ? null
+        : Math.round(Number(aggregateRow.average_latency_ms));
     const recent: AiUsageEntry[] = [];
     for (const row of recentResult.rows) {
       recent.push({
@@ -155,6 +198,7 @@ export class AiRequestModel {
       errorCount: Number(aggregateRow.error_count),
       totalPromptTokens: Number(aggregateRow.total_prompt_tokens),
       totalCompletionTokens: Number(aggregateRow.total_completion_tokens),
+      averageLatencyMs,
       recent,
     };
   }

@@ -140,4 +140,26 @@ export class ImageController {
       next(err);
     }
   };
+
+  destroy = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const userId = requireSessionUserId(req);
+      const imageId = parsePositiveIntId(req.params.imageId, 'Image');
+      const projectId = await this.imageModel.getProjectIdById(imageId);
+      // Normalize NotFoundError so private or foreign images cannot be
+      // distinguished from nonexistent image IDs.
+      try {
+        await this.projectModel.getOwned(projectId, userId);
+      } catch (err) {
+        if (err instanceof NotFoundError) {
+          throw new NotFoundError('Image not found');
+        }
+        throw err;
+      }
+      await this.imageModel.delete(imageId, projectId);
+      res.status(200).json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  };
 }

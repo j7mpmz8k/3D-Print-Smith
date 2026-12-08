@@ -39,7 +39,8 @@
   color: var(--text);
 }
 
-.prompt-mode-tab-active {
+.prompt-mode-tab-active,
+.prompt-mode-tab-active:hover {
   background: var(--surface);
   border-color: var(--border-strong);
   color: var(--accent);
@@ -286,15 +287,27 @@
 
 .prompt-cad-label {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 0.5rem;
   min-width: 0;
   cursor: pointer;
 }
 
 .prompt-cad-label input[type='checkbox'] {
-  margin-top: 0.18rem;
   flex-shrink: 0;
+}
+
+.prompt-cad-name-row {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.prompt-cad-name-row .prompt-attachment-name {
+  min-width: 0;
+  flex: 1;
 }
 
 .prompt-cad-sub {

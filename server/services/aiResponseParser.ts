@@ -1,7 +1,7 @@
 import { UpstreamError } from '../errors';
 import { redactSecret } from './aiSecretRedaction';
 
-const MAX_ERROR_DETAIL_LENGTH = 240;
+const MAX_ERROR_DETAIL_LENGTH = 1000;
 
 interface FencedBlock {
   tag: string;
@@ -258,14 +258,14 @@ export function extractErrorDetail(
       return '';
     }
     // Non-JSON upstream error body in dev/test; fall back to bounded plain text.
-    return redactSecret(trimmed, apiKey).slice(0, MAX_ERROR_DETAIL_LENGTH);
+    return redactSecret(stripControlChars(trimmed), apiKey).slice(0, MAX_ERROR_DETAIL_LENGTH);
   }
   const message = extractParsedErrorMessage(parsed);
   if (message === null) {
     if (isProduction) {
       return '';
     }
-    return redactSecret(trimmed, apiKey).slice(0, MAX_ERROR_DETAIL_LENGTH);
+    return redactSecret(stripControlChars(trimmed), apiKey).slice(0, MAX_ERROR_DETAIL_LENGTH);
   }
   const cleaned = stripControlChars(message).trim();
   return redactSecret(cleaned, apiKey).slice(0, MAX_ERROR_DETAIL_LENGTH);

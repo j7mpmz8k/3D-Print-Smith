@@ -188,7 +188,10 @@ export function createManagedApp(options: AppOptions): ManagedApp {
     '/api/projects',
     createProjectImageRouter(imageController, requireAuth, writeRateLimit),
   );
-  app.use('/api/images', createImageAssetRouter(imageController));
+  app.use(
+    '/api/images',
+    createImageAssetRouter(imageController, requireAuth, writeRateLimit),
+  );
 
   const cadAssetModel = new CadAssetModel(options.pool, options.quotas);
   const cadAssetController = new CadAssetController(cadAssetModel, projectModel);
@@ -196,7 +199,10 @@ export function createManagedApp(options: AppOptions): ManagedApp {
     '/api/projects',
     createProjectCadAssetRouter(cadAssetController, requireAuth, writeRateLimit),
   );
-  app.use('/api/cad-assets', createCadAssetRouter(cadAssetController));
+  app.use(
+    '/api/cad-assets',
+    createCadAssetRouter(cadAssetController, requireAuth, writeRateLimit),
+  );
 
   const cryptoService = new CryptoService(options.encryptionKey);
   const aiSettingsModel = new AiSettingsModel(options.pool, cryptoService);
@@ -253,6 +259,7 @@ export function createManagedApp(options: AppOptions): ManagedApp {
     imageModel,
     cadAssetModel,
     meshAiSettingsModel,
+    aiRequestModel,
     meshAiService,
   );
   app.use(

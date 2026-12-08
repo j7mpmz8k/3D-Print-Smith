@@ -10,6 +10,10 @@ interface ImageResponse {
   image: ImageMeta;
 }
 
+interface DeleteImageResponse {
+  ok: boolean;
+}
+
 export interface ImageMeta {
   imageId: number;
   projectId: number;
@@ -47,5 +51,9 @@ export const imagesApi = {
       body: formData,
     });
     return response.image;
+  },
+
+  async deleteImage(imageId: number): Promise<void> {
+    await requestJson<DeleteImageResponse>(`/api/images/${imageId}`, { method: 'DELETE' });
   },
 };

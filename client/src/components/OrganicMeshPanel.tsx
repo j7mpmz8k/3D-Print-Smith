@@ -38,6 +38,8 @@ interface OrganicMeshPanelProps {
   onClearLaserMarks: () => void;
 }
 
+type OrganicInputMode = 'text' | 'image';
+
 const MAX_ORGANIC_PROMPT_LENGTH = 1000;
 const ORGANIC_PROMPT_PLACEHOLDER = 'Naruto figurine standing on a rock, anime style';
 const DEFAULT_PROGRESS_TEXT = 'Generating organic 3D mesh… this can take 15–90 seconds.';
@@ -61,17 +63,6 @@ function buildOrganicGlbScad(cadAssetId: number): string {
   );
 }
 
-function parseSelectedImageId(rawValue: string): number | null {
-  if (rawValue.length === 0) {
-    return null;
-  }
-  const parsed = Number(rawValue);
-  if (!Number.isInteger(parsed) || parsed <= 0) {
-    return null;
-  }
-  return parsed;
-}
-
 function resolveValidImageId(selectedId: number | null, images: ImageMeta[]): number | null {
   if (selectedId === null) {
     return null;
@@ -85,6 +76,7 @@ function resolveValidImageId(selectedId: number | null, images: ImageMeta[]): nu
 }
 
 export default function OrganicMeshPanel(props: OrganicMeshPanelProps) {
+  const [inputMode, setInputMode] = useState<OrganicInputMode>('text');
   const [prompt, setPrompt] = useState('');
   const [referenceImageId, setReferenceImageId] = useState<number | null>(null);
   const [generating, setGenerating] = useState(false);
@@ -113,6 +105,7 @@ export default function OrganicMeshPanel(props: OrganicMeshPanelProps) {
   }, []);
 
   useEffect(() => {
+    setInputMode('text');
     setPrompt('');
     setReferenceImageId(null);
     setGenerating(false);
@@ -129,14 +122,18 @@ export default function OrganicMeshPanel(props: OrganicMeshPanelProps) {
 
   const validReferenceImageId = resolveValidImageId(referenceImageId, props.images);
   const trimmedPrompt = prompt.trim();
-  const hasInput = trimmedPrompt.length > 0 || validReferenceImageId !== null;
+  const hasInput = inputMode === 'text' ? trimmedPrompt.length > 0 : validReferenceImageId !== null;
 
   function handlePromptChange(event: ChangeEvent<HTMLTextAreaElement>): void {
     setPrompt(event.target.value);
   }
 
-  function handleImageChange(event: ChangeEvent<HTMLSelectElement>): void {
-    setReferenceImageId(parseSelectedImageId(event.target.value));
+  function handleAttachmentChange(imageId: number, roleValue: string): void {
+    if (roleValue === 'reference') {
+      setReferenceImageId(imageId);
+    } else if (referenceImageId === imageId) {
+      setReferenceImageId(null);
+    }
   }
 
   function handleCancel(): void {
@@ -150,7 +147,11 @@ export default function OrganicMeshPanel(props: OrganicMeshPanelProps) {
       return;
     }
     if (!hasInput) {
-      setNotice('Enter a prompt or pick a reference image before generating.');
+      setNotice(
+        inputMode === 'text'
+          ? 'Enter a text description before generating.'
+          : 'Attach a reference image before generating.',
+      );
       return;
     }
     if (props.hasUnsavedCode) {
@@ -176,8 +177,8 @@ export default function OrganicMeshPanel(props: OrganicMeshPanelProps) {
       const result = await generateOrganicMesh(
         targetProjectId,
         {
-          prompt: trimmedPrompt,
-          referenceImageId: validReferenceImageId,
+          prompt: inputMode === 'text' ? trimmedPrompt : '',
+          referenceImageId: inputMode === 'image' ? validReferenceImageId : null,
         },
         controller.signal,
       );
@@ -300,47 +301,97 @@ export default function OrganicMeshPanel(props: OrganicMeshPanelProps) {
         </p>
       )}
 
-      <div className="prompt-field">
-        <label className="field-label" htmlFor="organic-mesh-prompt">
-          Describe the sculpted mesh (optional with image)
-        </label>
-        <textarea
-          id="organic-mesh-prompt"
-          className="prompt-textarea"
-          value={prompt}
-          onChange={handlePromptChange}
-          placeholder={ORGANIC_PROMPT_PLACEHOLDER}
-          maxLength={MAX_ORGANIC_PROMPT_LENGTH}
-          rows={4}
+      <div className="organic-input-mode" role="group" aria-label="Organic 3D input mode">
+        <button
+          type="button"
+          className={`organic-input-mode-btn${inputMode === 'text' ? ' organic-input-mode-btn-active' : ''}`}
+          aria-pressed={inputMode === 'text'}
           disabled={generating}
-        />
-        <span className="prompt-counter muted">
-          {prompt.length} / {MAX_ORGANIC_PROMPT_LENGTH} characters
-        </span>
+          onClick={() => setInputMode('text')}
+        >
+          Text-to-3D
+        </button>
+        <button
+          type="button"
+          className={`organic-input-mode-btn${inputMode === 'image' ? ' organic-input-mode-btn-active' : ''}`}
+          aria-pressed={inputMode === 'image'}
+          disabled={generating}
+          onClick={() => setInputMode('image')}
+        >
+          Image-to-3D
+        </button>
       </div>
 
-      <div className="prompt-field">
-        <label className="field-label" htmlFor="organic-mesh-reference-image">
-          Reference image
-        </label>
-        <select
-          id="organic-mesh-reference-image"
-          className="organic-mesh-select"
-          value={validReferenceImageId === null ? '' : String(validReferenceImageId)}
-          onChange={handleImageChange}
-          disabled={generating}
-        >
-          <option value="">None (Text-to-3D)</option>
-          {props.images.map((image) => (
-            <option key={image.imageId} value={String(image.imageId)}>
-              {image.originalFilename}
-            </option>
-          ))}
-        </select>
+      {inputMode === 'text' && (
+        <div className="prompt-field">
+          <label className="field-label" htmlFor="organic-mesh-prompt">
+            Describe the sculpted mesh
+          </label>
+          <textarea
+            id="organic-mesh-prompt"
+            className="prompt-textarea"
+            value={prompt}
+            onChange={handlePromptChange}
+            placeholder={ORGANIC_PROMPT_PLACEHOLDER}
+            maxLength={MAX_ORGANIC_PROMPT_LENGTH}
+            rows={4}
+            disabled={generating}
+          />
+          <span className="prompt-counter muted">
+            {prompt.length} / {MAX_ORGANIC_PROMPT_LENGTH} characters
+          </span>
+        </div>
+      )}
+
+      {inputMode === 'image' && props.images.length > 0 && (
+        <div className="prompt-attachments">
+          <div className="prompt-attachments-head">
+            <span className="field-label">Attachments</span>
+            <span className="prompt-caps muted">
+              {`Reference ${validReferenceImageId !== null ? 1 : 0}/1`}
+            </span>
+          </div>
+          <ul className="prompt-attachment-list">
+            {props.images.map((image) => {
+              const isSelected = image.imageId === validReferenceImageId;
+              return (
+                <li key={image.imageId} className="prompt-attachment">
+                  <img
+                    src={image.url}
+                    alt={image.originalFilename}
+                    className="prompt-attachment-thumb"
+                    loading="lazy"
+                  />
+                  <div className="prompt-attachment-meta">
+                    <span className="prompt-attachment-name" title={image.originalFilename}>
+                      {image.originalFilename}
+                    </span>
+                    <select
+                      className="prompt-role-select"
+                      value={isSelected ? 'reference' : 'none'}
+                      onChange={(event) => handleAttachmentChange(image.imageId, event.target.value)}
+                      disabled={generating}
+                      aria-label={`Attachment role for ${image.originalFilename} (Organic 3D)`}
+                    >
+                      <option value="none">Not attached</option>
+                      <option value="reference">Reference</option>
+                    </select>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+          <p className="prompt-attachment-hint muted">
+            Sculpts a 3D mesh directly from the attached image (no text prompt is used in Image-to-3D mode).
+          </p>
+        </div>
+      )}
+
+      {inputMode === 'image' && props.images.length === 0 && (
         <p className="prompt-attachment-hint muted">
-          Pick an uploaded project image for Image-to-3D, or leave blank for Text-to-3D.
+          Upload a project image in the Images panel on the left, then attach it here to sculpt a 3D mesh directly from that image.
         </p>
-      </div>
+      )}
 
       <div className="prompt-actions organic-mesh-actions">
         {generating ? (

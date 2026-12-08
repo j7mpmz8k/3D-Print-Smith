@@ -57,6 +57,11 @@ export const thumbnailUpload = createSingleUploadMiddleware(
   'Thumbnail is too large (maximum 2 MB)',
 );
 
+export const cadThumbnailUpload = createSingleUploadMiddleware(
+  thumbnailMulter.single('file'),
+  'Thumbnail is too large (maximum 2 MB)',
+);
+
 export const cadAssetUpload = createSingleUploadMiddleware(
   cadAssetMulter.single('file'),
   'CAD file is too large (maximum 25 MB)',

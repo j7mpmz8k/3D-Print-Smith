@@ -177,9 +177,7 @@ export default function MeshAiSettingsForm() {
             )}
             {provider === 'self_hosted' && (
               <p className="preset-note">
-                Connect to a local Hunyuan3D server (e.g. via SSH tunnel{' '}
-                <code className="mesh-preset-code">ssh -L 8085:127.0.0.1:8085 pc</code>
-                ). Leave API key blank for keyless local servers.
+                Connect to a local Hunyuan3D server on this machine. Leave API key blank for keyless local servers.
               </p>
             )}
 

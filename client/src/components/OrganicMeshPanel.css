@@ -13,26 +13,41 @@
   border-radius: var(--radius-sm);
 }
 
-.organic-mesh-select {
-  width: 100%;
-  padding: 0.45rem 0.65rem;
-  background: var(--surface);
-  border: 1px solid var(--border-strong);
+.organic-input-mode {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.25rem;
+  padding: 0.2rem;
+  border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  color: var(--text);
-  font-size: 0.86rem;
-  transition: border-color 140ms ease, box-shadow 140ms ease;
-}
-
-.organic-mesh-select:focus {
-  outline: none;
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-ring);
-}
-
-.organic-mesh-select:disabled {
   background: var(--bg);
+}
+
+.organic-input-mode-btn {
+  padding: 0.34rem 0.5rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
   color: var(--text-muted);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.organic-input-mode-btn:hover:not(:disabled) {
+  color: var(--text);
+}
+
+.organic-input-mode-btn-active,
+.organic-input-mode-btn-active:hover:not(:disabled) {
+  background: var(--surface);
+  border-color: var(--border-strong);
+  color: var(--accent);
+}
+
+.organic-input-mode-btn:disabled {
+  opacity: 0.55;
   cursor: not-allowed;
 }
 

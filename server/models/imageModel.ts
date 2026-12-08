@@ -100,6 +100,19 @@ function toProjectImageData(row: ProjectImageRow): ProjectImageData {
   };
 }
 
+function isVersionImageForeignKeyViolation(err: unknown): boolean {
+  if (typeof err !== 'object' || err === null || !('code' in err)) {
+    return false;
+  }
+  if (err.code !== '23503') {
+    return false;
+  }
+  if ('constraint' in err && err.constraint !== undefined) {
+    return err.constraint === 'version_images_image_id_fkey';
+  }
+  return true;
+}
+
 export class ImageModel {
   private pool: Pool;
   private quotas: StorageQuotas;
@@ -249,5 +262,37 @@ export class ImageModel {
       ordered.push(found);
     }
     return ordered;
+  }
+
+  async delete(imageId: number, projectId: number): Promise<void> {
+    const referenced = await this.pool.query(
+      'SELECT 1 FROM version_images WHERE image_id = $1 LIMIT 1',
+      [imageId],
+    );
+    if (referenced.rows.length > 0) {
+      throw new ConflictError(
+        'This image is referenced by a saved version and cannot be deleted',
+      );
+    }
+
+    let rowCount: number | null;
+    try {
+      const result = await this.pool.query(
+        'DELETE FROM images WHERE image_id = $1 AND project_id = $2',
+        [imageId, projectId],
+      );
+      rowCount = result.rowCount;
+    } catch (err) {
+      if (isVersionImageForeignKeyViolation(err)) {
+        throw new ConflictError(
+          'This image is referenced by a saved version and cannot be deleted',
+        );
+      }
+      throw err;
+    }
+
+    if (rowCount === 0) {
+      throw new NotFoundError('Image not found');
+    }
   }
 }

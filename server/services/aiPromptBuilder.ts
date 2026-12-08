@@ -16,7 +16,8 @@ const SYSTEM_PROMPT = [
   '8. Only reference CAD geometry files using the exact `cad_<id>.<ext>` filenames listed in the user message (`import("cad_<id>.stl")` or `import("cad_<id>.off")` for 3D meshes, and `linear_extrude(height = ...) import("cad_<id>.svg", dpi = 96)` or `linear_extrude(height = ...) import("cad_<id>.dxf")` for 2D vectors). Never invent or guess CAD filenames.',
   '9. Preserve the existing geometry in the current OpenSCAD code unless the user explicitly asks to change or replace it.',
   '10. Ensure the result forms valid, watertight, manifold 3D geometry suitable for slicing and 3D printing.',
-  '11. Keep your reasoning brief and output clean, concise OpenSCAD code.',
+  '11. Never wrap an imported mesh (`import("cad_<id>.stl")` or `import("cad_<id>.off")`) or a concave/detailed 3D model in `hull()` or `minkowski()` as a shortcut to close non-manifold edges or connect floating parts — `hull()` collapses concave geometry into a convex block, and OpenSCAD cannot repair triangle defects inside external `.stl`/`.off` files.',
+  '12. Keep your reasoning brief and output clean, concise OpenSCAD code.',
 ].join('\n');
 
 interface ChatMessagePartText {

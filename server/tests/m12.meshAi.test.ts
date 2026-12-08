@@ -15,6 +15,7 @@ const TEST_ENCRYPTION_KEY =
 const TEST_TIMEOUT_MS = 10000;
 
 interface MeshAppConfig {
+  aiFetch?: typeof fetch;
   meshAiFetch: typeof fetch;
   meshAiTimeoutMs?: number;
   meshAiPollIntervalMs?: number;
@@ -28,7 +29,7 @@ function createMeshTestApp(pool: Pool, config: MeshAppConfig): Express {
     sessionSecret: 'mesh-ai-test-session-secret',
     encryptionKey: TEST_ENCRYPTION_KEY,
     aiTimeoutMs: TEST_TIMEOUT_MS,
-    aiFetch: globalThis.fetch,
+    aiFetch: config.aiFetch === undefined ? globalThis.fetch : config.aiFetch,
     meshAiFetch: config.meshAiFetch,
     meshAiTimeoutMs:
       config.meshAiTimeoutMs === undefined ? TEST_TIMEOUT_MS : config.meshAiTimeoutMs,
@@ -567,11 +568,11 @@ describe('Milestone 12 organic 3D mesh generation API', () => {
     assert.equal(textGenRes.body.version.cadAssets[0].cadAssetId, cadAssetId);
     assert.deepEqual(observedBodies[0], { prompt: 'Low Poly Dragon!', imageDataUrl: null });
 
-    // 2. Image-to-3D self_hosted generation (image-only)
+    // 2. Image-to-3D self_hosted generation (image-only derives filename from reference image)
     const pngBytes = buildMinimalPng(16, 16);
     const imgUpload = await alice
       .post(`/api/projects/${projectId}/images`)
-      .attach('file', pngBytes, { filename: 'sketch.png', contentType: 'image/png' });
+      .attach('file', pngBytes, { filename: 'rasenshuriken-1.webp', contentType: 'image/png' });
     assert.equal(imgUpload.status, 201);
     const imageId = Number(imgUpload.body.image.imageId);
 
@@ -580,10 +581,22 @@ describe('Milestone 12 organic 3D mesh generation API', () => {
       .send({ referenceImageId: imageId });
     assert.equal(imgGenRes.status, 201);
     assert.equal(imgGenRes.body.kind, 'version');
-    assert.equal(imgGenRes.body.cadAsset.originalFilename, 'organic-mesh.stl');
+    assert.equal(imgGenRes.body.cadAsset.originalFilename, 'rasenshuriken-1-3d.stl');
     assert.equal(observedBodies[1].prompt, null);
     assert.ok(String(observedBodies[1].imageDataUrl).startsWith('data:image/png;base64,'));
     assert.deepEqual(imgGenRes.body.version.images, [{ imageId, role: 'reference' }]);
+
+    // Unusable reference image filename falls back to organic-mesh.stl
+    const symbolImgUpload = await alice
+      .post(`/api/projects/${projectId}/images`)
+      .attach('file', pngBytes, { filename: '!!!.png', contentType: 'image/png' });
+    assert.equal(symbolImgUpload.status, 201);
+    const symbolImgId = Number(symbolImgUpload.body.image.imageId);
+    const fallbackNameRes = await alice
+      .post(`/api/projects/${projectId}/mesh-ai`)
+      .send({ referenceImageId: symbolImgId });
+    assert.equal(fallbackNameRes.status, 201);
+    assert.equal(fallbackNameRes.body.cadAsset.originalFilename, 'organic-mesh.stl');
 
     // 3. Invalid STL from upstream -> 502
     returnInvalidStl = true;
@@ -715,7 +728,16 @@ describe('Milestone 12 organic 3D mesh generation API', () => {
     assert.equal(imgRes.status, 200);
     assert.equal(imgRes.body.kind, 'glb');
     assert.equal(imgRes.body.provider, 'meshy');
+    assert.equal(imgRes.body.filename, 'stylized-owl.glb');
     assert.equal(imgRes.body.glbBase64, sampleGlb.toString('base64'));
+
+    // Image-only remote GLB derives filename from reference image
+    const imgOnlyRes = await alice
+      .post(`/api/projects/${projectId}/mesh-ai`)
+      .send({ referenceImageId: imageId });
+    assert.equal(imgOnlyRes.status, 200);
+    assert.equal(imgOnlyRes.body.kind, 'glb');
+    assert.equal(imgOnlyRes.body.filename, 'owl-3d.glb');
 
     // 3. Download URL SSRF (AWS IMDS 169.254.169.254) -> blocked with 400 and never fetched!
     glbDownloadUrl = 'http://169.254.169.254/latest/meta-data/iam/security-credentials/';
@@ -838,7 +860,7 @@ describe('Milestone 12 organic 3D mesh generation API', () => {
     assert.equal(imgRes.status, 200);
     assert.equal(imgRes.body.kind, 'glb');
     assert.equal(imgRes.body.provider, 'tripo');
-    assert.equal(imgRes.body.filename, 'organic-mesh.glb');
+    assert.equal(imgRes.body.filename, 'knight-3d.glb');
     assert.equal(imgRes.body.glbBase64, sampleGlb.toString('base64'));
 
     // 3. Download URL SSRF -> 400 and never fetched
@@ -1035,5 +1057,328 @@ describe('Milestone 12 organic 3D mesh generation API', () => {
       .post(`/api/projects/${projectId}/mesh-ai`)
       .send({ prompt: 'slow mesh' });
     assert.equal(timeoutRes.status, 504);
+  });
+
+  it('logs Organic 3D usage separately from LLM usage, computes averageLatencyMs, redacts secrets, and isolates users', async () => {
+    const validStl = buildMinimalBinaryStl();
+    const sampleGlb = buildMinimalGlb();
+    const meshySecret = 'msy_usage_secret_9999';
+    const sensitivePrompt = 'PRIVATE_DRAGON_SCULPT_PROMPT_12345';
+    let failNextMeshyText = false;
+
+    const llmStubFetch: typeof fetch = () => {
+      return Promise.resolve(
+        jsonResponse(
+          {
+            choices: [
+              {
+                message: {
+                  role: 'assistant',
+                  content: '```openscad\ncube([15, 15, 15]);\n```',
+                },
+              },
+            ],
+            usage: {
+              prompt_tokens: 250,
+              completion_tokens: 100,
+            },
+          },
+          200,
+        ),
+      );
+    };
+
+    const meshStubFetch: typeof fetch = (input, init) => {
+      const url = String(input);
+      const method = init !== undefined && init.method !== undefined ? init.method : 'GET';
+
+      if (url === 'https://gpu.example.com/generate' && method === 'POST') {
+        return Promise.resolve(
+          new Response(Uint8Array.from(validStl), {
+            status: 200,
+            headers: { 'Content-Type': 'application/octet-stream' },
+          }),
+        );
+      }
+      if (url === 'https://api.meshy.ai/openapi/v2/image-to-3d' && method === 'POST') {
+        return Promise.resolve(jsonResponse({ result: 'meshy-usage-img' }, 202));
+      }
+      if (url === 'https://api.meshy.ai/openapi/v2/image-to-3d/meshy-usage-img') {
+        return Promise.resolve(
+          jsonResponse(
+            { status: 'SUCCEEDED', model_urls: { glb: 'https://assets.meshy.ai/models/owl.glb' } },
+            200,
+          ),
+        );
+      }
+      if (url === 'https://api.meshy.ai/openapi/v2/text-to-3d' && method === 'POST') {
+        if (failNextMeshyText) {
+          return Promise.resolve(
+            jsonResponse({ message: `Rejected API key ${meshySecret}` }, 500),
+          );
+        }
+        return Promise.resolve(jsonResponse({ result: 'meshy-usage-txt' }, 202));
+      }
+      if (url === 'https://api.tripo3d.ai/v2/openapi/task' && method === 'POST') {
+        return Promise.resolve(jsonResponse({ code: 0, data: { task_id: 'tripo-usage-1' } }, 200));
+      }
+      if (url === 'https://api.tripo3d.ai/v2/openapi/task/tripo-usage-1') {
+        return Promise.resolve(
+          jsonResponse(
+            {
+              code: 0,
+              data: {
+                status: 'success',
+                output: { model: 'https://cdn.tripo3d.ai/models/hero.glb' },
+              },
+            },
+            200,
+          ),
+        );
+      }
+      if (
+        url === 'https://assets.meshy.ai/models/owl.glb' ||
+        url === 'https://cdn.tripo3d.ai/models/hero.glb'
+      ) {
+        return Promise.resolve(
+          new Response(Uint8Array.from(sampleGlb), {
+            status: 200,
+            headers: { 'Content-Type': 'model/gltf-binary' },
+          }),
+        );
+      }
+      return Promise.resolve(jsonResponse({ error: `Unexpected URL ${url}` }, 404));
+    };
+
+    const app = createMeshTestApp(pool, {
+      aiFetch: llmStubFetch,
+      meshAiFetch: meshStubFetch,
+      meshAiPollIntervalMs: 5,
+    });
+    const alice = await signUp(app, 'usage_alice');
+    const bob = await signUp(app, 'usage_bob');
+    const projectId = await createProject(alice, 'Usage Tabs Project');
+
+    // Validation 400s before provider execution must not log mesh usage rows
+    assert.equal(
+      (await alice.post(`/api/projects/${projectId}/mesh-ai`).send({ prompt: 'unconfigured' }))
+        .status,
+      400,
+    );
+
+    await alice.put('/api/settings/ai').send({
+      baseUrl: 'https://llm.example.com/v1',
+      model: 'gpt-4o-mini',
+      apiKey: 'sk-llm-usage-1234',
+    });
+    assert.equal(
+      (await alice.post(`/api/projects/${projectId}/ai`).send({ prompt: 'Make a 15mm cube' }))
+        .status,
+      201,
+    );
+
+    // 1. Self-hosted Text-to-3D success
+    await alice.put('/api/settings/mesh-ai').send({
+      provider: 'self_hosted',
+      baseUrl: 'https://gpu.example.com',
+      apiKey: '',
+    });
+    assert.equal((await alice.post(`/api/projects/${projectId}/mesh-ai`).send({})).status, 400);
+    const selfRes = await alice
+      .post(`/api/projects/${projectId}/mesh-ai`)
+      .send({ prompt: sensitivePrompt });
+    assert.equal(selfRes.status, 201);
+
+    // 2. Meshy Image-to-3D success
+    const imgUpload = await alice
+      .post(`/api/projects/${projectId}/images`)
+      .attach('file', buildMinimalPng(12, 12), { filename: 'ref.png', contentType: 'image/png' });
+    assert.equal(imgUpload.status, 201);
+    const imageId = Number(imgUpload.body.image.imageId);
+
+    await alice.put('/api/settings/mesh-ai').send({
+      provider: 'meshy',
+      baseUrl: 'https://api.meshy.ai',
+      apiKey: meshySecret,
+    });
+    const meshyImgRes = await alice
+      .post(`/api/projects/${projectId}/mesh-ai`)
+      .send({ referenceImageId: imageId });
+    assert.equal(meshyImgRes.status, 200);
+
+    // 3. Meshy Text-to-3D upstream error with secret redaction
+    failNextMeshyText = true;
+    const meshyErrRes = await alice
+      .post(`/api/projects/${projectId}/mesh-ai`)
+      .send({ prompt: sensitivePrompt });
+    assert.equal(meshyErrRes.status, 502);
+    failNextMeshyText = false;
+
+    // 4. Tripo3D Text-to-3D success
+    await alice.put('/api/settings/mesh-ai').send({
+      provider: 'tripo',
+      baseUrl: 'https://api.tripo3d.ai',
+      apiKey: 'tsk_usage_tripo_5555',
+    });
+    const tripoRes = await alice
+      .post(`/api/projects/${projectId}/mesh-ai`)
+      .send({ prompt: 'Chibi knight figurine' });
+    assert.equal(tripoRes.status, 200);
+
+    // Inspect DB rows directly to ensure zero raw prompt/image storage and full secret redaction
+    const meshDbRows = await pool.query<{
+      request_kind: string;
+      prompt: string;
+      model: string;
+      status: string;
+      raw_response: string | null;
+      error_message: string | null;
+      prompt_tokens: number | null;
+      completion_tokens: number | null;
+    }>(
+      `SELECT request_kind, prompt, model, status, raw_response, error_message, prompt_tokens, completion_tokens
+       FROM ai_requests
+       WHERE project_id = $1 AND request_kind = 'mesh'
+       ORDER BY ai_request_id ASC`,
+      [projectId],
+    );
+    assert.equal(meshDbRows.rows.length, 4);
+    for (const row of meshDbRows.rows) {
+      assert.equal(row.request_kind, 'mesh');
+      assert.equal(row.prompt, '');
+      assert.equal(row.raw_response, null);
+      assert.equal(row.prompt_tokens, null);
+      assert.equal(row.completion_tokens, null);
+      const serialized = JSON.stringify(row);
+      assert.equal(serialized.includes(sensitivePrompt), false);
+      assert.equal(serialized.includes('data:image/'), false);
+      assert.equal(serialized.includes(meshySecret), false);
+    }
+    const errRow = meshDbRows.rows[2];
+    assert.equal(errRow.status, 'error');
+    assert.ok(errRow.error_message !== null && errRow.error_message.includes('[REDACTED]'));
+
+    // Default and ?kind=llm return ONLY LLM rows
+    const defaultUsage = await alice.get('/api/settings/ai/usage');
+    assert.equal(defaultUsage.status, 200);
+    const explicitLlmUsage = await alice.get('/api/settings/ai/usage?kind=llm');
+    assert.equal(explicitLlmUsage.status, 200);
+    assert.deepEqual(explicitLlmUsage.body, defaultUsage.body);
+    assert.equal(defaultUsage.body.usage.totalRequests, 1);
+    assert.equal(defaultUsage.body.usage.successCount, 1);
+    assert.equal(defaultUsage.body.usage.errorCount, 0);
+    assert.equal(defaultUsage.body.usage.totalPromptTokens, 250);
+    assert.equal(defaultUsage.body.usage.totalCompletionTokens, 100);
+    assert.equal(typeof defaultUsage.body.usage.averageLatencyMs, 'number');
+    assert.equal(defaultUsage.body.usage.recent.length, 1);
+    assert.equal(defaultUsage.body.usage.recent[0].model, 'gpt-4o-mini');
+
+    // ?kind=mesh returns ONLY Organic 3D rows with averageLatencyMs
+    const meshUsageRes = await alice.get('/api/settings/ai/usage?kind=mesh');
+    assert.equal(meshUsageRes.status, 200);
+    const meshUsage = meshUsageRes.body.usage as {
+      totalRequests: number;
+      successCount: number;
+      errorCount: number;
+      totalPromptTokens: number;
+      totalCompletionTokens: number;
+      averageLatencyMs: number | null;
+      recent: Array<{
+        model: string;
+        status: string;
+        promptTokens: number | null;
+        completionTokens: number | null;
+        durationMs: number;
+      }>;
+    };
+    assert.equal(meshUsage.totalRequests, 4);
+    assert.equal(meshUsage.successCount, 3);
+    assert.equal(meshUsage.errorCount, 1);
+    assert.equal(meshUsage.totalPromptTokens, 0);
+    assert.equal(meshUsage.totalCompletionTokens, 0);
+    assert.equal(typeof meshUsage.averageLatencyMs, 'number');
+    assert.ok((meshUsage.averageLatencyMs as number) >= 0);
+    assert.deepEqual(
+      meshUsage.recent.map((entry) => ({ model: entry.model, status: entry.status })),
+      [
+        { model: 'Tripo3D (Text-to-3D)', status: 'success' },
+        { model: 'Meshy (Text-to-3D)', status: 'error' },
+        { model: 'Meshy (Image-to-3D)', status: 'success' },
+        { model: 'Self-Hosted Hunyuan3D (Text-to-3D)', status: 'success' },
+      ],
+    );
+    assert.equal(JSON.stringify(meshUsage).includes(meshySecret), false);
+    assert.equal(JSON.stringify(meshUsage).includes(sensitivePrompt), false);
+
+    // Invalid kind -> 400 JSON
+    const badKindRes = await alice.get('/api/settings/ai/usage?kind=bogus');
+    assert.equal(badKindRes.status, 400);
+    assert.deepEqual(Object.keys(badKindRes.body), ['error']);
+
+    // Cross-user isolation on ?kind=mesh
+    const bobMeshUsage = await bob.get('/api/settings/ai/usage?kind=mesh');
+    assert.equal(bobMeshUsage.status, 200);
+    assert.deepEqual(bobMeshUsage.body, {
+      usage: {
+        totalRequests: 0,
+        successCount: 0,
+        errorCount: 0,
+        totalPromptTokens: 0,
+        totalCompletionTokens: 0,
+        averageLatencyMs: null,
+        recent: [],
+      },
+    });
+  });
+
+  it('preserves full upstream Mesh AI error details past 240 chars up to 1000 chars while stripping control chars and redacting secrets', async () => {
+    const secretKey = 'self_secret_token_7788';
+    const longGpuErrorTail =
+      'unallocated. See documentation for Memory Management and PYTORCH_HIP_ALLOC_CONF.';
+    const longGpuError =
+      'Mesh generation failed: HIP out of memory. Tried to allocate 30.00 MiB. ' +
+      'GPU 0 has a total capacity of 31.86 GiB of which 20.26 GiB is free. ' +
+      'Of the allocated memory 9.63 GiB is allocated by PyTorch, and 277.70 MiB is reserved by PyTorch but ' +
+      `\u0007token=${secretKey} ${longGpuErrorTail}`;
+    assert.ok(longGpuError.length > 300, 'test fixture must exceed legacy 240-char cap');
+
+    let returnOversized = false;
+    const stubFetch: typeof fetch = () => {
+      if (returnOversized) {
+        return Promise.resolve(jsonResponse({ detail: 'Z'.repeat(1500) }, 500));
+      }
+      return Promise.resolve(jsonResponse({ detail: longGpuError }, 500));
+    };
+
+    const app = createMeshTestApp(pool, { meshAiFetch: stubFetch });
+    const alice = await signUp(app, 'long_err_alice');
+    const projectId = await createProject(alice, 'Long Error Details');
+
+    await alice.put('/api/settings/mesh-ai').send({
+      provider: 'self_hosted',
+      baseUrl: 'https://gpu.example.com',
+      apiKey: secretKey,
+    });
+
+    const longRes = await alice
+      .post(`/api/projects/${projectId}/mesh-ai`)
+      .send({ prompt: 'detailed figurine' });
+    assert.equal(longRes.status, 502);
+    const longErrMsg = String(longRes.body.error);
+    assert.ok(
+      longErrMsg.includes(longGpuErrorTail),
+      `upstream error past 240 chars must not be truncated mid-sentence, got: ${longErrMsg}`,
+    );
+    assert.equal(longErrMsg.includes('\u0007'), false, 'control chars must be stripped');
+    assert.equal(longErrMsg.includes(secretKey), false, 'API key must be redacted');
+    assert.ok(longErrMsg.includes('[REDACTED]'), 'redaction marker must be present');
+
+    returnOversized = true;
+    const hugeRes = await alice
+      .post(`/api/projects/${projectId}/mesh-ai`)
+      .send({ prompt: 'oversized error' });
+    assert.equal(hugeRes.status, 502);
+    const hugeErrMsg = String(hugeRes.body.error);
+    assert.equal(hugeErrMsg, `Mesh AI provider returned status 500: ${'Z'.repeat(1000)}`);
   });
 });

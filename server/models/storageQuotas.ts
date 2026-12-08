@@ -30,7 +30,7 @@ export async function getUserStorageBytes(db: Queryable, userId: number): Promis
          0
        ) AS image_bytes,
        COALESCE(
-         (SELECT SUM(octet_length(ca.data))
+         (SELECT SUM(octet_length(ca.data) + COALESCE(octet_length(ca.thumbnail), 0))
           FROM cad_assets ca
           JOIN projects p ON p.project_id = ca.project_id
           WHERE p.owner_user_id = $1),

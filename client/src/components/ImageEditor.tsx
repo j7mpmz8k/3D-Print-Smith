@@ -28,6 +28,8 @@ interface Point {
   y: number;
 }
 
+const DEFAULT_TOOL_MODE: EditorToolMode = 'erase';
+
 const DEFAULT_ADJUSTMENTS: ImageAdjustments = {
   brightness: 0,
   contrast: 0,
@@ -79,7 +81,7 @@ function normalizeCropRect(
 
 export default function ImageEditor(props: ImageEditorProps) {
   const onClose = props.onClose;
-  const [mode, setMode] = useState<EditorToolMode>('erase');
+  const [mode, setMode] = useState<EditorToolMode>(DEFAULT_TOOL_MODE);
   const [brushSize, setBrushSize] = useState(24);
   const [wandTolerance, setWandTolerance] = useState(32);
   const [drawColor, setDrawColor] = useState<DrawBrushColor>('#000000');
@@ -186,15 +188,33 @@ export default function ImageEditor(props: ImageEditorProps) {
 
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent): void {
-      if (event.key === 'Escape' && !saving) {
-        onClose();
+      if (event.key !== 'Escape' || saving) {
+        return;
       }
+      if (mode === 'crop' || cropRect !== null) {
+        event.preventDefault();
+        event.stopPropagation();
+        cropStartRef.current = null;
+        setCropRect(null);
+        setMode(DEFAULT_TOOL_MODE);
+        return;
+      }
+      onClose();
     }
     window.addEventListener('keydown', handleKeyDown);
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [saving, onClose]);
+  }, [saving, mode, cropRect, onClose]);
+
+  function handleCancelCrop(): void {
+    if (saving) {
+      return;
+    }
+    cropStartRef.current = null;
+    setCropRect(null);
+    setMode(DEFAULT_TOOL_MODE);
+  }
 
   function handleModeChange(nextMode: EditorToolMode): void {
     activeStrokeRef.current = 'none';
@@ -203,6 +223,11 @@ export default function ImageEditor(props: ImageEditorProps) {
     if (session !== null) {
       session.endEraseStroke();
       session.endDrawStroke();
+    }
+    if (nextMode === 'crop' && mode === 'crop') {
+      setCropRect(null);
+      setMode(DEFAULT_TOOL_MODE);
+      return;
     }
     if (nextMode !== 'crop') {
       setCropRect(null);
@@ -618,14 +643,24 @@ export default function ImageEditor(props: ImageEditorProps) {
                       ? 'Drag a rectangle on the image to crop.'
                       : `Selection: ${cropRect.width} × ${cropRect.height} px`}
                   </p>
-                  <button
-                    type="button"
-                    className="btn btn-primary image-editor-crop-apply"
-                    onClick={handleApplyCrop}
-                    disabled={cropRect === null || !hasReadyCanvas || saving}
-                  >
-                    Apply Crop
-                  </button>
+                  <div className="image-editor-crop-actions">
+                    <button
+                      type="button"
+                      className="btn btn-primary image-editor-crop-apply"
+                      onClick={handleApplyCrop}
+                      disabled={cropRect === null || !hasReadyCanvas || saving}
+                    >
+                      Apply Crop
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost image-editor-crop-cancel"
+                      onClick={handleCancelCrop}
+                      disabled={saving}
+                    >
+                      Cancel Crop
+                    </button>
+                  </div>
                 </>
               )}
 

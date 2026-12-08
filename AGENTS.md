@@ -19,7 +19,7 @@ Every change must pass these commands from the repo root:
 | `npm run typecheck` | Run `tsc --noEmit` (`strict: true`) — must pass with 0 errors |
 | `npm run lint` | Run `eslint --no-error-on-unmatched-pattern client server` — must pass with 0 errors |
 | `npm run build` | Build production Vite SPA into `dist/` |
-| `npm test` | Run `tsx --test --test-concurrency=1 server/tests/*.test.ts` (367 tests / 95 suites across 33 test files) |
+| `npm test` | Run `tsx --test --test-concurrency=1 server/tests/*.test.ts` (375 tests / 95 suites across 33 test files) |
 | `npm run test:e2e` | Run 12-journey Playwright Chromium E2E suite (`server/e2e/smoke.ts`) against `TEST_DATABASE_URL` |
 
 **Rubric constraint:** No Docker. PostgreSQL is the only non-npm dependency. The four commands `npm install`, `npm run migrate`, `npm run client-dev`, and `npm run server-dev` must work cleanly from a fresh zip extraction.
@@ -31,7 +31,7 @@ Every change must pass these commands from the repo root:
 - **NEVER** inspect, read, view, parse, print, edit, or log `.env` or any file matching `*.env*`.
 - **NEVER** run terminal commands (`cat`, `grep`, `awk`, `head`, `tail`, etc.) targeting `.env` files. Read `.env.example` when you need environment variable names.
 - **Parameterized SQL only** (`$1, $2, ...`) — never interpolate user input into SQL strings.
-- **Never expose API keys:** `user_ai_settings` keys are encrypted at rest (AES-256-GCM via `CryptoService`), decrypted only inside an active LLM request, never logged, and never returned in API responses (only `hasKey` and `keyLast4`).
+- **Never expose API keys:** `user_ai_settings` and `user_mesh_ai_settings` keys are encrypted at rest (AES-256-GCM via `CryptoService`), decrypted only inside an active LLM/mesh request, never logged, and never returned in API responses (only `hasKey` and `keyLast4`). `ai_requests` rows for `request_kind = 'mesh'` record only provider/mode metadata, status, latency, and secret-redacted errors (zero raw prompt or image bytes persisted).
 - **Private projects return `404` (never `403`)** to non-owners so existence is not leaked.
 - **Every query** touching projects, versions, images, or CAD assets must enforce ownership or `visibility = 'public'`.
 - **SSRF, CSRF, rate limits & quotas:** Outbound AI HTTP calls validate URLs and pin DNS IPv4/IPv6 addresses via `server/services/urlSafety.ts` (`createPinnedSafeFetch`); mutating `/api` routes enforce `csrfGuard` (`aiModelsCsrfGuard` on `GET /api/settings/ai/models`); auth, write, and AI routes use sliding-window `RateLimiter`; `storageQuotas.ts` enforces per-user/project count and 250 MB `bytea` limits; `/api/*` and production private binary assets return `Cache-Control: no-store`.
@@ -72,14 +72,14 @@ Every change must pass these commands from the repo root:
 
 - **Backend (Layered API MVC):** `routes/` → `controllers/` → `models/` & `services/` (plus `middleware/`, `sessionHelpers.ts`, `models/storageQuotas.ts`, `models/textValidation.ts`, `models/aiSettingsValidation.ts`).
   - Routes contain only URL wiring and middleware (including `meshAiRoutes.ts` for `/api/settings/mesh-ai` and `/api/projects/:projectId/mesh-ai`).
-  - Controllers contain only HTTP input parsing, delegating to models/services, and writing status + JSON responses (never raw SQL; includes `meshAiController.ts`).
-  - Models own SQL queries and DB integrity rules (`version_number`, `geometry`/CAD link derivation, SQL-side remix cloning, storage quotas, `AiSettingsModel`, `MeshAiSettingsModel`, shared `aiSettingsValidation.ts`).
-  - Services own non-DB or external logic (`CryptoService`, `AiService` + submodules, `MeshAiService` + `meshAiProviders.ts` + `meshAiHttp.ts`, `ScadParser`, `urlSafety`, `cadValidation`, `imageHeader`).
-  - Only `GET /api/images/:imageId`, `GET /api/versions/:versionId/thumbnail`, and `GET /api/cad-assets/:cadAssetId` (`application/octet-stream` + `attachment` + `nosniff`) return raw binary bytes. Every other endpoint (including uploads and all error responses) returns JSON.
+  - Controllers contain only HTTP input parsing, delegating to models/services, and writing status + JSON responses (never raw SQL; includes `ImageController.destroy`, `CadAssetController` thumbnail/destroy, `SettingsController.getUsage` `?kind=llm|mesh`, `AiController` geometry image auto-merge, and `meshAiController.ts` with mesh usage logging & `<slug>-3d.stl`/`glb` filenames).
+  - Models own SQL queries and DB integrity rules (`version_number`, `geometry`/CAD link derivation, SQL-side remix cloning, storage quotas including `cad_assets.thumbnail`, `ImageModel.delete`/`CadAssetModel.delete` `409 Conflict` guards, `CadAssetModel` thumbnail storage/fallback, `AiSettingsModel`, `MeshAiSettingsModel`, `AiRequestModel` `request_kind` + `averageLatencyMs`, and shared `aiSettingsValidation.ts`).
+  - Services own non-DB or external logic (`CryptoService`, `AiService` + submodules including `aiPromptBuilder.ts` Rule #11, `MeshAiService` + `meshAiProviders.ts` + `meshAiHttp.ts`, 1,000-char redacted error detail caps, `ScadParser`, `urlSafety` preferring IPv4 `127.0.0.1` for `localhost`, `cadValidation`, `imageHeader`).
+  - Only `GET /api/images/:imageId`, `GET /api/versions/:versionId/thumbnail`, `GET /api/cad-assets/:cadAssetId` (`application/octet-stream` + `attachment` + `nosniff`), and `GET /api/cad-assets/:cadAssetId/thumbnail` (`image/png` + `nosniff`) return raw binary bytes. Every other endpoint (including uploads and all error responses) returns JSON.
 - **Frontend (Layered MVVM-style):** strictly one-way imports:
   `client/src/api/` & `client/src/lib/` → `client/src/contexts/` & `client/src/hooks/` → `client/src/components/` → `client/src/pages/`.
-  - Files in `api/` (`meshAiApi.ts`, etc.) and `lib/` must have **zero React imports**.
-  - Export shared interfaces from the `api/` module, hook, or context that owns them (no separate `types/` folder); includes `useMeshAiSettings.ts`, `MeshAiSettingsForm.tsx`, and `OrganicMeshPanel.tsx`.
+  - Files in `api/` (`meshAiApi.ts`, etc.) and `lib/` (`cadThumbnail.ts`, etc.) must have **zero React imports**.
+  - Export shared interfaces from the `api/` module, hook, or context that owns them (no separate `types/` folder); includes `useMeshAiSettings.ts`, `MeshAiSettingsForm.tsx`, `OrganicMeshPanel.tsx`, and `CadAssetThumb.tsx`.
   - Keep page components under ~100 lines (`ProjectPage.tsx` = 98 lines).
 
 ---
@@ -98,7 +98,7 @@ Every change must pass these commands from the repo root:
 ## 6. Known Repo Pitfalls
 
 1. **Circular FK (`projects` ↔ `versions`):** `projects.remixed_from_version_id` references `versions`, and `versions.project_id` references `projects`. Create both tables first in `001_init.sql`, then add `remixed_from_version_id` FK with `ALTER TABLE`.
-2. **`version_images` & `version_cad_assets` constraints:** `version_images` primary key MUST be `(version_id, image_id, role)` so one image can act as both `reference` and `geometry` on the same version. Both `version_images.image_id` and `version_cad_assets.cad_asset_id` FKs MUST be `DEFERRABLE INITIALLY DEFERRED` (applied in `004_defer_asset_fks.sql`), because PostgreSQL fires `AFTER DELETE` RI cascade triggers in lexicographical `tgname` OID order (`RI_ConstraintTrigger_a_<oid>` as text), so `cad_assets`/`images` can cascade before `versions` during `DELETE FROM projects`; deferring to commit lets project cascades finish cleanly while still blocking standalone deletion of a referenced asset.
+2. **`version_images` & `version_cad_assets` constraints:** `version_images` primary key MUST be `(version_id, image_id, role)` so one image can act as both `reference` and `geometry` on the same version. Both `version_images.image_id` and `version_cad_assets.cad_asset_id` FKs MUST be `DEFERRABLE INITIALLY DEFERRED` (applied in `004_defer_asset_fks.sql`), because PostgreSQL fires `AFTER DELETE` RI cascade triggers in lexicographical `tgname` OID order (`RI_ConstraintTrigger_a_<oid>` as text), so `cad_assets`/`images` can cascade before `versions` during `DELETE FROM projects`; deferring to commit lets project cascades finish cleanly while still blocking standalone deletion of a referenced asset (handled by `ImageModel.delete` and `CadAssetModel.delete` pre-checks + `23503` catch → `409 Conflict`).
 3. **Session table in migration:** Create the `connect-pg-simple` `session` table directly in `001_init.sql` (do not rely on runtime auto-creation) so `npm run migrate` is the sole DB setup command.
 4. **Express + Vite proxy:** Vite runs on `:5173` and proxies `/api` to `:3000`. Session cookies use `httpOnly: true`, `sameSite: 'lax'`, and `credentials: 'include'` (or same-origin proxy path `/api/...`).
 5. **OpenSCAD in the browser (verified in the Milestone 2 spike):** use `@lofcz/openscad-wasm` (not `openscad-wasm@0.0.4`, which lacks Manifold) with `--backend=manifold --export-format=binstl`, a fresh instance per render, and copy `FS.readFile` output via `.slice().buffer` before transferring. `surface(invert = true)` makes dark pixels thick but spans Z `[-100.608, +0.392]` and maps pixels to `[0..w-1] x [0..h-1]`, so the SPEC §8 template is wrong as written. Use: `translate([0,0,min_t]) scale([width/(img_w-1), depth/(img_h-1), (max_t-min_t)/100]) translate([0,0,100-100/255]) surface(file="img_<id>.png", invert=true);` unioned with `cube([width, depth, min_t]);` (bounds `[0..width] x [0..depth] x [0..max_t]`).
@@ -114,6 +114,8 @@ Every change must pass these commands from the repo root:
 15. **`stripOpenScadDynamicAssetGlob()` in `vite.config.ts`:** `@lofcz/openscad-wasm/openscad.js` has a `new URL(\`./\${path}\`, import.meta.url).href` fallback that triggers Vite's asset glob over the entire package. Keep `stripOpenScadDynamicAssetGlob()` in both root `plugins` and `worker.plugins` so Vite does not emit duplicate 8 MB font/asset chunks.
 16. **`BOSL2` / `MCAD` directive hoisting & fonts:** `scadTransforms.ts` (`__ps_edit_<N>()`) must hoist top-level `include`/`use` directives and Customizer parameters to file scope so nested 3D edits never trap library includes inside a module. `openscadWorker.ts` lazily mounts `@lofcz/openscad-wasm/fonts` whenever `BOSL2` or `text(` (including `Text Stamp`) is detected, alongside lazy `@lofcz/openscad-wasm/mcad` and `/libraries/bosl2.zip` (`fetchStaticBytes`).
 17. **`pg.Pool` `'error'` listener & graceful shutdown:** Attach `pool.on('error', ...)` (`server/db.ts`) with `connectionTimeoutMillis`, `idleTimeoutMillis`, and `statement_timeout` so idle backend disconnects never crash Node; close session pruning and DB pools cleanly on `SIGTERM`/`SIGINT` via `createManagedApp().close()`.
+18. **`localhost` dual-stack IPv4 preference (`server/services/urlSafety.ts`):** When `allowLoopbackResolution` is active for `localhost`, `resolveAndValidateHost` prefers IPv4 (`127.0.0.1`) over IPv6 (`::1`) so IPv4-only local AI/mesh servers do not fail with `ECONNREFUSED [::1]`.
+19. **Offscreen WebGL thumbnail disposal (`client/src/lib/cadThumbnail.ts`):** `renderStlThumbnailPng` must call `renderer.dispose()` and `renderer.forceContextLoss()` in `finally` so offscreen 160×120 CAD thumbnail captures never exhaust browser WebGL contexts alongside the main R3F `<Canvas>`.
 
 ---
 

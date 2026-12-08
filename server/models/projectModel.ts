@@ -462,7 +462,7 @@ export class ProjectModel {
              0
            ) AS image_bytes,
            COALESCE(
-             (SELECT SUM(octet_length(ca.data))
+             (SELECT SUM(octet_length(ca.data) + COALESCE(octet_length(ca.thumbnail), 0))
               FROM cad_assets ca
               WHERE ca.cad_asset_id IN (
                 SELECT DISTINCT vca.cad_asset_id FROM version_cad_assets vca WHERE vca.version_id = $1
@@ -519,12 +519,12 @@ export class ProjectModel {
           `INSERT INTO cad_assets (
              project_id, original_filename, source_format, stored_format, mime_type,
              triangle_count, bbox_min_x, bbox_min_y, bbox_min_z,
-             bbox_max_x, bbox_max_y, bbox_max_z, size_x, size_y, size_z, data
+             bbox_max_x, bbox_max_y, bbox_max_z, size_x, size_y, size_z, data, thumbnail
            )
            SELECT
              $1, original_filename, source_format, stored_format, mime_type,
              triangle_count, bbox_min_x, bbox_min_y, bbox_min_z,
-             bbox_max_x, bbox_max_y, bbox_max_z, size_x, size_y, size_z, data
+             bbox_max_x, bbox_max_y, bbox_max_z, size_x, size_y, size_z, data, thumbnail
            FROM cad_assets
            WHERE cad_asset_id = $2
            RETURNING cad_asset_id`,

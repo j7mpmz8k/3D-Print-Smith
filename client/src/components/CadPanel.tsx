@@ -19,10 +19,12 @@ import './CadPanel.css';
 interface CadPanelProps {
   projectId: number;
   cadAssets: CadAssetMeta[];
+  scadCode: string;
   loading: boolean;
   error: string;
   isOwner: boolean;
   editingEnabled: boolean;
+  aiGenerating: boolean;
   hasUnsavedCode: boolean;
   droppedCadFile: File | null;
   onDroppedCadConsumed: () => void;
@@ -32,6 +34,7 @@ interface CadPanelProps {
     storedFormat: CadStoredFormat,
     sourceFormat: string,
   ) => Promise<CadAssetMeta>;
+  onDeleteCadAsset: (cadAssetId: number) => Promise<void>;
   onSaveVersion: (
     scadCode: string,
     source: VersionSaveSource,
@@ -71,6 +74,7 @@ export default function CadPanel(props: CadPanelProps) {
   const [progressStatus, setProgressStatus] = useState('');
   const [savingStaged, setSavingStaged] = useState(false);
   const [applyingAsset, setApplyingAsset] = useState(false);
+  const [deletingAsset, setDeletingAsset] = useState(false);
   const [actionError, setActionError] = useState('');
   const [dragActive, setDragActive] = useState(false);
 
@@ -85,6 +89,7 @@ export default function CadPanel(props: CadPanelProps) {
     setProgressStatus('');
     setSavingStaged(false);
     setApplyingAsset(false);
+    setDeletingAsset(false);
     setActionError('');
     setDragActive(false);
   }, [props.projectId]);
@@ -153,7 +158,7 @@ export default function CadPanel(props: CadPanelProps) {
   }
 
   function stageSelectedFile(file: File): void {
-    if (savingStaged || applyingAsset) {
+    if (savingStaged || applyingAsset || deletingAsset) {
       return;
     }
     let detectedFormat: string;
@@ -189,7 +194,7 @@ export default function CadPanel(props: CadPanelProps) {
 
   function handleBrowseClick(): void {
     const input = fileInputRef.current;
-    if (input !== null && !savingStaged && !applyingAsset) {
+    if (input !== null && !savingStaged && !applyingAsset && !deletingAsset) {
       input.click();
     }
   }
@@ -282,7 +287,7 @@ export default function CadPanel(props: CadPanelProps) {
             type="button"
             className="btn btn-primary cad-upload-btn"
             onClick={handleBrowseClick}
-            disabled={savingStaged || applyingAsset}
+            disabled={savingStaged || applyingAsset || deletingAsset}
           >
             Choose CAD File
           </button>
@@ -314,7 +319,7 @@ export default function CadPanel(props: CadPanelProps) {
           editingEnabled={props.editingEnabled}
           hasUnsavedCode={props.hasUnsavedCode}
           converting={converting}
-          externalBusy={applyingAsset}
+          externalBusy={applyingAsset || deletingAsset}
           onTransformChange={handleTransformChange}
           onSavingChange={setSavingStaged}
           onError={setActionError}
@@ -327,13 +332,17 @@ export default function CadPanel(props: CadPanelProps) {
       <CadAssetList
         projectId={props.projectId}
         cadAssets={props.cadAssets}
+        scadCode={props.scadCode}
         loading={props.loading}
         isOwner={props.isOwner}
         editingEnabled={props.editingEnabled}
+        aiGenerating={props.aiGenerating}
         hasUnsavedCode={props.hasUnsavedCode}
         externalBusy={converting || savingStaged}
         onApplyingChange={setApplyingAsset}
+        onDeletingChange={setDeletingAsset}
         onError={setActionError}
+        onDeleteCadAsset={props.onDeleteCadAsset}
         onSaveVersion={props.onSaveVersion}
       />
     </div>

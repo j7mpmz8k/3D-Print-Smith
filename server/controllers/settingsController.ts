@@ -1,6 +1,6 @@
 import type { NextFunction, Request, Response } from 'express';
 import { BadRequestError } from '../errors';
-import { AiRequestModel } from '../models/aiRequestModel';
+import { AiRequestModel, type AiRequestKind } from '../models/aiRequestModel';
 import { AiSettingsModel, type UpsertAiSettingsInput } from '../models/aiSettingsModel';
 import { AiService } from '../services/aiService';
 import { requireSessionUserId } from './requestHelpers';
@@ -27,6 +27,23 @@ function parseUpsertInput(req: Request): UpsertAiSettingsInput {
     model: body.model,
     apiKey,
   };
+}
+
+function parseUsageKind(raw: unknown): AiRequestKind {
+  if (raw === undefined) {
+    return 'llm';
+  }
+  if (typeof raw !== 'string') {
+    throw new BadRequestError('kind must be llm or mesh');
+  }
+  switch (raw) {
+    case 'llm':
+      return 'llm';
+    case 'mesh':
+      return 'mesh';
+    default:
+      throw new BadRequestError('kind must be llm or mesh');
+  }
 }
 
 export class SettingsController {
@@ -139,7 +156,8 @@ export class SettingsController {
   getUsage = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
       const userId = requireSessionUserId(req);
-      const usage = await this.aiRequestModel.getUsageSummary(userId);
+      const requestKind = parseUsageKind(req.query.kind);
+      const usage = await this.aiRequestModel.getUsageSummary(userId, requestKind);
       res.status(200).json({ usage });
     } catch (err) {
       next(err);

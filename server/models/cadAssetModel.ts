@@ -11,11 +11,30 @@ import { containsForbiddenCharacter } from './textValidation';
 const MAX_CAD_ASSET_ID = 2147483647;
 const MAX_FILENAME_LENGTH = 255;
 
-const CAD_ASSET_META_COLUMNS = `
+const CAD_ASSET_META_SELECT_COLUMNS = `
+  ca.cad_asset_id, ca.project_id, ca.original_filename, ca.source_format, ca.stored_format,
+  ca.triangle_count, ca.bbox_min_x, ca.bbox_min_y, ca.bbox_min_z,
+  ca.bbox_max_x, ca.bbox_max_y, ca.bbox_max_z, ca.size_x, ca.size_y, ca.size_z,
+  octet_length(ca.data) AS byte_length,
+  (
+    ca.thumbnail IS NOT NULL
+    OR EXISTS (
+      SELECT 1
+      FROM version_cad_assets vca
+      JOIN versions v ON v.version_id = vca.version_id
+      WHERE vca.cad_asset_id = ca.cad_asset_id
+        AND v.thumbnail_png IS NOT NULL
+    )
+  ) AS has_thumbnail,
+  ca.created_at`;
+
+const CAD_ASSET_META_RETURNING_COLUMNS = `
   cad_asset_id, project_id, original_filename, source_format, stored_format,
   triangle_count, bbox_min_x, bbox_min_y, bbox_min_z,
   bbox_max_x, bbox_max_y, bbox_max_z, size_x, size_y, size_z,
-  octet_length(data) AS byte_length, created_at`;
+  octet_length(data) AS byte_length,
+  (thumbnail IS NOT NULL) AS has_thumbnail,
+  created_at`;
 
 interface CreateCadAssetInput {
   projectId: number;
@@ -53,6 +72,7 @@ interface CadAssetMetaRow {
   size_y: number;
   size_z: number;
   byte_length: number;
+  has_thumbnail: boolean;
   created_at: Date;
 }
 
@@ -94,6 +114,7 @@ function toCadAssetMeta(row: CadAssetMetaRow): CadAssetMeta {
     bboxMaxY: Number(row.bbox_max_y),
     bboxMaxZ: Number(row.bbox_max_z),
     byteLength: Number(row.byte_length),
+    hasThumbnail: row.has_thumbnail,
     createdAt: row.created_at.toISOString(),
   };
 }
@@ -107,6 +128,19 @@ function isProjectForeignKeyViolation(err: unknown): boolean {
   }
   if ('constraint' in err && err.constraint !== undefined) {
     return err.constraint === 'cad_assets_project_id_fkey';
+  }
+  return true;
+}
+
+function isVersionCadAssetForeignKeyViolation(err: unknown): boolean {
+  if (typeof err !== 'object' || err === null || !('code' in err)) {
+    return false;
+  }
+  if (err.code !== '23503') {
+    return false;
+  }
+  if ('constraint' in err && err.constraint !== undefined) {
+    return err.constraint === 'version_cad_assets_cad_asset_id_fkey';
   }
   return true;
 }
@@ -129,6 +163,7 @@ interface CadAssetMeta {
   bboxMaxY: number;
   bboxMaxZ: number;
   byteLength: number;
+  hasThumbnail: boolean;
   createdAt: string;
 }
 
@@ -150,10 +185,10 @@ export class CadAssetModel {
 
   async listForProject(projectId: number): Promise<CadAssetMeta[]> {
     const result = await this.pool.query<CadAssetMetaRow>(
-      `SELECT ${CAD_ASSET_META_COLUMNS}
-       FROM cad_assets
-       WHERE project_id = $1
-       ORDER BY created_at DESC, cad_asset_id DESC`,
+      `SELECT ${CAD_ASSET_META_SELECT_COLUMNS}
+       FROM cad_assets ca
+       WHERE ca.project_id = $1
+       ORDER BY ca.created_at DESC, ca.cad_asset_id DESC`,
       [projectId],
     );
     const cadAssets: CadAssetMeta[] = [];
@@ -199,7 +234,7 @@ export class CadAssetModel {
            bbox_max_x, bbox_max_y, bbox_max_z, size_x, size_y, size_z, data
          )
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
-         RETURNING ${CAD_ASSET_META_COLUMNS}`,
+         RETURNING ${CAD_ASSET_META_RETURNING_COLUMNS}`,
         [
           input.projectId,
           originalFilename,
@@ -279,9 +314,9 @@ export class CadAssetModel {
     }
 
     const result = await this.pool.query<CadAssetMetaRow>(
-      `SELECT ${CAD_ASSET_META_COLUMNS}
-       FROM cad_assets
-       WHERE project_id = $1 AND cad_asset_id IN (${placeholders.join(', ')})`,
+      `SELECT ${CAD_ASSET_META_SELECT_COLUMNS}
+       FROM cad_assets ca
+       WHERE ca.project_id = $1 AND ca.cad_asset_id IN (${placeholders.join(', ')})`,
       params,
     );
 
@@ -300,6 +335,99 @@ export class CadAssetModel {
       ordered.push(found);
     }
     return ordered;
+  }
+
+  async getThumbnailById(cadAssetId: number): Promise<Buffer | null> {
+    const directResult = await this.pool.query<{ thumbnail: Buffer | null }>(
+      'SELECT thumbnail FROM cad_assets WHERE cad_asset_id = $1',
+      [cadAssetId],
+    );
+    if (directResult.rows.length === 0) {
+      return null;
+    }
+    if (directResult.rows[0].thumbnail !== null) {
+      return directResult.rows[0].thumbnail;
+    }
+
+    const fallbackResult = await this.pool.query<{ thumbnail_png: Buffer }>(
+      `SELECT v.thumbnail_png
+       FROM version_cad_assets vca
+       JOIN versions v ON v.version_id = vca.version_id
+       WHERE vca.cad_asset_id = $1
+         AND v.thumbnail_png IS NOT NULL
+       ORDER BY v.version_number ASC, v.version_id ASC
+       LIMIT 1`,
+      [cadAssetId],
+    );
+    if (fallbackResult.rows.length === 0) {
+      return null;
+    }
+    return fallbackResult.rows[0].thumbnail_png;
+  }
+
+  async setThumbnail(
+    cadAssetId: number,
+    ownerUserId: number,
+    pngBuffer: Buffer,
+  ): Promise<void> {
+    const existingResult = await this.pool.query<{ thumb_bytes: number | null }>(
+      'SELECT octet_length(thumbnail) AS thumb_bytes FROM cad_assets WHERE cad_asset_id = $1',
+      [cadAssetId],
+    );
+    if (existingResult.rows.length === 0) {
+      throw new NotFoundError('CAD asset not found');
+    }
+    const existingBytes =
+      existingResult.rows[0].thumb_bytes === null ? 0 : Number(existingResult.rows[0].thumb_bytes);
+    const additionalBytes = Math.max(0, pngBuffer.byteLength - existingBytes);
+    if (additionalBytes > 0) {
+      await assertUserStorageQuota(
+        this.pool,
+        ownerUserId,
+        additionalBytes,
+        this.quotas.maxUserStorageBytes,
+      );
+    }
+
+    const result = await this.pool.query(
+      'UPDATE cad_assets SET thumbnail = $1 WHERE cad_asset_id = $2',
+      [pngBuffer, cadAssetId],
+    );
+    if (result.rowCount === 0) {
+      throw new NotFoundError('CAD asset not found');
+    }
+  }
+
+  async delete(cadAssetId: number, projectId: number): Promise<void> {
+    const referenced = await this.pool.query(
+      'SELECT 1 FROM version_cad_assets WHERE cad_asset_id = $1 LIMIT 1',
+      [cadAssetId],
+    );
+    if (referenced.rows.length > 0) {
+      throw new ConflictError(
+        'Cannot delete CAD file while it is referenced by a project version',
+      );
+    }
+
+    let rowCount: number | null;
+    try {
+      const result = await this.pool.query(
+        'DELETE FROM cad_assets WHERE cad_asset_id = $1 AND project_id = $2',
+        [cadAssetId, projectId],
+      );
+      rowCount = result.rowCount;
+    } catch (err) {
+      if (isVersionCadAssetForeignKeyViolation(err)) {
+        throw new ConflictError(
+          'Cannot delete CAD file while it is referenced by a project version',
+        );
+      }
+      throw err;
+    }
+
+    if (rowCount === 0) {
+      throw new NotFoundError('CAD asset not found');
+    }
   }
 
   async deleteById(cadAssetId: number): Promise<void> {

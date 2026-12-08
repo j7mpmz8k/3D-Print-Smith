@@ -183,6 +183,16 @@
   flex: 1 1 100%;
 }
 
+.cad-delete-btn {
+  color: var(--danger);
+  border-color: var(--danger-border);
+}
+
+.cad-delete-btn:hover:not(:disabled) {
+  background: var(--danger-bg);
+  border-color: var(--danger);
+}
+
 .cad-download-link:hover {
   text-decoration: none;
 }
@@ -209,4 +219,26 @@
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--surface-elevated);
+}
+
+.cad-item-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.55rem;
+  min-width: 0;
+}
+
+.cad-item-body {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.cad-item-badges {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.3rem;
 }

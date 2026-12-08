@@ -24,10 +24,15 @@ export function createProjectImageRouter(
   return router;
 }
 
-export function createImageAssetRouter(imageController: ImageController): Router {
+export function createImageAssetRouter(
+  imageController: ImageController,
+  requireAuth: RequestHandler,
+  writeRateLimit: RequestHandler,
+): Router {
   const router = Router();
 
   router.get('/:imageId', imageController.getBinary);
+  router.delete('/:imageId', requireAuth, writeRateLimit, imageController.destroy);
 
   return router;
 }
