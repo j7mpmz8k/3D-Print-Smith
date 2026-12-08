@@ -1,44 +1,34 @@
-# PrintSmith — CS 2610 Final Project Proposal
+# 3DPrintSmith: CS 2610 Final Project Proposal
 
-**Author:** Jacob Cardon (solo) · **Submission:** Zip file (`npm install`, `npm run migrate`, `npm run client-dev`, `npm run server-dev`)
+**Author:** Jacob Cardon (solo)
+**Submission:** Zip file runnable with `npm install`, `npm run migrate`, `npm run client-dev`, and `npm run server-dev`
 
 ## Project Overview
-PrintSmith turns photos, sketches, and plain-English descriptions into 3D-printable STL files. A user can upload a photo to make a lithophane, snap a picture of a paper sketch with measurements, or just describe a part ("phone stand, 80 mm wide, 15° tilt"). An AI model writes **OpenSCAD** code, which the browser renders to a 3D preview and STL download. Every change (AI edit, new image, eraser cleanup, manual tweak) is saved as a **version**, so users can browse history and roll back. I'm building it because going from an idea to a printable file today means learning CAD software. PrintSmith lets you skip that.
+3DPrintSmith lets anyone create 3D-printable models using **natural language** instead of learning traditional CAD software. Users describe what they want in plain English, with optional image or sketch attachments as context for vision-capable AI models. The AI writes **OpenSCAD** code that compiles in the browser into a live 3D preview and downloadable STL file. Users can edit the code directly, clean up uploaded images in-app, or re-prompt the AI to refine the design, backed by **version history** that can be browsed and rolled back anytime. Because LLMs writing OpenSCAD excel at geometric parts like brackets and enclosures but struggle with organic shapes, the app also supports optional **3D diffusion models** (Meshy, Tripo, or a self-hosted model) to generate watertight sculpted meshes like figurines.
 
-## Features
-**Core**
-- Accounts: sign up, log in, log out (bcrypt-hashed passwords, session cookies)
-- Projects dashboard: create, rename, delete, set private/public
-- Photo → lithophane/heightmap (generated as OpenSCAD `surface()` code, no AI needed)
-- AI create/modify: text prompt and/or sketch image → OpenSCAD code; follow-up prompts edit the current version
-- Mix modes freely: upload new images mid-project and reference them in prompts
-- Lightweight image editing before use: eraser, crop, brightness/contrast
-- 3D preview (three.js) + STL download, rendered in-browser with `openscad-wasm`
-- Version history: timeline per project, view any version, restore it as a new version
-- Explore gallery of public projects; **remix** copies a project into your account (tracks its origin)
-- Per-user AI settings: API key (encrypted at rest, never sent to the client), base URL, model
+## Features & Scope
+- **Core:** Project dashboard (create, rename, delete); natural-language AI creation and re-prompting with optional image attachments; lightweight image editor (eraser, background cleanup, crop, brightness/contrast); in-browser 3D preview and STL download; version timeline with view and restore; encrypted AI provider settings.
+- **Stretch:** User authentication (hashed passwords, session cookies, per-user ownership and API keys); publishing to a public community gallery with **Remix** (cloning a public design while tracking its origin); importing STL, OBJ, STEP, and SVG files; direct 3D tools (resize, drill holes, cut, text stamp, lay flat) and printability checks; version comparison; **Organic 3D** diffusion mode; dark mode.
+- **Scope:** Right-sized for one person: one main studio editor plus simple CRUD views, relying on open-source rendering libraries and external AI APIs rather than writing a 3D engine from scratch. Stretch features plug into the same project and version model and can be cut without breaking the core.
 
-**Stretch:** likes/favorites, side-by-side version diff, AI mesh generation (e.g., Meshy) for organic shapes, curved/cylindrical lithophanes, auto-retry when AI code fails to compile.
-
-**Scope:** For one person, the core is the right size. It's one main editor plus a few simple CRUD views. The hardest parts (OpenSCAD rendering and AI calls) depend on existing libraries and an OpenAI-compatible API rather than custom geometry code. If I fall behind, the stretch goals can be dropped without breaking anything in the core.
-
-## Target Audience
-Hobbyists with 3D printers who don't know CAD. They'll use it to make custom parts, gifts (photo lithophanes), and to remix other users' designs.
-
-## Team
-Solo. I am responsible for all frontend, backend, database, and AI integration work.
+## Target Audience & Team
+- **Target Audience:** 3D-printer hobbyists who want custom functional parts, sculpted figurines, or remixable designs without learning CAD.
+- **Team:** Solo project by Jacob Cardon, covering all frontend, backend, database, and AI work.
 
 ## Technical Requirements
-**Stack:** React SPA (React Router, Vite) → Express JSON API → PostgreSQL. Express only serves JSON (and the built SPA). **No substitutions.**
-- **Views:** Login/Signup, Dashboard, Editor (image tools, prompt box, 3D preview, version timeline), Explore, Public Project page, Settings
-- **Endpoints:** `/api/auth/{signup,login,logout,me}` · `/api/projects` (CRUD) · `/api/projects/:projectId/versions` (list, create, restore) · `/api/projects/:projectId/images` (upload, edit) · `/api/projects/:projectId/ai` (generate a new version) · `/api/projects/:projectId/remix` · `/api/explore` · `/api/settings/ai`
-- **Tables:** `users` · `user_ai_settings` (1:1 users, encrypted key) · `projects` (FK owner, visibility, `remixed_from_version_id`) · `versions` (FK project, `parent_version_id` self-FK, OpenSCAD code, prompt, source type) · `images` (FK project, image data, `derived_from_image_id` for edits) · `version_images` (many-to-many)
-
-**Meaningful database use:** All app state lives in Postgres. That includes versions linked to their parent versions (forming a tree of edits), image derivation chains, remix relationships between users' projects, ownership/visibility checks on every query, and encrypted per-user secrets.
+- **Stack (no substitutions):** React SPA with React Router and Vite consuming an Express JSON API backed by PostgreSQL. Express serves JSON plus uploaded image/3D file downloads and the built SPA, never server-rendered HTML.
+- **Building on CS 2610:** Extends React routing, layered Express MVC (routes, controllers, models/services), parameterized PostgreSQL queries, and bcrypt/cookie auth (for user accounts) with parent-linked version trees, encrypted secrets, browser 3D rendering, and modular structure built to scale.
+- **React Views:** Core views are Dashboard, Settings, and Project Studio (images, files, AI prompt, 3D preview, code editor, versions). Auth and publishing add Login/Signup, Community Gallery, and Public Project views.
+- **Express API Endpoints:** RESTful JSON routes around key resources such as `/api/projects`, `/api/projects/:id/versions`, `/api/projects/:id/images`, `/api/projects/:id/ai`, and `/api/settings`, expanding to `/api/auth`, `/api/explore`, CAD imports, and 3D diffusion for stretch goals.
+- **Meaningful Database Use:** PostgreSQL stores all state: `projects`, `versions` (parent-linked edit tree holding code, prompts, and thumbnails), `images` with edit chains, encrypted AI settings, and join tables linking versions to assets. Auth and publishing extend this with `users`, `session`, ownership/visibility rules, and remix origin links.
 
 ## AI Use
-- **Tools:** Antigravity CLI (agentic coding) for scaffolding, Express routes, migrations, React components, and tests.
-- **Verification:** I review every diff and test each feature by hand in the browser. I'll also write API tests for auth and ownership rules and print real models to confirm the STLs are valid.
-- **In-app AI:** any OpenAI-compatible endpoint. I'll develop against my self-hosted model; graders can use a free Gemini key (README will explain). Non-AI features work without a key.
-- **To learn:** OpenSCAD basics, `openscad-wasm`, three.js/react-three-fiber, encrypting secrets in Node.
-- **Risks / open questions:** AI may write OpenSCAD that doesn't compile (I'll show the error and let the user retry or edit the code); in-browser render speed on large heightmaps (I'll downscale images); output quality from a local model.
+- **Tools & Workflow:** I will use **Antigravity CLI** and build a reusable multi-agent **`factory` skill** to include in the repo as evidence. It coordinates **multi-harness agents**, using locally hosted models in **OpenCode** alongside Antigravity workers for implementation while **Antigravity** serves as coordinator and independent auditor/challenger agents. Using **spec-driven development** and **living documentation** (`SPEC.md`, `AGENTS.md`, `ARCHITECTURE.md`), workers build cleanly in isolated scopes while auditors try to break each milestone for bugs, security flaws, and regressions.
+- **Delegation, TDD & Verification:** Agents handle scaffolding, migrations, Express layers, React components, and automated tests. I will lean heavily on **test-driven development** to guide and prove AI-written code with automated API, database, and browser tests rather than trusting generated code at face value. I will review architectural trade-offs and diffs step-by-step, enforce TypeScript and lint gates, and test every feature myself in the browser.
+- **In-App AI:** Supports OpenAI-compatible multimodal LLMs (Gemini or a local model) for OpenSCAD plus an optional 3D diffusion provider for organic meshes. **Working grading API keys will be emailed directly to the instructor**; manual OpenSCAD editing, 3D preview, STL export, and version history also work without a key.
+- **To Learn:** Running OpenSCAD and Three.js smoothly in the browser, how 3D diffusion APIs differ from LLMs, encrypting secrets in Node, and keeping a growing full-stack architecture clean.
+- **Risks & Open Questions:**
+  - *OpenSCAD and browser 3D:* AI code may fail to compile or render slowly on complex models, so I plan to surface compile errors with retry/manual editing and keep heavy work off the main UI thread.
+  - *LLMs vs. 3D diffusion:* Code LLMs and 3D diffusion solve different problems, so I will need a clear UI boundary between the two.
+  - *Security and scalability:* User-supplied AI URLs and keys introduce secret-storage, URL-safety, and upload-size risks to learn and test carefully.
+  - *Documentation drift and staying in the loop:* With spec-driven development and fast multi-agent milestones, `SPEC.md`, `AGENTS.md`, and `ARCHITECTURE.md` can drift from the code or change without my awareness. I plan to keep core docs read-only during feature work, surface architecture changes at milestone boundaries, and review and approve doc updates myself.
