@@ -11,24 +11,24 @@ interface MeshProviderPreset {
   baseUrl: string;
 }
 
-const MESHY_BASE_URL = 'https://api.meshy.ai';
 const TRIPO_BASE_URL = 'https://api.tripo3d.ai';
+const MESHY_BASE_URL = 'https://api.meshy.ai';
 
 const MESH_PROVIDER_PRESETS: MeshProviderPreset[] = [
-  { provider: 'meshy', label: 'Meshy API', baseUrl: MESHY_BASE_URL },
   { provider: 'tripo', label: 'Tripo3D API', baseUrl: TRIPO_BASE_URL },
+  { provider: 'meshy', label: 'Meshy API', baseUrl: MESHY_BASE_URL },
 ];
 
 function parseMeshProvider(raw: string): MeshAiProvider {
   switch (raw) {
-    case 'meshy':
-      return 'meshy';
     case 'tripo':
       return 'tripo';
+    case 'meshy':
+      return 'meshy';
     case 'self_hosted':
       return 'self_hosted';
     default:
-      return 'meshy';
+      return 'tripo';
   }
 }
 
@@ -65,8 +65,8 @@ function getApiKeyPlaceholder(settings: MeshAiSettingsSummary | null, provider: 
 
 export default function MeshAiSettingsForm() {
   const mesh = useMeshAiSettings();
-  const [provider, setProvider] = useState<MeshAiProvider>('meshy');
-  const [baseUrl, setBaseUrl] = useState(MESHY_BASE_URL);
+  const [provider, setProvider] = useState<MeshAiProvider>('tripo');
+  const [baseUrl, setBaseUrl] = useState(TRIPO_BASE_URL);
   const [apiKey, setApiKey] = useState('');
 
   useEffect(() => {
@@ -178,15 +178,15 @@ export default function MeshAiSettingsForm() {
               <label className="field-label" htmlFor="mesh-settings-provider">Provider</label>
               <select id="mesh-settings-provider" className="text-input" value={provider} disabled={mesh.busy}
                 onChange={(inputEvent) => handleProviderChange(inputEvent.target.value)}>
-                <option value="meshy">Meshy API</option>
                 <option value="tripo">Tripo3D API</option>
+                <option value="meshy">Meshy API</option>
                 <option value="self_hosted">Self-Hosted Server</option>
               </select>
             </div>
 
             <div className="field">
               <label className="field-label" htmlFor="mesh-settings-base-url">Base URL</label>
-              <input id="mesh-settings-base-url" className="text-input" type="text" placeholder="https://api.meshy.ai"
+              <input id="mesh-settings-base-url" className="text-input" type="text" placeholder="https://api.tripo3d.ai"
                 value={baseUrl} onChange={(inputEvent) => setBaseUrl(inputEvent.target.value)} disabled={mesh.busy} />
             </div>
 

@@ -12,7 +12,7 @@ Built for 3D-printer hobbyists who don't know CAD. Everything runs in the browse
 
 - **Dual-mode AI Studio:**
   - **Parametric CAD (OpenSCAD LLM):** generate or iterate on OpenSCAD code from text prompts, attached sketches, CAD assets, or painted **3D Laser Pointer** marks (annotated 3D viewport snapshot + exact millimeter coordinates).
-  - **Organic 3D (3D Diffusion):** generate sculpted meshes from text or reference images via **Meshy API** or **Tripo3D API**, converted in-browser to binary STL and wrapped in OpenSCAD with a `scale_factor` slider.
+  - **Organic 3D (3D Diffusion):** generate sculpted meshes from text or reference images via **Tripo3D API** or **Meshy API**, converted in-browser to binary STL and wrapped in OpenSCAD with a `scale_factor` slider.
 - **Photo → Lithophane (No AI Required):** non-destructive 2D image editor (Magic-Wand **Bg Remove**, **Draw**, Eraser, Crop, Brightness/Contrast, Grayscale, Invert) generating **Flat Plate**, **Curved Arc**, or **360° Cylinder** lithophanes with **Backlit** preview.
 - **In-Browser 3D Workshop & Export:** `@lofcz/openscad-wasm` (Manifold backend + offline **MCAD**, **BOSL2**, and bundled fonts), interactive Three.js preview, **OpenSCAD Customizer**, **Quick `3D Edit`** tools (Rotate, Mirror, Scale, Plane Cut, Delete Object, Lay Flat, Drop to Bed, Resize, Drill Hole, Text Stamp), **Watertight / Overhangs / Floating Parts** checks (with 1-click **Fix with AI**), **Section** slicer, **Measure** 3D ruler, Dark/Light theme, and **STL / 3MF / OBJ / GLB** export.
 - **16-Format CAD Upload & Converter:** upload `.step`/`.stp`/`.iges`/`.igs`/`.brep` (tessellated in-browser via OpenCASCADE WASM `occt-import-js`), `.stl`/`.obj`/`.ply`/`.3mf`/`.glb`/`.gltf`/`.amf`/`.dae`, `.off`, `.svg`, `.dxf`, or `.scad` — convert to binary STL in one click or import into OpenSCAD.
@@ -33,7 +33,7 @@ Built for 3D-printer hobbyists who don't know CAD. Everything runs in the browse
 ## 3. Setup & Running Locally
 
 > [!NOTE]
-> **API keys for grading:** I will email you a **Venice AI** key (OpenSCAD LLM) and a **Meshy** key (Organic 3D). Paste them in **/settings** (§4). All non-AI features work without any key.
+> **API keys for grading:** I will email you a **Venice AI** key (OpenSCAD LLM) and a **Tripo3D** key (Organic 3D). Paste them in **/settings** (§4). All non-AI features work without any key.
 
 1. **Create `.env` from the template:**
    ```bash
@@ -68,7 +68,7 @@ Non-AI tools (lithophanes, image editor, manual OpenSCAD, CAD upload/conversion,
 
 - **OpenSCAD LLM — Venice AI (OpenAI-compatible, key emailed):** Venice AI exposes a standard **OpenAI-compatible API** (`https://api.venice.ai/api/v1`) using standard `/chat/completions` and `/models` endpoints (no Venice SDK). Open **/settings**, click **Venice AI**, paste the emailed key, click **Save Settings** → **Test Connection**, then **Load Available Models** (models tagged **`Vision`** support sketches, viewport snapshots, and the 3D Laser Pointer).
   - *Alternative:* click **OpenAI-Compatible** to clear Base URL & Model and enter any OpenAI-compatible `/v1` endpoint and key.
-- **Organic 3D — Meshy API (key emailed):** In the **Organic 3D Mesh Provider** card, click **Meshy API** (`https://api.meshy.ai`), paste the emailed key, click **Save Settings** → **Test Connection**, then use the **Organic 3D** tab in any project. *(**Tripo3D API** is also supported.)*
+- **Organic 3D — Tripo3D API (key emailed):** In the **Organic 3D Mesh Provider** card, **Tripo3D API** (`https://api.tripo3d.ai`) is pre-selected by default (or click the **Tripo3D API** preset), paste the emailed key, click **Save Settings** → **Test Connection** (shows account balance), then use the **Organic 3D** tab in any project. *(**Meshy API** is also supported.)*
 - **Key Security:** Keys are encrypted at rest with **AES-256-GCM**, decrypted only inside server-side SSRF-checked requests, never logged, and never sent back to the browser (only `hasKey` / `keyLast4`). Changing provider or origin requires re-entering the key.
 
 ---
@@ -91,5 +91,5 @@ Per the course AI policy and [PROPOSAL.md](PROPOSAL.md):
 
 - **Tools & Workflow:** Built with **Antigravity CLI** and **OpenCode**, orchestrated via a custom reusable multi-agent **`factory` skill** included in this repo at [`skills/factory/`](skills/factory/SKILL.md) (with [`CODING_STANDARDS.md`](skills/factory/CODING_STANDARDS.md) and [`scripts/`](skills/factory/scripts/)). Spec-driven living docs (`SPEC.md`, `AGENTS.md`, `ARCHITECTURE.md`) coordinated isolated workers while independent auditor/challenger agents tested each milestone.
 - **Verification & TDD:** Automated API, DB, WASM, and browser E2E tests (`npm test`, `npm run test:e2e`) plus strict TypeScript and ESLint gates verified every milestone alongside manual browser review and real 3D prints.
-- **In-App AI:** Calls any OpenAI-compatible LLM plus optional 3D diffusion providers; grading keys for Venice AI and Meshy are sent by email (§4).
+- **In-App AI:** Calls any OpenAI-compatible LLM plus optional 3D diffusion providers; grading keys for Venice AI and Tripo3D are sent by email (§4).
 - **Learning:** OpenSCAD/WASM (`@lofcz/openscad-wasm`), OpenCASCADE WASM (`occt-import-js`), Three.js/R3F, 3D diffusion APIs, and AES-256-GCM secret storage in Node.
