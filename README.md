@@ -16,7 +16,7 @@ What you can do with 3DPrintSmith:
 - **Photo → lithophane without AI** — upload a photo, clean it up in a non-destructive 2D image editor (Magic-Wand **Bg Remove**, Black/White **Draw** brush, Eraser, Crop, Brightness/Contrast, Grayscale, Invert), and generate **Flat Plate**, **Curved Arc (`60°–240°`)**, or **360° Cylinder** lithophanes with **Backlit** preview mode. No API key needed.
 - **Dual-mode AI studio — Parametric CAD (OpenSCAD LLM) + Organic 3D Mesh (3D Diffusion):**
   - **Parametric CAD (OpenSCAD LLM):** describe a part, attach a sketch, or paint directly on the 3D model with the multi-color **3D Laser Pointer** (`Red`, `Green`, `Blue`, `Yellow`) to send an annotated viewport snapshot and exact millimeter coordinates to any OpenAI-compatible LLM (with offline `BOSL2` & `MCAD` library support).
-  - **Organic 3D Mesh (3D Diffusion):** switch to the **Organic 3D** tab in the AI Prompt panel to generate sculpted figurines, characters, and organic meshes from a text prompt and/or reference image via **Meshy API**, **Tripo3D API**, or **Self-Hosted Hunyuan3D** — automatically converting to binary STL, storing in **CAD Files**, and wrapping with a customizable `scale_factor` in OpenSCAD.
+  - **Organic 3D Mesh (3D Diffusion):** switch to the **Organic 3D** tab in the AI Prompt panel to generate sculpted figurines, characters, and organic meshes from a text prompt and/or reference image via **Meshy API** or **Tripo3D API** — automatically converting to binary STL, storing in **CAD Files**, and wrapping with a customizable `scale_factor` in OpenSCAD.
 - **In-browser 3D preview, editing, printability & multi-format export** — OpenSCAD compiles client-side in a Web Worker via `@lofcz/openscad-wasm` (with **MCAD**, **BOSL2**, bundled fonts, and a live **Compile Timer + Cancel / Recompile**), paired with a **Full OpenSCAD Customizer** (`number`, `string`, `boolean`, `enum`), **Quick `3D Edit`** tools (`Rotate 90°`, `Mirror`, `Scale`, `Plane Cut`, `Delete Object`, `Lay Flat`, `Drop to Bed`, `Resize (mm)`, `Drill Hole` `M3`/`M4`/`M5`, `Text Stamp` emboss/deboss), **Watertight / Open Edges**, **Overhangs (`>45°`)**, and **Floating part** checks (with inline **`Fix with AI`** buttons), **Z Cross-Section (`Section`)**, **Camera Snap Views** (`Top`/`Front`/`Side`/`Iso`), **3D Ruler (`Measure`)**, and 1-click **STL / 3MF / OBJ / GLB** downloads.
 - **Multi-format CAD upload & 1-click STL conversion** — upload 16 CAD, 3D mesh, 2D vector, and OpenSCAD formats (`.step`/`.stp`, `.iges`/`.igs`, `.brep`, `.stl`, `.obj`, `.ply`, `.3mf`, `.glb`/`.gltf`, `.amf`, `.dae`, `.off`, `.svg`, `.dxf`, `.scad`), convert to normalized binary `.stl` in one click in the browser, or import into OpenSCAD for AI-assisted CSG modifications.
 - **Non-destructive version timeline, Diff & Explore / Remix** — every change is saved as an immutable version you can inspect, **Compare** side-by-side (`VersionDiffModal`), or restore; publish projects to the Explore gallery and remix anyone's public project into your own account (with origin attribution).
@@ -55,12 +55,12 @@ What you can do with 3DPrintSmith:
   - Text prompt and/or sketch image → OpenSCAD code; reference and geometry image attachment roles
   - **Multi-Color 3D Laser Pointer (`Red`, `Green`, `Blue`, `Yellow`):** Paint directly on the 3D model to send both an annotated 3D viewport snapshot and exact raycasted native OpenSCAD millimeter coordinates per color — plus an optional **Include current 3D view** toggle and branch-aware ancestor prompt history (skipping rolled-back versions)
   - **AI-assisted CAD modifications:** Attach uploaded `cad_<id>.<ext>` assets (with 40×40 preview thumbnails, `In model` badges, exact millimeter bounding boxes, `sizeX × sizeY × sizeZ`, and triangle counts) so the AI can perform Manifold CSG edits around existing CAD geometry via `import("cad_<id>.<ext>")`, while automatically preserving active `geometry` images from the latest version and forbidding `hull()`/`minkowski()` mesh-repair shortcuts
-  - Per-user LLM settings: base URL, model, and API key (encrypted at rest, never sent to the client), with **Gemini (Free Key)**, **Venice AI**, and **Local Strata** quick-fill presets (and compatible with any OpenAI-compatible endpoint such as Ollama)
+  - Per-user LLM settings: base URL, model, and API key (encrypted at rest, never sent to the client), with **Venice AI** and **OpenAI-Compatible** quick-fill presets (works with any OpenAI-compatible endpoint)
   - Live **Load Available Models** picker (`GET /api/settings/ai/models` with automatic **`Vision`** badges, remaining usable even while browsing or changing models before saving), Test Connection button, request/token logging (`ai_requests` table), and **Usage & Token History** card (`GET /api/settings/ai/usage?kind=llm|mesh`) with an **OpenSCAD LLM** | **Organic 3D** toggle and **Avg Latency** summary
 - **Organic 3D Mesh (3D Diffusion):**
   - Kept-mounted **Parametric CAD** and **Organic 3D** tabs inside `PromptPanel` preserve draft prompts, selections, and active jobs while switching modes (while locking concurrent generation across both modes), with an explicit **Text-to-3D** | **Image-to-3D** mode toggle and harmonized attachment cards
-  - **BYOK Text-to-3D & Image-to-3D** via **Meshy API** (`https://api.meshy.ai`), **Tripo3D API** (`https://api.tripo3d.ai`), or **Self-Hosted Hunyuan3D** (`http://localhost:8085`), configured separately in `/settings` with AES-256-GCM encrypted keys and provider connection tests (Image-to-3D filenames derive `<slug>-3d.stl`/`.glb` from the reference image)
-  - Remote GLB outputs from Meshy/Tripo3D are validated (glTF 2.0 header + size caps), converted in-browser to binary STL (`Y-up → Z-up`, centered on the build plate), stored in **CAD Files**, and wrapped with a customizable `scale_factor` in OpenSCAD; self-hosted Hunyuan3D returns binary STL directly, validated and saved server-side into `cad_assets` and a new project version; attempts are logged with `request_kind = 'mesh'` (redacted errors, zero raw prompt or image bytes persisted)
+  - **BYOK Text-to-3D & Image-to-3D** via **Meshy API** (`https://api.meshy.ai`) or **Tripo3D API** (`https://api.tripo3d.ai`) — a custom self-hosted mesh server URL can also be configured — set up separately in `/settings` with AES-256-GCM encrypted keys and provider connection tests (Image-to-3D filenames derive `<slug>-3d.stl`/`.glb` from the reference image)
+  - Remote GLB outputs from Meshy/Tripo3D are validated (glTF 2.0 header + size caps), converted in-browser to binary STL (`Y-up → Z-up`, centered on the build plate), stored in **CAD Files**, and wrapped with a customizable `scale_factor` in OpenSCAD; a custom self-hosted server may return binary STL directly, validated and saved server-side into `cad_assets` and a new project version; attempts are logged with `request_kind = 'mesh'` (redacted errors, zero raw prompt or image bytes persisted)
 
 **3D preview, printability, export & workshop UX**
 
@@ -116,6 +116,9 @@ That's it — **no Docker**, no system OpenSCAD or OpenCASCADE binary (compilati
 ## 5. Fresh Setup & Running Locally
 
 From a fresh extraction of the submission zip:
+
+> [!NOTE]
+> **API keys for grading:** I will email you a **Venice AI** API key (OpenSCAD LLM) and a **Meshy** API key (Organic 3D). Paste them into **/settings** as described in §6 — keys are encrypted at rest (AES-256-GCM) and never sent back to the browser. All non-AI features work without any key.
 
 ### Step 1 — Create your `.env`
 
@@ -195,37 +198,32 @@ For deploying behind HTTPS / a reverse proxy (optional — not needed for local 
 
 > **You do not need an API key to use most of 3DPrintSmith.** Lithophanes, the image editor, manual OpenSCAD editing, 3D preview, STL download, Explore, and Remix all work completely offline from any LLM. AI generation is the only feature that requires a configured provider.
 
-### Option A — Free Gemini API Key (recommended for graders)
+### OpenSCAD LLM — Venice AI (OpenAI-compatible, key provided by email)
 
-1. Go to **Google AI Studio**: https://aistudio.google.com and sign in with a Google account.
-2. Click **Get API key** → **Create API key** and copy the key (it's free).
-3. In 3DPrintSmith, open **/settings** (Settings page from the navbar).
-4. Click the **'Gemini (Free Key)' quick-fill preset** — it fills in:
-   - Base URL: `https://generativelanguage.googleapis.com/v1beta/openai`
-   - Model: `gemini-2.5-flash`
-5. Paste your API key into the API key field.
-6. Click **Save Settings**, then **Test Connection** — you should see an OK result with the model name and latency.
+Venice AI exposes a standard **OpenAI-compatible API** (`https://api.venice.ai/api/v1`), so the emailed Venice API key works directly through 3DPrintSmith's standard `/chat/completions` and `/models` client — no provider-specific SDK is required.
 
-### Option B — Venice AI
-
-1. In 3DPrintSmith, open **/settings** and click the **'Venice AI' quick-fill preset** — it fills in:
+1. Open **/settings** (Settings in the navbar) and click the **Venice AI** quick-fill preset — it fills in:
    - Base URL: `https://api.venice.ai/api/v1`
    - Default model: `qwen3-vl-235b-a22b`
-2. Paste your Venice API key, click **Save Settings**, then click **Load Available Models** (`GET /api/settings/ai/models`) to browse and filter your key's models — vision-capable models are automatically tagged with a **`Vision`** badge (supporting reference sketches, **Include current 3D view**, and the **3D Laser Pointer**).
+2. Paste the emailed Venice API key into the **API Key** field.
+3. Click **Save Settings**, then **Test Connection** — you should see the model name and latency.
+4. Click **Load Available Models** to browse and filter the key's models and pick one. Models tagged **`Vision`** support reference sketches, **Include current 3D view**, and the **3D Laser Pointer**.
 
-### Option C — Local self-hosted OpenAI-compatible model
+### Alternative — Any OpenAI-compatible endpoint
 
-3DPrintSmith works with any OpenAI-compatible endpoint. For example, the **Local Strata preset** (`http://localhost:18080/v1`) with a **blank API key** — self-hosted endpoints may work without a key (the client then omits the `Authorization` header).
+Click the **OpenAI-Compatible** preset (it clears Base URL and Model), then enter any OpenAI-compatible base URL (ending in `/v1`), a model name, and that provider's API key. Save Settings and Test Connection as above.
 
 The **/settings** page also includes a **Usage & Token History** card (`GET /api/settings/ai/usage?kind=llm|mesh`) with an **OpenSCAD LLM** | **Organic 3D** segmented toggle showing aggregate request counts, **Avg Latency** (or prompt/completion token totals for LLM), and recent request logs.
 
-### Organic 3D Mesh Providers (Optional — `Organic 3D` Tab)
+### Organic 3D — Meshy API (key provided by email)
 
-For sculpted figurines, characters, and organic meshes, configure the **Organic 3D Mesh Provider** card on **/settings** (stored independently from your Parametric CAD LLM settings):
+The **Organic 3D Mesh Provider** card on **/settings** is stored separately from the LLM settings above:
 
-- **Meshy API (`https://api.meshy.ai`):** Click the **Meshy API** quick-fill preset, paste an API key from `meshy.ai` (Dashboard → API Keys), click **Save Settings**, and **Test Connection**. Supports Text-to-3D and Image-to-3D (returns glTF 2.0 `.glb`, converted in-browser to binary STL and wrapped in OpenSCAD).
-- **Tripo3D API (`https://api.tripo3d.ai`):** Click the **Tripo3D API** quick-fill preset, paste an API key from `platform.tripo3d.ai`, click **Save Settings**, and **Test Connection** (displays account balance). Supports Text-to-3D and Image-to-3D (returns `.glb`, converted in-browser to binary STL and wrapped in OpenSCAD).
-- **Self-Hosted Hunyuan3D (`http://localhost:8085`):** Click the **Self-Hosted (Hunyuan3D)** quick-fill preset. Leave the API key blank for keyless local servers (or enter a bearer token if your server enforces auth), click **Save Settings**, and click **Test Connection** (probes `GET /health` and displays reported GPU/model info). Calls `POST /generate` and imports the returned binary STL directly into `cad_assets`.
+1. Click the **Meshy API** quick-fill preset (Base URL `https://api.meshy.ai`).
+2. Paste the emailed Meshy API key, click **Save Settings**, then **Test Connection**.
+3. In a project, open the **Organic 3D** tab of the AI Prompt panel and generate with **Text-to-3D** or **Image-to-3D**. The returned `.glb` is converted in-browser to binary STL, saved to **CAD Files**, and wrapped in OpenSCAD with a `scale_factor`.
+
+**Optional alternative — Tripo3D API:** click the **Tripo3D API** preset (`https://api.tripo3d.ai`), paste a key from `platform.tripo3d.ai`, Save Settings, and Test Connection (shows account balance).
 
 ### Security of stored keys
 
@@ -247,7 +245,7 @@ Run from the repo root:
 | `npm run lint` | ESLint over `client` and `server` — must pass with 0 errors |
 | `npm run build` | Production Vite build of the SPA into `dist/` |
 | `npm start` | Start production Express API + static `dist/` SPA (`NODE_ENV=production`) |
-| `npm test` | `tsx --test` + `supertest` suite against the real Express app and `TEST_DATABASE_URL`: **375 passing tests across 95 suites** (33 `server/tests/*.test.ts` files) covering API routes, security hardening, hosting, deep modules, CAD validation, offline `MCAD`/`BOSL2` libraries, organic 3D mesh providers, and WASM integration |
+| `npm test` | `tsx --test` + `supertest` suite against the real Express app and `TEST_DATABASE_URL`: **388 passing tests across 97 suites** (34 `server/tests/*.test.ts` files) covering API routes, security hardening, hosting, deep modules, CAD validation, offline `MCAD`/`BOSL2` libraries, organic 3D mesh providers, and WASM integration |
 | `npm run test:e2e` | Playwright headless Chromium **12-journey full-workflow E2E suite** (`server/e2e/smoke.ts`) covering auth, versions/STL, image editor/lithophane WASM, AI settings/presets/models, multimodal AI, CAD upload/STL conversion/OpenCASCADE `.step`/AI CSG, Explore/Remix, 3D tools/multi-color Laser Pointer/AI Usage, mobile responsive audits, Overhangs/3D Ruler/Multi-format Export, Dark Mode/`BOSL2`/`MCAD`/Curved Lithophanes/Customizer/WCAG accessibility, and Organic 3D Mesh Settings & Studio Generation |
 
 Notes:
@@ -257,81 +255,11 @@ Notes:
 
 ---
 
-## 8. Manual End-to-End Test Checklist
+## 8. AI Use Statement
 
-A grader walkthrough covering the full app:
+Per the course's AI-use policy and [PROPOSAL.md](PROPOSAL.md), this project was built with agentic AI assistance and full human oversight:
 
-**Setup**
-
-- [ ] Fresh clone → `cp .env.example .env` → fill secrets → `npm install` → `npm run migrate` → `npm run seed` → `npm run server-dev` + `npm run client-dev` → app loads at `:5173`
-
-**Auth**
-
-- [ ] Sign up a new user; log out; log back in; wrong password shows an error
-- [ ] Refreshing the page keeps you logged in (session cookie)
-
-**Project CRUD & Quick Start Bar**
-
-- [ ] Create a project (starter version 1), rename it, add/edit its description, toggle private/public, delete it
-- [ ] Click **Import CAD / STL** in the Dashboard **Quick Start Bar** (opens directly to the **CAD Files** tab), **Photo Lithophane**, and **Browse Explore** (verifying `npm run seed` sample public projects appear)
-
-**Manual OpenSCAD, Customizer, Offline Libraries, 3D Preview, Printability, Quick 3D Edits & Multi-Format Export**
-
-- [ ] Open a project, edit OpenSCAD code in the editor (including `include <BOSL2/std.scad>` or `use <MCAD/gears.scad>;`), test Copy Code, save via `Ctrl+S` or button
-- [ ] Open `Customize (N)` in the code panel on a parametric model; adjust `number`, `string`, `boolean`, and `enum` controls + `Reset defaults` for live 3D preview updates (and verify public read-only projects allow live Customize & Download)
-- [ ] 3D preview renders without a page freeze (verify **Compile Timer + Cancel + Recompile**); verify millimeter bounding-box dimensions and **Watertight / Open edges** badge; test **Camera Snap Views** (`Top`/`Front`/`Side`/`Iso`), **Z Cross-Section (`Section`)**, **Backlit**, `Reset View` (`F`), `Wireframe` (`W`), and **Overhangs (`>45°`)**
-- [ ] Trigger an `Open edges` or `Floating part` warning (or introduce an OpenSCAD syntax error) and test the **`Fix with AI`** button
-- [ ] Toggle **Measure** (`M`, 3D Ruler), click two points on the model, and verify Euclidean distance (`mm`) + `ΔX / ΔY / ΔZ` readouts and `Clear`
-- [ ] Open **3D Edit** and test Rotate 90° (`X`/`Y`/`Z`), Mirror (`X`/`Y`/`Z`), Scale, **Lay Flat**, **Drop to Bed**, **Resize (mm)**, **Drill Hole** (`M3`/`M4`/`M5`/custom), **Text Stamp** (`Emboss`/`Deboss`), **Plane Cut**, and connected-island **Delete Object**
-- [ ] Download **STL**, **3MF**, **OBJ**, and **GLB** exports and verify each file downloads cleanly
-
-**Image Upload + Canvas Editor + Flat & Curved Lithophanes**
-
-- [ ] Upload an image (or drag-and-drop onto the workspace); verify it appears in the image list
-- [ ] Use the editor: **Bg Remove** (Magic-Wand with tolerance slider), **Draw** brush (black/white swatches), Eraser, Undo, Crop (plus **Cancel Crop**, Crop toggle-off, and `Esc` crop cancel), Brightness/Contrast, Grayscale, and Invert; save the edit (creates a derived PNG image)
-- [ ] Run the Lithophane form in **Flat Plate**, **Curved Arc (`60°–240°`)**, and **360° Cylinder** modes; toggle **Backlit** preview mode in the 3D viewport
-- [ ] Edit the lithophane's source image again and click **Use in model** on the derived image to create an `image_edit` version with rewritten `img_<id>.png` references; delete an unused image (and confirm referenced images return `409 Conflict`)
-
-**Multi-Format CAD Upload, STL Conversion & OpenSCAD Import**
-
-- [ ] Open the **CAD Files** tab in the Assets panel and upload a B-Rep file (`.step`/`.stp`/`.iges`/`.igs`/`.brep`) or 3D mesh (`.obj`/`.ply`/`.3mf`/`.glb`/`.gltf`/`.amf`/`.dae`/`.stl`); verify dimensions and triangle count appear on the staged card
-- [ ] Toggle unit scaling (`Millimeters (1×)`, `Inches → mm (25.4×)`, `Meters → mm (1000×)`), `Y-up → Z-up`, and **Center on build plate**, then click **Download STL** and verify a valid binary `.stl` downloads directly from the browser
-- [ ] Click **Import into Model** on a converted CAD file (or **Use in model** on a saved CAD asset); verify a `cad_import` version is created with `import("cad_<id>.<ext>");`, a studio thumbnail + `In model` badge appear, and deleting an unreferenced CAD asset works (while referenced ones return `409 Conflict`)
-- [ ] Upload a 2D vector (`.svg` with custom extrude height & DPI, or `.dxf`) and click **Import into Model**; verify `linear_extrude(...)` renders in 3D
-- [ ] Upload a `.scad` file and click **Import into Model**; verify its OpenSCAD source is imported directly into a new `cad_import` version
-
-**Version Timeline, Diff & Restore**
-
-- [ ] Timeline shows versions in order with source labels (`Blank`/`Manual`/`Lithophane`/`Image edit`/`CAD Import`/`AI`/`Restore`/`Remix`), `from vN` branch badges when branching from an older version, and selectable/expandable prompts (**`Show full prompt`** / **`Copy prompt`**)
-- [ ] Click **Compare** on an older version to inspect the line-by-line **Version Code Diff** modal; restore an older version and confirm a new version appears with the same code
-- [ ] Toggle the **Dark / Light** workshop theme in the navbar and verify contrast and persistence across reloads
-
-**AI Settings, Model Picker, Usage History & Multi-Color 3D Laser Pointer**
-
-- [ ] Configure Settings with **Gemini (Free Key)**, **Venice AI**, or **Local Strata** preset; Save Settings; **Test Connection** returns OK; click **Load Available Models** to pick a model (verifying **`Vision`** badges and verifying **Load Available Models** remains usable after editing the Model field) and inspect the **Usage & Token History** card (**OpenSCAD LLM** | **Organic 3D** toggle + **Avg Latency**)
-- [ ] Configure the **Organic 3D Mesh Provider** card in `/settings` (**Meshy API**, **Tripo3D API**, or **Self-Hosted (Hunyuan3D)** via `http://localhost:8085`); Save Settings and verify **Test Connection**
-- [ ] In a project, submit a text prompt in the **Parametric CAD** tab to generate a new AI version (and verify branch-aware ancestor prompt history skips rolled-back versions)
-- [ ] Switch to the **Organic 3D** tab in the AI Prompt panel, switch between **Text-to-3D** and **Image-to-3D** modes, generate a sculpted mesh, verify switching back and forth preserves draft inputs without unmounting, and confirm the resulting `cad_<id>.stl` appears in **CAD Files** with a studio thumbnail, `In model` badge, and customizable `scale_factor` OpenSCAD wrapper
-- [ ] Toggle **Laser** in the 3D preview, paint on the model with `Red` / `Green` / `Blue` / `Yellow`, verify **Include current 3D view** auto-attaches the annotated viewport snapshot + raycasted native OpenSCAD mm coordinates, and generate an AI edit
-- [ ] Attach a reference image (sketch) and/or geometry image to the prompt and generate; verify the new version and its rendered preview
-- [ ] Attach an uploaded `cad_<id>.<ext>` asset in the AI Prompt panel and ask for a Manifold CSG edit (e.g., adding a mounting bracket or cutout); verify the generated code uses `import("cad_<id>.<ext>")` and renders cleanly
-- [ ] Without AI settings configured, generation shows a clear error (other features unaffected)
-
-**Publish + Explore Search/Pagination + Public Read-Only View + Remix + Deleted-Original Attribution**
-
-- [ ] Publish a project; it appears on `/explore` (search and pagination work; the `demo` seed projects show up)
-- [ ] Log in as a second user (or `demo`); open the public project read-only — no edit controls
-- [ ] Remix it (including a project with `cad_<id>.<ext>` assets); verify a new private project appears with copied images and CAD assets, rewritten `img_<id>.png` and `cad_<id>.<ext>` references, and the attribution line "Remixed from … by …"
-- [ ] Unpublish/delete the original and reload the remix — attribution shows "Remixed from a deleted project" (no private data leaked)
-- [ ] Try to open a private project by URL as a non-owner — you get a 404, not a 403
-
----
-
-## 9. AI Use Statement
-
-Per the course's AI-use policy, this project was built with agentic AI assistance and full human oversight:
-
-- **Tools:** Antigravity CLI (agentic coding) was used for scaffolding, Express routes, migrations, React components, and tests.
-- **Verification:** Every diff was reviewed, and each feature was tested by hand in the browser. API tests cover auth and ownership rules, and real models were printed to confirm the STLs are valid.
-- **In-app AI:** 3DPrintSmith itself calls any OpenAI-compatible endpoint. Development was done against a self-hosted model; graders can use a free Gemini key (see §6). All non-AI features work without a key.
-- **Learning:** OpenSCAD basics, `openscad-wasm`, three.js/react-three-fiber, and encrypting secrets in Node.
+- **Tools & Multi-Agent Workflow:** Built using **Antigravity CLI** and **OpenCode**, orchestrated with a custom reusable multi-agent **`factory` skill** included in this repository at [`skills/factory/`](skills/factory/SKILL.md) (alongside its bundled coding standards in [`skills/factory/CODING_STANDARDS.md`](skills/factory/CODING_STANDARDS.md) and worker/audit scripts in [`skills/factory/scripts/`](skills/factory/scripts/)). Spec-driven development and living documentation (`SPEC.md`, `AGENTS.md`, `ARCHITECTURE.md`) kept parallel implementation workers isolated while independent challenger/auditor agents verified each milestone.
+- **Verification & TDD:** Automated API, database, and browser E2E tests (`npm test` + `npm run test:e2e`) guide and prove AI-written code alongside strict TypeScript (`npm run typecheck`) and ESLint (`npm run lint`) gates. Every diff was reviewed, each feature was tested by hand in the browser, and real models were printed to confirm the STLs are valid.
+- **In-app AI:** 3DPrintSmith calls any OpenAI-compatible LLM endpoint plus optional 3D diffusion providers for organic meshes. Graders receive an OpenAI-compatible **Venice AI** API key and a **Meshy** API key by email (see §6). All non-AI features work without a key.
+- **Learning:** OpenSCAD basics, `openscad-wasm`, `occt-import-js`, three.js/react-three-fiber, 3D diffusion APIs, and encrypting secrets in Node.

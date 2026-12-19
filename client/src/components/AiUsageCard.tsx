@@ -68,7 +68,7 @@ export default function AiUsageCard(props: AiUsageCardProps) {
           <p className="usage-caption muted">
             {isMesh
               ? 'Tracks organic 3D mesh generation attempts and turnaround latency logged by 3DPrintSmith.'
-              : 'Tracks requests and tokens logged by 3DPrintSmith (providers such as Gemini do not expose API-key quota % programmatically).'}
+              : 'Tracks requests and tokens logged by 3DPrintSmith (most OpenAI-compatible providers do not expose API-key quota % programmatically).'}
           </p>
         </div>
         <div className="usage-head-actions">

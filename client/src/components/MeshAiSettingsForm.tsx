@@ -13,12 +13,10 @@ interface MeshProviderPreset {
 
 const MESHY_BASE_URL = 'https://api.meshy.ai';
 const TRIPO_BASE_URL = 'https://api.tripo3d.ai';
-const SELF_HOSTED_BASE_URL = 'http://localhost:8086';
 
 const MESH_PROVIDER_PRESETS: MeshProviderPreset[] = [
   { provider: 'meshy', label: 'Meshy API', baseUrl: MESHY_BASE_URL },
   { provider: 'tripo', label: 'Tripo3D API', baseUrl: TRIPO_BASE_URL },
-  { provider: 'self_hosted', label: 'Self-Hosted (Hunyuan3D)', baseUrl: SELF_HOSTED_BASE_URL },
 ];
 
 function parseMeshProvider(raw: string): MeshAiProvider {
@@ -41,7 +39,7 @@ function getPresetBaseUrl(provider: MeshAiProvider): string {
     case 'tripo':
       return TRIPO_BASE_URL;
     case 'self_hosted':
-      return SELF_HOSTED_BASE_URL;
+      return '';
   }
 }
 
@@ -60,7 +58,7 @@ function getApiKeyPlaceholder(settings: MeshAiSettingsSummary | null, provider: 
     return 'Leave blank to keep existing key';
   }
   if (provider === 'self_hosted') {
-    return 'Optional for keyless local servers';
+    return 'Optional for keyless servers';
   }
   return 'Paste your provider API key';
 }
@@ -175,11 +173,6 @@ export default function MeshAiSettingsForm() {
                 Create an API key at <strong>platform.tripo3d.ai</strong> and paste it below. Strong on character figurines; supports Text-to-3D and Image-to-3D.
               </p>
             )}
-            {provider === 'self_hosted' && (
-              <p className="preset-note">
-                Connect to a local Hunyuan3D server on this machine. Leave API key blank for keyless local servers.
-              </p>
-            )}
 
             <div className="field">
               <label className="field-label" htmlFor="mesh-settings-provider">Provider</label>
@@ -187,7 +180,7 @@ export default function MeshAiSettingsForm() {
                 onChange={(inputEvent) => handleProviderChange(inputEvent.target.value)}>
                 <option value="meshy">Meshy API</option>
                 <option value="tripo">Tripo3D API</option>
-                <option value="self_hosted">Self-Hosted (Hunyuan3D)</option>
+                <option value="self_hosted">Self-Hosted Server</option>
               </select>
             </div>
 

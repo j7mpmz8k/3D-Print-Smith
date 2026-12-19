@@ -10,12 +10,8 @@ import { getApiErrorMessage } from '../api/httpClient';
 import ErrorBanner from './ErrorBanner';
 import './AiSettingsForm.css';
 
-const GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/openai';
-const GEMINI_MODEL = 'gemini-2.5-flash';
 const VENICE_BASE_URL = 'https://api.venice.ai/api/v1';
 const VENICE_MODEL = 'qwen3-vl-235b-a22b';
-const STRATA_BASE_URL = 'http://localhost:18080/v1';
-const STRATA_MODEL = 'qwen4-35b-a3b-ud-q4_k_xl';
 
 interface AiSettingsFormProps {
   settings: AiSettingsSummary | null;
@@ -55,6 +51,7 @@ export default function AiSettingsForm(props: AiSettingsFormProps) {
   const [loadedModels, setLoadedModels] = useState<AiModelOption[] | null>(null);
   const [loadedModelsBaseUrl, setLoadedModelsBaseUrl] = useState('');
   const [modelFilter, setModelFilter] = useState('');
+  const [compatiblePresetActive, setCompatiblePresetActive] = useState(false);
 
   const mountedRef = useRef(true);
   const baseUrlRef = useRef(baseUrl);
@@ -77,8 +74,8 @@ export default function AiSettingsForm(props: AiSettingsFormProps) {
     || connectionDirty
     || model.trim() !== props.settings.model;
   const trimmedBaseUrl = baseUrl.trim();
-  const isGeminiUrl = trimmedBaseUrl === GEMINI_BASE_URL;
   const isVeniceUrl = trimmedBaseUrl === VENICE_BASE_URL;
+  const showCompatibleNote = compatiblePresetActive && trimmedBaseUrl.length === 0;
 
   useEffect(() => {
     if (props.settings !== null) {
@@ -218,9 +215,10 @@ export default function AiSettingsForm(props: AiSettingsFormProps) {
     }
   }
 
-  function applyPreset(presetBaseUrl: string, presetModel: string): void {
+  function applyPreset(presetBaseUrl: string, presetModel: string, isCompatiblePreset: boolean): void {
     updateBaseUrl(presetBaseUrl);
     setModel(presetModel);
+    setCompatiblePresetActive(isCompatiblePreset);
     setStatusError('');
     setStatusNote('');
   }
@@ -237,11 +235,10 @@ export default function AiSettingsForm(props: AiSettingsFormProps) {
       <form className="settings-form" onSubmit={handleSave} noValidate>
         <div className="preset-row">
           <span className="preset-label">Quick fill:</span>
-          <button type="button" className="btn btn-ghost preset-btn" onClick={() => applyPreset(GEMINI_BASE_URL, GEMINI_MODEL)}>Gemini (Free Key)</button>
-          <button type="button" className="btn btn-ghost preset-btn" onClick={() => applyPreset(VENICE_BASE_URL, VENICE_MODEL)}>Venice AI</button>
-          <button type="button" className="btn btn-ghost preset-btn" onClick={() => applyPreset(STRATA_BASE_URL, STRATA_MODEL)}>Local Strata</button>
+          <button type="button" className="btn btn-ghost preset-btn" onClick={() => applyPreset(VENICE_BASE_URL, VENICE_MODEL, false)}>Venice AI</button>
+          <button type="button" className="btn btn-ghost preset-btn" onClick={() => applyPreset('', '', true)}>OpenAI-Compatible</button>
         </div>
-        {isGeminiUrl && <p className="preset-note">Free Gemini keys come from Google AI Studio (aistudio.google.com) — create one, then paste it into the API Key field.</p>}
+        {showCompatibleNote && <p className="preset-note">Enter any OpenAI-compatible base URL (ending in /v1) and model name, plus its API key.</p>}
         {isVeniceUrl && <p className="preset-note">Venice AI uses an OpenAI-compatible API key; click <strong>Load Available Models</strong> after saving to pick from your key&apos;s models — models marked <strong>Vision</strong> support reference sketches and the 3D Laser Pointer.</p>}
         <div className="field">
           <label className="field-label" htmlFor="settings-base-url">Base URL</label>

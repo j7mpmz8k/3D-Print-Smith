@@ -43,7 +43,6 @@ const PICKER_TEXT_MODEL_NAME = 'Mock Text Only';
 const MOCK_PROMPT_TOKENS = 180;
 const MOCK_COMPLETION_TOKENS = 95;
 const MOCK_API_KEY = 'sk-e2e-test-key-9876';
-const GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/openai';
 const VENICE_BASE_URL = 'https://api.venice.ai/api/v1';
 const VENICE_MODEL = 'qwen3-vl-235b-a22b';
 const AI_PROMPT = 'Make a 25mm tall cylinder';
@@ -203,7 +202,6 @@ const M12_MESHY_TASK_ID = 'task-e2e-1';
 const M12_MESHY_DIMENSIONS = '24.0 × 16.0 × 12.0 mm';
 const M12_MESHY_PRESET_URL = 'https://api.meshy.ai';
 const M12_TRIPO_PRESET_URL = 'https://api.tripo3d.ai';
-const M12_SELF_HOSTED_PRESET_URL = 'http://localhost:8086';
 const GLB_CHUNK_TYPE_JSON = 0x4e4f534a;
 const GLB_CHUNK_TYPE_BIN = 0x004e4942;
 
@@ -1415,7 +1413,7 @@ async function runImageJourney(tracker: FailureTracker, page: Page, baseUrl: str
   });
 }
 
-// Journey 4: AI Settings presets (Venice AI + Gemini), keyed save, dirty-state
+// Journey 4: AI Settings presets (Venice AI + OpenAI-Compatible), keyed save, dirty-state
 // guard, Test Connection against the mock, Remove Key, keyless test, re-save
 // keyed, Live Model Picker with Vision badge + filter, and initial AiUsageCard.
 async function runSettingsJourney(tracker: FailureTracker, page: Page, baseUrl: string, llm: MockLlmServer): Promise<void> {
@@ -1431,7 +1429,7 @@ async function runSettingsJourney(tracker: FailureTracker, page: Page, baseUrl: 
   const presetNote = llmCard.locator('.preset-note');
   const testHint = llmCard.locator('.test-hint');
 
-  await tracker.run('Settings: Venice AI & Gemini presets show hints, Test & Load Models disabled while unsaved', async () => {
+  await tracker.run('Settings: Venice AI & OpenAI-Compatible presets show hints, Test & Load Models disabled while unsaved', async () => {
     await page.getByRole('link', { name: 'Settings', exact: true }).click();
     await page.waitForURL(`${baseUrl}/settings`, { timeout: STEP_TIMEOUT_MS });
     await llmCard.getByRole('heading', { name: 'AI Settings' }).waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
@@ -1444,10 +1442,10 @@ async function runSettingsJourney(tracker: FailureTracker, page: Page, baseUrl: 
     await waitForVisibleText(presetNote, 'Venice AI uses an OpenAI-compatible API key', STEP_TIMEOUT_MS);
     await waitForVisibleText(presetNote, 'Load Available Models', STEP_TIMEOUT_MS);
 
-    await llmCard.getByRole('button', { name: 'Gemini (Free Key)' }).click();
-    assert.equal(await baseUrlInput.inputValue(), GEMINI_BASE_URL, 'Gemini preset must fill the base URL');
-    assert.equal(await modelInput.inputValue(), 'gemini-2.5-flash', 'Gemini preset must fill the model');
-    await waitForVisibleText(presetNote, 'aistudio.google.com', STEP_TIMEOUT_MS);
+    await llmCard.getByRole('button', { name: 'OpenAI-Compatible' }).click();
+    assert.equal(await baseUrlInput.inputValue(), '', 'OpenAI-Compatible preset must clear the base URL');
+    assert.equal(await modelInput.inputValue(), '', 'OpenAI-Compatible preset must clear the model');
+    await waitForVisibleText(presetNote, 'Enter any OpenAI-compatible base URL', STEP_TIMEOUT_MS);
     await waitForEnabledState(testButton, false, STEP_TIMEOUT_MS);
     await waitForEnabledState(loadModelsButton, false, STEP_TIMEOUT_MS);
   });
@@ -3278,7 +3276,8 @@ async function runM11Journey(
 }
 
 // Journey 12: Milestone 12 — Organic 3D Mesh Settings (presets, self-hosted
-// keyless Test Connection, Meshy API keyed Test Connection & Remove Key),
+// provider via dropdown + manual URL, keyless Test Connection, Meshy API keyed
+// Test Connection & Remove Key),
 // Studio Parametric CAD / Organic 3D mode toggle with state preservation,
 // Self-Hosted Text-to-3D & Image-to-3D STL generation, and Meshy API remote
 // .glb -> browser STL conversion, WebGL render & mobile zero-overflow audit.
@@ -3315,13 +3314,13 @@ async function runM12Journey(
 
       const meshyPreset = meshCard.getByRole('button', { name: 'Meshy API', exact: true });
       const tripoPreset = meshCard.getByRole('button', { name: 'Tripo3D API', exact: true });
-      const selfHostedPreset = meshCard.getByRole('button', {
-        name: 'Self-Hosted (Hunyuan3D)',
-        exact: true,
-      });
       await meshyPreset.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
       await tripoPreset.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
-      await selfHostedPreset.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+      assert.equal(
+        await meshCard.locator('.preset-row button').count(),
+        2,
+        'Only the Meshy API and Tripo3D API quick-fill presets must be shown',
+      );
 
       await meshyPreset.click();
       assert.equal(await providerSelect.inputValue(), 'meshy');
@@ -3333,10 +3332,10 @@ async function runM12Journey(
       assert.equal(await baseUrlInput.inputValue(), M12_TRIPO_PRESET_URL);
       await waitForVisibleText(presetNote, 'platform.tripo3d.ai', STEP_TIMEOUT_MS);
 
-      await selfHostedPreset.click();
+      await providerSelect.selectOption('self_hosted');
       assert.equal(await providerSelect.inputValue(), 'self_hosted');
-      assert.equal(await baseUrlInput.inputValue(), M12_SELF_HOSTED_PRESET_URL);
-      await waitForVisibleText(presetNote, 'Connect to a local Hunyuan3D server', STEP_TIMEOUT_MS);
+      assert.equal(await baseUrlInput.inputValue(), '', 'Self-hosted provider must not auto-fill a base URL');
+      await presetNote.waitFor({ state: 'hidden', timeout: STEP_TIMEOUT_MS });
 
       await baseUrlInput.fill(meshServer.baseUrl());
       await apiKeyInput.fill('');
