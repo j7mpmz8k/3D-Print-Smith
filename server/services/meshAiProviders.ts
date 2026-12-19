@@ -192,11 +192,15 @@ export async function runTripoTask(
         type: ext,
         file_token: imageToken.trim(),
       },
+      texture: false,
+      pbr: false,
     };
   } else {
     taskPayload = {
       type: 'text_to_model',
       prompt: input.prompt,
+      texture: false,
+      pbr: false,
     };
   }
 
@@ -237,6 +241,9 @@ export async function runTripoTask(
         if (output !== null) {
           if (typeof output.model === 'string' && output.model.trim().length > 0) {
             return output.model.trim();
+          }
+          if (typeof output.base_model === 'string' && output.base_model.trim().length > 0) {
+            return output.base_model.trim();
           }
           if (typeof output.pbr_model === 'string' && output.pbr_model.trim().length > 0) {
             return output.pbr_model.trim();
