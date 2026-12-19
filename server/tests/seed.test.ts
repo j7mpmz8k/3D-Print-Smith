@@ -12,10 +12,12 @@ import { createTestApp, resetDatabase, setupTestDatabase } from './testDatabase'
 const DEMO_USERNAME = 'demo';
 const DEMO_PASSWORD = 'demo-password-123';
 const MOUNTAIN_TITLE = 'Mountain Sunset Lithophane';
+const OWL_TITLE = 'Sculpted Owl Figurine';
 const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 const SAMPLE_TITLES = [
   'Adjustable Phone Stand',
   'Mountain Sunset Lithophane',
+  'Sculpted Owl Figurine',
   'Snap-Fit Storage Box',
 ];
 
@@ -29,12 +31,19 @@ interface VersionImageLink {
   role: 'geometry' | 'reference';
 }
 
+interface VersionCadAssetLink {
+  cadAssetId: number;
+  filename: string;
+  storedFormat: string;
+}
+
 interface VersionDetail {
   versionId: number;
   versionNumber: number;
   source: string;
   scadCode: string;
   images: VersionImageLink[];
+  cadAssets: VersionCadAssetLink[];
 }
 
 interface ProjectDetail {
@@ -217,7 +226,7 @@ describe('seed script', () => {
        GROUP BY p.title`,
       [DEMO_USERNAME],
     );
-    assert.equal(versions.rows.length, 3);
+    assert.equal(versions.rows.length, 4);
     for (const row of versions.rows) {
       assert.equal(
         Number(row.version_count),
@@ -235,6 +244,16 @@ describe('seed script', () => {
       [DEMO_USERNAME],
     );
     assert.equal(Number(images.rows[0].image_count), 1);
+
+    const cadAssets = await pool.query<{ asset_count: string }>(
+      `SELECT COUNT(ca.cad_asset_id) AS asset_count
+       FROM cad_assets ca
+       JOIN projects p ON p.project_id = ca.project_id
+       JOIN users u ON u.user_id = p.owner_user_id
+       WHERE u.username = $1`,
+      [DEMO_USERNAME],
+    );
+    assert.equal(Number(cadAssets.rows[0].asset_count), 1);
   });
 
   it('lets the seeded demo account log in with its documented password', async () => {
@@ -250,13 +269,13 @@ describe('seed script', () => {
     assert.ok(user.userId > 0);
   });
 
-  it('lists exactly the three seeded public projects on explore with descriptions', async () => {
+  it('lists exactly the four seeded public projects on explore with descriptions', async () => {
     await seedDatabase(pool);
 
     const response = await request(app).get('/api/explore');
     assert.equal(response.status, 200);
     const explore = response.body as ExploreResponse;
-    assert.equal(explore.totalCount, 3);
+    assert.equal(explore.totalCount, 4);
     assert.deepEqual(
       explore.projects.map((project) => project.title).sort(),
       SAMPLE_TITLES,
@@ -293,7 +312,32 @@ describe('seed script', () => {
     assert.deepEqual(Array.from(bytes.subarray(0, PNG_MAGIC.length)), PNG_MAGIC);
   });
 
-  it('compiles all three seeded latest versions into non-empty binary STLs with positive bounds', async () => {
+  it('links the sculpted owl CAD STL from the latest version and serves its binary STL bytes', async () => {
+    await seedDatabase(pool);
+
+    const owl = await fetchProjectByTitle(OWL_TITLE);
+    assert.equal(owl.latestVersion.versionNumber, 2);
+    assert.equal(owl.latestVersion.source, 'ai');
+    assert.equal(owl.latestVersion.cadAssets.length, 1);
+    const cadAsset = owl.latestVersion.cadAssets[0];
+
+    assert.ok(
+      owl.latestVersion.scadCode.includes(`cad_${cadAsset.cadAssetId}.stl`),
+      'the latest version scadCode must reference cad_<cadAssetId>.stl',
+    );
+
+    const response = await request(app).get(`/api/cad-assets/${cadAsset.cadAssetId}`);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers['content-type'], 'application/octet-stream');
+    const bytes: Buffer = response.body;
+    assert.ok(Buffer.isBuffer(bytes));
+    assert.ok(bytes.byteLength >= 84);
+    const triangles = bytes.readUInt32LE(80);
+    assert.ok(triangles > 0);
+    assert.equal(bytes.byteLength, 84 + triangles * 50);
+  });
+
+  it('compiles all four seeded latest versions into non-empty binary STLs with positive bounds', async () => {
     await seedDatabase(pool);
 
     for (const title of SAMPLE_TITLES) {
@@ -310,6 +354,16 @@ describe('seed script', () => {
         assert.equal(pngResponse.status, 200);
         const pngBytes: Buffer = pngResponse.body;
         supportFiles.push({ filename: `img_${geometry.imageId}.png`, data: pngBytes });
+      }
+      if (title === OWL_TITLE) {
+        const cadAsset = project.latestVersion.cadAssets[0];
+        if (cadAsset === undefined) {
+          assert.fail('the owl project must link a CAD STL asset');
+        }
+        const stlResponse = await request(app).get(`/api/cad-assets/${cadAsset.cadAssetId}`);
+        assert.equal(stlResponse.status, 200);
+        const stlBytes: Buffer = stlResponse.body;
+        supportFiles.push({ filename: cadAsset.filename, data: stlBytes });
       }
 
       const stl = await compileScadToStl(project.latestVersion.scadCode, supportFiles);

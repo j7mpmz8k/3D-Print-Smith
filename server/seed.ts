@@ -4,16 +4,19 @@
 // so tests can import seedDatabase safely.
 
 import { randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Pool } from 'pg';
 import { crc32, deflateSync } from 'node:zlib';
 import { generateLithophaneScad } from '../client/src/lib/lithophaneGenerator';
 import { createPool } from './db';
+import { CadAssetModel } from './models/cadAssetModel';
 import { ImageModel } from './models/imageModel';
 import { ProjectModel, type ProjectPatch } from './models/projectModel';
 import { UserModel } from './models/userModel';
 import { VersionModel } from './models/versionModel';
+import { validateCadBuffer } from './services/cadValidation';
 import { ScadParser } from './services/scadParser';
 
 const DEMO_USERNAME = 'demo';
@@ -23,6 +26,11 @@ const MIN_PRODUCTION_DEMO_PASSWORD_LENGTH = 12;
 const MOUNTAIN_TITLE = 'Mountain Sunset Lithophane';
 const PHONE_STAND_TITLE = 'Adjustable Phone Stand';
 const STORAGE_BOX_TITLE = 'Snap-Fit Storage Box';
+const OWL_TITLE = 'Sculpted Owl Figurine';
+const OWL_STL_FILENAME = 'owl-figurine.stl';
+const OWL_PROMPT =
+  'Cute stylized sitting owl figurine sculpture, plump rounded body with sculpted ' +
+  'wing feathers, big expressive eyes, flat circular base for 3D printing';
 
 const MOUNTAIN_DESCRIPTION =
   'A backlit lithophane of a mountain silhouette at sunset. The 64x48 ' +
@@ -39,6 +47,10 @@ const STORAGE_BOX_DESCRIPTION =
   'and the lid prints upside down beside it, then snaps into the opening. ' +
   'Tune box_width, box_depth, box_height, wall and corner_radius, keeping ' +
   'corner_radius larger than wall.';
+const OWL_DESCRIPTION =
+  'A watertight organic sitting owl figurine generated via 3D diffusion and ' +
+  'stored as a project CAD asset (cad_<id>.stl). Use the scale_factor slider ' +
+  'in Customize to resize it cleanly or combine it with OpenSCAD bases and text stamps.';
 
 // ---------------------------------------------------------------------------
 // Mountain sunset heightmap: a deterministic 64x48 8-bit grayscale PNG built
@@ -446,6 +458,76 @@ async function seedStorageBox(
   });
 }
 
+function buildOwlWrapperScad(cadAssetId: number): string {
+  return (
+    '// Organic 3D sculpted owl figurine (watertight binary STL)\n' +
+    'scale_factor = 1.0; // [0.25:0.05:3.0]\n' +
+    'scale([scale_factor, scale_factor, scale_factor])\n' +
+    `  import("cad_${cadAssetId}.stl");\n`
+  );
+}
+
+async function seedOwlFigurine(
+  pool: Pool,
+  projectModel: ProjectModel,
+  cadAssetModel: CadAssetModel,
+  versionModel: VersionModel,
+  demoUserId: number,
+): Promise<void> {
+  const projectId = await createSampleProject(
+    pool,
+    projectModel,
+    versionModel,
+    demoUserId,
+    OWL_TITLE,
+    OWL_DESCRIPTION,
+  );
+  if (projectId === null) {
+    return;
+  }
+
+  const existingAssets = await cadAssetModel.listForProject(projectId);
+  let cadAssetId: number | null = null;
+  for (const existingAsset of existingAssets) {
+    if (existingAsset.originalFilename === OWL_STL_FILENAME) {
+      cadAssetId = existingAsset.cadAssetId;
+      break;
+    }
+  }
+  if (cadAssetId === null) {
+    const stlPath = fileURLToPath(new URL('./seedAssets/owl-figurine.stl', import.meta.url));
+    const stlData = readFileSync(stlPath);
+    const validated = validateCadBuffer(stlData, 'stl');
+    const created = await cadAssetModel.create({
+      projectId,
+      originalFilename: OWL_STL_FILENAME,
+      sourceFormat: 'stl',
+      storedFormat: 'stl',
+      mimeType: validated.mimeType,
+      triangleCount: validated.triangleCount,
+      bboxMinX: validated.bboxMinX,
+      bboxMinY: validated.bboxMinY,
+      bboxMinZ: validated.bboxMinZ,
+      bboxMaxX: validated.bboxMaxX,
+      bboxMaxY: validated.bboxMaxY,
+      bboxMaxZ: validated.bboxMaxZ,
+      sizeX: validated.sizeX,
+      sizeY: validated.sizeY,
+      sizeZ: validated.sizeZ,
+      data: stlData,
+    });
+    cadAssetId = created.cadAssetId;
+  }
+
+  await versionModel.create({
+    projectId,
+    parentVersionId: null,
+    scadCode: buildOwlWrapperScad(cadAssetId),
+    source: 'ai',
+    prompt: OWL_PROMPT,
+  });
+}
+
 async function runCli(): Promise<void> {
   const databaseUrl = process.env.DATABASE_URL;
   if (databaseUrl === undefined) {
@@ -460,7 +542,7 @@ async function runCli(): Promise<void> {
 }
 
 /**
- * Seeds the demo user and the three sample public projects. Safe to run any
+ * Seeds the demo user and the four sample public projects. Safe to run any
  * number of times: the demo user is only created when missing, each sample
  * project is skipped once version 2+ exists, and an interrupted seed with only
  * starter version 1 (blank) is completed cleanly.
@@ -471,11 +553,13 @@ export async function seedDatabase(pool: Pool): Promise<void> {
   const versionModel = new VersionModel(pool, scadParser);
   const projectModel = new ProjectModel(pool, versionModel, scadParser);
   const imageModel = new ImageModel(pool);
+  const cadAssetModel = new CadAssetModel(pool);
 
   const demoUserId = await ensureDemoUser(pool, userModel);
   await seedMountainSunset(pool, projectModel, imageModel, versionModel, demoUserId);
   await seedPhoneStand(pool, projectModel, versionModel, demoUserId);
   await seedStorageBox(pool, projectModel, versionModel, demoUserId);
+  await seedOwlFigurine(pool, projectModel, cadAssetModel, versionModel, demoUserId);
 }
 
 // CLI entry: only runs when this file is executed directly (npm run seed),
