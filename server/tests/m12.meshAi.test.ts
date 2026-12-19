@@ -793,6 +793,7 @@ describe('Milestone 12 organic 3D mesh generation API', () => {
           assert.equal(fileObj.file_token, 'tripo-img-tok-99');
           assert.equal(body.texture, false);
           assert.equal(body.pbr, false);
+          assert.equal(body.face_limit, 50000);
           return Promise.resolve(
             jsonResponse({ code: 0, data: { task_id: 'tripo-task-img' } }, 200),
           );
@@ -800,6 +801,7 @@ describe('Milestone 12 organic 3D mesh generation API', () => {
         assert.equal(body.type, 'text_to_model');
         assert.equal(body.texture, false);
         assert.equal(body.pbr, false);
+        assert.equal(body.face_limit, 50000);
         return Promise.resolve(
           jsonResponse({ code: 0, data: { task_id: 'tripo-task-text' } }, 200),
         );
