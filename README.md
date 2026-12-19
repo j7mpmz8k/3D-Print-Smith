@@ -39,12 +39,7 @@ Built for 3D-printer hobbyists who don't know CAD. Everything runs in the browse
    ```bash
    cp .env.example .env
    ```
-   Set `DATABASE_URL` (e.g. `postgres://postgres:postgres@localhost:5432/printsmith`), a random `SESSION_SECRET`, and a 64-hex-char `ENCRYPTION_KEY`:
-   ```bash
-   node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"   # SESSION_SECRET
-   node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"   # ENCRYPTION_KEY
-   ```
-   *(Optional: set a separate `TEST_DATABASE_URL` if running automated tests.)*
+   `.env.example` already includes working local defaults for `SESSION_SECRET` and `ENCRYPTION_KEY`. Only edit `DATABASE_URL` if your local Postgres username/password differs from `postgres:postgres` *(and optionally set a separate `TEST_DATABASE_URL` if running tests)*.
 
 2. **Install and migrate (also pre-seeds demo data):**
    ```bash
