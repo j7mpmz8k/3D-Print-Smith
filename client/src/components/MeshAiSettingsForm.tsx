@@ -13,7 +13,7 @@ interface MeshProviderPreset {
 
 const MESHY_BASE_URL = 'https://api.meshy.ai';
 const TRIPO_BASE_URL = 'https://api.tripo3d.ai';
-const SELF_HOSTED_BASE_URL = 'http://localhost:8085';
+const SELF_HOSTED_BASE_URL = 'http://localhost:8086';
 
 const MESH_PROVIDER_PRESETS: MeshProviderPreset[] = [
   { provider: 'meshy', label: 'Meshy API', baseUrl: MESHY_BASE_URL },

@@ -88,7 +88,7 @@ const server = managedApp.app.listen(port, () => {
 });
 
 server.headersTimeout = 60000;
-server.requestTimeout = Math.max(330000, aiTimeoutMs + 30000);
+server.requestTimeout = Math.max(600000, aiTimeoutMs * 3 + 30000);
 
 let shuttingDown = false;
 function handleShutdown(signal: string): void {

@@ -713,10 +713,13 @@ describe('AI generation API', () => {
     assert.equal(response.status, 201);
     assert.equal(versionOf(response).scadCode, 'sphere(r = 8);');
     assert.equal(payloads.length, 2);
-    assert.equal(payloads[0].max_tokens, 8192);
+    assert.equal(payloads[0].max_tokens, 16384);
     assert.equal(payloads[0].reasoning_effort, 'low');
-    assert.equal(payloads[1].max_tokens, 8192);
+    assert.equal(payloads[0].stream, true);
+    assert.deepEqual(payloads[0].stream_options, { include_usage: true });
+    assert.equal(payloads[1].max_tokens, 16384);
     assert.equal('reasoning_effort' in payloads[1], false);
+    assert.equal(payloads[1].stream, true);
   });
 
   it('reports a clear truncation message when finish_reason is length before closing the fence', async () => {
@@ -814,5 +817,55 @@ describe('AI generation API', () => {
       !userText.includes(`- img_${refOnlyId}.png`),
       'reference-only images on the latest version must not be merged as geometry images',
     );
+  });
+
+  it('streams SSE completions end-to-end and persists generated code and token usage', async () => {
+    const encoder = new TextEncoder();
+    const sseBody = [
+      ': keep-alive\n\n',
+      'data: {"choices":[{"delta":{"reasoning_content":"Thinking about cylinder dimensions."}}]}\n\n',
+      'data: {"choices":[{"delta":{"content":"```openscad\\n"}}]}\n\n',
+      'data: {"choices":[{"delta":{"content":"cylinder(h = 25, r = 10);\\n```"},"finish_reason":"stop"}]}\n\n',
+      'data: {"choices":[],"usage":{"prompt_tokens":120,"completion_tokens":45}}\n\n',
+      'data: [DONE]\n\n',
+    ].join('');
+
+    const fetchStub: typeof fetch = async () => {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode(sseBody));
+          controller.close();
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+      });
+    };
+
+    const stubbedApp = createTestAppWithAi(pool, fetchStub, TEST_AI_TIMEOUT_MS);
+    const alice = await signUp(stubbedApp, 'alice');
+    await configureAi(alice, BASE_URL, MODEL, API_KEY);
+    const project = await createProject(alice, 'SSE Cylinder');
+    await saveManualVersion(alice, project.projectId, 'cube(10);');
+
+    const response = await alice
+      .post(`/api/projects/${project.projectId}/ai`)
+      .send({ prompt: 'Turn it into a cylinder' });
+    assert.equal(response.status, 201);
+    assert.equal(versionOf(response).scadCode, 'cylinder(h = 25, r = 10);');
+
+    const usageRows = await pool.query<{
+      status: string;
+      prompt_tokens: number | null;
+      completion_tokens: number | null;
+    }>(
+      'SELECT status, prompt_tokens, completion_tokens FROM ai_requests WHERE project_id = $1',
+      [project.projectId],
+    );
+    assert.equal(usageRows.rows.length, 1);
+    assert.equal(usageRows.rows[0].status, 'success');
+    assert.equal(usageRows.rows[0].prompt_tokens, 120);
+    assert.equal(usageRows.rows[0].completion_tokens, 45);
   });
 });

@@ -73,6 +73,7 @@ export interface RequestDeadline {
   callerSignal: AbortSignal | null;
   timeoutSignal: AbortSignal;
   combinedSignal: AbortSignal;
+  dispose(): void;
 }
 
 export function stripTrailingSlashes(url: string): string {
@@ -87,13 +88,34 @@ export function createRequestDeadline(
   timeoutMs: number,
   callerSignal: AbortSignal | null,
 ): RequestDeadline {
-  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    const err = new Error('The operation timed out');
+    err.name = 'TimeoutError';
+    controller.abort(err);
+  }, timeoutMs);
+  if (typeof timer === 'object' && timer !== null && 'unref' in timer) {
+    timer.unref();
+  }
+  const timeoutSignal = controller.signal;
+  const onCallerAbort = (): void => {
+    clearTimeout(timer);
+  };
+  if (callerSignal !== null) {
+    callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+  }
   const combinedSignal =
     callerSignal === null ? timeoutSignal : AbortSignal.any([callerSignal, timeoutSignal]);
   return {
     callerSignal,
     timeoutSignal,
     combinedSignal,
+    dispose(): void {
+      clearTimeout(timer);
+      if (callerSignal !== null) {
+        callerSignal.removeEventListener('abort', onCallerAbort);
+      }
+    },
   };
 }
 

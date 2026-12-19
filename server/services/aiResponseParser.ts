@@ -205,25 +205,31 @@ export function isAbortOrTimeoutError(err: unknown): boolean {
   return err.name === 'TimeoutError' || err.name === 'AbortError';
 }
 
-export function isUnsupportedReasoningEffortError(err: unknown): boolean {
+export function isUnsupportedFieldError(err: unknown, fieldName: string): boolean {
   if (!(err instanceof UpstreamError)) {
     return false;
   }
-  return (
-    err.message.includes('status 400') && err.message.toLowerCase().includes('reasoning_effort')
-  );
+  const hasValidationStatus =
+    err.message.includes('status 400') || err.message.includes('status 422');
+  if (!hasValidationStatus) {
+    return false;
+  }
+  return err.message.toLowerCase().includes(fieldName.toLowerCase());
 }
 
-export function isTruncatedChoice(parsedBody: unknown): boolean {
+export function extractFinishReason(parsedBody: unknown): string | null {
   if (typeof parsedBody !== 'object' || parsedBody === null || !('choices' in parsedBody)) {
-    return false;
+    return null;
   }
   const choices = parsedBody.choices;
   if (!Array.isArray(choices) || choices.length === 0) {
-    return false;
+    return null;
   }
   const firstChoice = choices[0] as Record<string, unknown> | undefined;
-  return firstChoice !== undefined && firstChoice.finish_reason === 'length';
+  if (firstChoice !== undefined && typeof firstChoice.finish_reason === 'string') {
+    return firstChoice.finish_reason;
+  }
+  return null;
 }
 
 export function extractScadCode(content: string): string {

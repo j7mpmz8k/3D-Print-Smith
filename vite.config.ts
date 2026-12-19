@@ -25,8 +25,19 @@ function stripOpenScadDynamicAssetGlob(): Plugin {
   };
 }
 
+function disableDevServerRequestTimeout(): Plugin {
+  return {
+    name: 'disable-dev-server-request-timeout',
+    configureServer(server) {
+      if (server.httpServer !== null && 'requestTimeout' in server.httpServer) {
+        server.httpServer.requestTimeout = 0;
+      }
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react(), stripOpenScadDynamicAssetGlob()],
+  plugins: [react(), stripOpenScadDynamicAssetGlob(), disableDevServerRequestTimeout()],
   root: 'client',
   build: {
     outDir: '../dist',

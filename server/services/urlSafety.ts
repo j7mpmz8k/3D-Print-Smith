@@ -635,6 +635,10 @@ export function createPinnedSafeFetch(
         }
       });
 
+      req.on('socket', (socket) => {
+        socket.setKeepAlive(true, 15000);
+      });
+
       const onAbort = (): void => {
         const abortErr = signal === null ? new Error('The operation was aborted') : createAbortError(signal);
         req.destroy(abortErr);

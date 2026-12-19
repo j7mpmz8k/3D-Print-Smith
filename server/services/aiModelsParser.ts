@@ -22,6 +22,16 @@ function sanitizeModelLabel(raw: string): string {
   return cleaned.slice(0, MAX_MODEL_LABEL_LENGTH).trim();
 }
 
+function isModelOffline(record: Record<string, unknown>): boolean {
+  if (typeof record.model_spec === 'object' && record.model_spec !== null) {
+    const modelSpec = record.model_spec as Record<string, unknown>;
+    if (modelSpec.offline === true) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function extractModelLabel(record: Record<string, unknown>, id: string): string {
   if (typeof record.model_spec === 'object' && record.model_spec !== null) {
     const modelSpec = record.model_spec as Record<string, unknown>;
@@ -89,6 +99,9 @@ export function parseModelsList(parsedBody: unknown, isGoogleHost: boolean): AiM
       continue;
     }
     const record = entry as Record<string, unknown>;
+    if (isModelOffline(record)) {
+      continue;
+    }
     let rawId = '';
     if (typeof record.id === 'string') {
       rawId = record.id;

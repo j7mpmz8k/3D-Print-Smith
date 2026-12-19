@@ -203,7 +203,7 @@ const M12_MESHY_TASK_ID = 'task-e2e-1';
 const M12_MESHY_DIMENSIONS = '24.0 × 16.0 × 12.0 mm';
 const M12_MESHY_PRESET_URL = 'https://api.meshy.ai';
 const M12_TRIPO_PRESET_URL = 'https://api.tripo3d.ai';
-const M12_SELF_HOSTED_PRESET_URL = 'http://localhost:8085';
+const M12_SELF_HOSTED_PRESET_URL = 'http://localhost:8086';
 const GLB_CHUNK_TYPE_JSON = 0x4e4f534a;
 const GLB_CHUNK_TYPE_BIN = 0x004e4942;
 

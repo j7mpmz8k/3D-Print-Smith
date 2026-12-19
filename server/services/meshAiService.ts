@@ -22,6 +22,7 @@ import {
 const MAX_SELF_HOSTED_STL_BYTES = 25 * 1024 * 1024;
 const MAX_REMOTE_GLB_BYTES = 15 * 1024 * 1024;
 const MAX_HEALTH_DETAIL_LENGTH = 80;
+const PROBE_TIMEOUT_CAP_MS = 15000;
 const GLB_HEADER_BYTES = 12;
 const GLB_MAGIC = 'glTF';
 const GLB_VERSION = 2;
@@ -144,62 +145,67 @@ export class MeshAiService {
   }
 
   async testConnection(config: MeshAiTestConfig): Promise<MeshAiTestResult> {
-    const deadline = createRequestDeadline(this.timeoutMs, config.signal);
+    const probeTimeoutMs = Math.min(this.timeoutMs, PROBE_TIMEOUT_CAP_MS);
+    const deadline = createRequestDeadline(probeTimeoutMs, config.signal);
     const baseUrl = stripTrailingSlashes(config.baseUrl);
 
-    switch (config.provider) {
-      case 'self_hosted': {
-        const parsed = await this.httpClient.requestJson({
-          endpoint: `${baseUrl}/health`,
-          method: 'GET',
-          apiKey: config.apiKey,
-          body: null,
-          contentType: null,
-          deadline,
-        });
-        return {
-          ok: true,
-          message: formatSelfHostedHealthMessage(parsed),
-        };
-      }
-      case 'meshy': {
-        const apiKey = requireProviderApiKey('meshy', config.apiKey);
-        await this.httpClient.requestJson({
-          endpoint: `${baseUrl}/openapi/v2/text-to-3d?page_size=1`,
-          method: 'GET',
-          apiKey,
-          body: null,
-          contentType: null,
-          deadline,
-        });
-        return {
-          ok: true,
-          message: 'Connected to Meshy API',
-        };
-      }
-      case 'tripo': {
-        const apiKey = requireProviderApiKey('tripo', config.apiKey);
-        const parsed = await this.httpClient.requestJson({
-          endpoint: `${baseUrl}/v2/openapi/user/balance`,
-          method: 'GET',
-          apiKey,
-          body: null,
-          contentType: null,
-          deadline,
-        });
-        const record = assertTripoSuccessEnvelope(parsed, apiKey);
-        const data = asRecord(record.data);
-        if (data !== null && typeof data.balance === 'number' && Number.isFinite(data.balance)) {
+    try {
+      switch (config.provider) {
+        case 'self_hosted': {
+          const parsed = await this.httpClient.requestJson({
+            endpoint: `${baseUrl}/health`,
+            method: 'GET',
+            apiKey: config.apiKey,
+            body: null,
+            contentType: null,
+            deadline,
+          });
           return {
             ok: true,
-            message: `Connected to Tripo3D API (balance: ${data.balance})`,
+            message: formatSelfHostedHealthMessage(parsed),
           };
         }
-        return {
-          ok: true,
-          message: 'Connected to Tripo3D API',
-        };
+        case 'meshy': {
+          const apiKey = requireProviderApiKey('meshy', config.apiKey);
+          await this.httpClient.requestJson({
+            endpoint: `${baseUrl}/openapi/v2/text-to-3d?page_size=1`,
+            method: 'GET',
+            apiKey,
+            body: null,
+            contentType: null,
+            deadline,
+          });
+          return {
+            ok: true,
+            message: 'Connected to Meshy API',
+          };
+        }
+        case 'tripo': {
+          const apiKey = requireProviderApiKey('tripo', config.apiKey);
+          const parsed = await this.httpClient.requestJson({
+            endpoint: `${baseUrl}/v2/openapi/user/balance`,
+            method: 'GET',
+            apiKey,
+            body: null,
+            contentType: null,
+            deadline,
+          });
+          const record = assertTripoSuccessEnvelope(parsed, apiKey);
+          const data = asRecord(record.data);
+          if (data !== null && typeof data.balance === 'number' && Number.isFinite(data.balance)) {
+            return {
+              ok: true,
+              message: `Connected to Tripo3D API (balance: ${data.balance})`,
+            };
+          }
+          return {
+            ok: true,
+            message: 'Connected to Tripo3D API',
+          };
+        }
       }
+    } finally {
+      deadline.dispose();
     }
   }
 
@@ -211,18 +217,22 @@ export class MeshAiService {
       imageDataUrl: request.imageDataUrl,
     });
 
-    return this.httpClient.requestBinary({
-      endpoint: `${baseUrl}/generate`,
-      method: 'POST',
-      apiKey: request.apiKey,
-      secretToRedact: request.apiKey,
-      body: payload,
-      contentType: 'application/json',
-      maxBytes: MAX_SELF_HOSTED_STL_BYTES,
-      isDownloadUrl: false,
-      allowLoopbackDownload: false,
-      deadline,
-    });
+    try {
+      return await this.httpClient.requestBinary({
+        endpoint: `${baseUrl}/generate`,
+        method: 'POST',
+        apiKey: request.apiKey,
+        secretToRedact: request.apiKey,
+        body: payload,
+        contentType: 'application/json',
+        maxBytes: MAX_SELF_HOSTED_STL_BYTES,
+        isDownloadUrl: false,
+        allowLoopbackDownload: false,
+        deadline,
+      });
+    } finally {
+      deadline.dispose();
+    }
   }
 
   async generateRemoteGlb(request: RemoteMeshRequest): Promise<RemoteMeshGlbResult> {
@@ -241,34 +251,38 @@ export class MeshAiService {
       deadline,
     };
 
-    let downloadUrl: string;
-    switch (request.provider) {
-      case 'meshy':
-        downloadUrl = await runMeshyTask(this.httpClient, taskInput);
-        break;
-      case 'tripo':
-        downloadUrl = await runTripoTask(this.httpClient, taskInput);
-        break;
+    try {
+      let downloadUrl: string;
+      switch (request.provider) {
+        case 'meshy':
+          downloadUrl = await runMeshyTask(this.httpClient, taskInput);
+          break;
+        case 'tripo':
+          downloadUrl = await runTripoTask(this.httpClient, taskInput);
+          break;
+      }
+
+      const glbBuffer = await this.httpClient.requestBinary({
+        endpoint: downloadUrl,
+        method: 'GET',
+        apiKey: null,
+        secretToRedact: apiKey,
+        body: null,
+        contentType: null,
+        maxBytes: MAX_REMOTE_GLB_BYTES,
+        isDownloadUrl: true,
+        allowLoopbackDownload,
+        deadline,
+      });
+
+      validateGlbHeader(glbBuffer);
+
+      return {
+        glbBuffer,
+        provider: request.provider,
+      };
+    } finally {
+      deadline.dispose();
     }
-
-    const glbBuffer = await this.httpClient.requestBinary({
-      endpoint: downloadUrl,
-      method: 'GET',
-      apiKey: null,
-      secretToRedact: apiKey,
-      body: null,
-      contentType: null,
-      maxBytes: MAX_REMOTE_GLB_BYTES,
-      isDownloadUrl: true,
-      allowLoopbackDownload,
-      deadline,
-    });
-
-    validateGlbHeader(glbBuffer);
-
-    return {
-      glbBuffer,
-      provider: request.provider,
-    };
   }
 }

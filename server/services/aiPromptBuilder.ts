@@ -195,6 +195,10 @@ export interface ChatCompletionPayload {
   messages: ChatMessage[];
   max_tokens: number;
   reasoning_effort?: 'low';
+  stream?: boolean;
+  stream_options?: {
+    include_usage: boolean;
+  };
 }
 
 export function buildSystemPrompt(): string {
