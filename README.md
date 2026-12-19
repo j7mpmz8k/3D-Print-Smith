@@ -173,7 +173,13 @@ npm run server-dev    # Express API on http://localhost:3000
 npm run client-dev    # Vite dev server on http://localhost:5173
 ```
 
-Open **http://localhost:5173** and sign up (or log in as `demo`). The Vite dev server proxies `/api` requests to the Express server on port 3000.
+Open **http://localhost:5173** in your browser. The Vite dev server proxies `/api` requests to the Express server on port 3000.
+
+### Accounts & Logging In
+
+- **Create a new account (works right after `npm run migrate`):** A fresh database has no accounts unless you ran `npm run seed`. Opening `http://localhost:5173` while signed out redirects to `/login` — click **Sign up** (or open `/signup`), enter any username (**3–30 characters**, case-sensitive) and password (**at least 8 characters**, no email required), and submit. You are logged in automatically and redirected to your Dashboard.
+- **Log in with the demo account (if you ran `npm run seed`):** At `/login`, sign in with username **`demo`** and password **`demo-password-123`**. This account owns 3 pre-seeded public sample projects (**Mountain Sunset Lithophane**, **Adjustable Phone Stand**, and **Snap-Fit Storage Box**).
+- **Public browsing & multi-user features:** The **Explore** gallery (`/explore`) and public projects are browsable without logging in (including live **Customize & Download**). Log out from the navbar and sign up as a second account to test **Remix** or verify that private projects return `404` to non-owners.
 
 ### Hosting / Production Notes
 
