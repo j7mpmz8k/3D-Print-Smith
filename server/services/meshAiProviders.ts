@@ -10,6 +10,7 @@ import {
 } from './meshAiHttp';
 
 const MAX_PROVIDER_ERROR_LENGTH = 1000;
+const TRIPO_FACE_LIMIT = 50000;
 
 function imageExtensionForMimeType(mimeType: ImageMimeType): string {
   switch (mimeType) {
@@ -192,11 +193,17 @@ export async function runTripoTask(
         type: ext,
         file_token: imageToken.trim(),
       },
+      texture: false,
+      pbr: false,
+      face_limit: TRIPO_FACE_LIMIT,
     };
   } else {
     taskPayload = {
       type: 'text_to_model',
       prompt: input.prompt,
+      texture: false,
+      pbr: false,
+      face_limit: TRIPO_FACE_LIMIT,
     };
   }
 
@@ -237,6 +244,9 @@ export async function runTripoTask(
         if (output !== null) {
           if (typeof output.model === 'string' && output.model.trim().length > 0) {
             return output.model.trim();
+          }
+          if (typeof output.base_model === 'string' && output.base_model.trim().length > 0) {
+            return output.base_model.trim();
           }
           if (typeof output.pbr_model === 'string' && output.pbr_model.trim().length > 0) {
             return output.pbr_model.trim();

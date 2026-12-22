@@ -2,6 +2,8 @@ import { readdir, readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
+import { createPool } from './db';
+import { seedDatabase } from './seed';
 
 const MIGRATIONS_DIRECTORY = join(dirname(fileURLToPath(import.meta.url)), 'migrations');
 const ADMIN_DATABASE = 'postgres';
@@ -42,10 +44,18 @@ async function runCli(): Promise<void> {
     const appliedFilenames = await runMigrations(databaseUrl);
     if (appliedFilenames.length === 0) {
       console.log('Database schema is already up to date.');
-      return;
+    } else {
+      for (const filename of appliedFilenames) {
+        console.log(`Applied migration ${filename}`);
+      }
     }
-    for (const filename of appliedFilenames) {
-      console.log(`Applied migration ${filename}`);
+    if (process.env.NODE_ENV !== 'production') {
+      const seedPool = createPool(databaseUrl);
+      try {
+        await seedDatabase(seedPool);
+      } finally {
+        await seedPool.end();
+      }
     }
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
